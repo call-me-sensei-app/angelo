@@ -93,18 +93,33 @@ def _conform_outside_body(bm, body_bvh, clearance_m):
 
 
 def _transfer_vertex_weights(body_obj, garment_obj):
-    """Transfer non-mask vertex group weights from ``body_obj`` to ``garment_obj`` via KDTree."""
+    """Transfer deform weights via Robust Harmonic Weight Inpainting (with KDTree fallback if unrigged)."""
     skip = {MASK_GROUP, 'angelo_head', 'angelo_face', 'angelo_scalp', 'angelo_eye_socket_l',
             'angelo_eye_socket_r', 'angelo_mouth'}
     src_groups = [vg for vg in body_obj.vertex_groups if vg.name not in skip]
     if not src_groups or not len(body_obj.data.vertices):
         return 0
+    if len(body_obj.data.polygons) > 0 and len(garment_obj.data.vertices) >= 3:
+        try:
+            from .weight_inpaint_blender import run_weight_transfer_blender
+            from .weight_inpaint_spec import normalize_transfer_options
+
+            opts = normalize_transfer_options(
+                inpaint_mode="POINT", anatomy_guard="AUTO", max_influences=4,
+                smooth_strength=0.20, preserve_rigid_islands=True, bind_armature="WEIGHTS_ONLY",
+            )
+            res = run_weight_transfer_blender(body_obj, [garment_obj], options=opts)
+            t_rec = res["targets"][0] if res.get("targets") else {}
+            written = int(t_rec.get("vertices_written", 0))
+            if written > 0:
+                return written
+        except (ValueError, OverflowError, RuntimeError):
+            pass
     kd = KDTree(len(body_obj.data.vertices))
     for i, v in enumerate(body_obj.data.vertices):
         kd.insert(v.co, i)
     kd.balance()
-
-    dst_map = {vg.index: garment_obj.vertex_groups.new(name=vg.name) for vg in src_groups}
+    dst_map = {vg.index: (garment_obj.vertex_groups.get(vg.name) or garment_obj.vertex_groups.new(name=vg.name)) for vg in src_groups}
     transferred = 0
     for gv in garment_obj.data.vertices:
         _co, b_idx, _dist = kd.find(gv.co)

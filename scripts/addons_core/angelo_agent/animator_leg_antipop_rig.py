@@ -4,7 +4,7 @@
 
 from mathutils import Vector
 
-from . import ik_controls, rig_pose_write
+from . import ik_controls, ik_soft, rig_pose_write
 from .game_rig import role_map
 from .refusal_codes import RefusalError
 from .skeleton_facts import FactsError
@@ -59,8 +59,17 @@ def _has_location_blocker(armature, bone_name, ignore_constraints=()):
     return _location_blocker_reason(armature, bone_name, ignore_constraints=ignore_constraints) is not None
 
 
-def _has_active_constraint(pb):
-    return any(not con.mute and con.influence > 1e-4 for con in pb.constraints)
+def _has_active_constraint(pb, ignore_constraints=()):
+    return any(con not in ignore_constraints and not con.mute and con.influence > 1e-4 for con in pb.constraints)
+
+
+def _fk_chain_bones(leg):
+    """Return the writable FK bone triplet ``(fk_upper, fk_lower, fk_end)`` (never silently substituting deform bones)."""
+    return (
+        leg.get("fk_upper") or leg["upper"],
+        leg.get("fk_lower") or leg["lower"],
+        leg.get("fk_end") or leg["end"],
+    )
 
 
 def _pose_and_inv(armature, bone_name, world):
@@ -100,8 +109,8 @@ def _validate_armature_scale(world, armature_name):
         )
 
 
-def _trace_ik_constraint(armature, start_bone, max_hops=4):
-    """Find an active IK constraint on ``start_bone`` or upstream through Copy Transforms/Rotation drivers."""
+def _trace_ik_constraint(armature, start_bone, max_hops=4, *, include_inactive=False):
+    """Find an IK constraint on ``start_bone`` or upstream through Copy Transforms/Rotation drivers."""
     visited = set()
     queue = [start_bone]
     hops = 0
@@ -113,7 +122,9 @@ def _trace_ik_constraint(armature, start_bone, max_hops=4):
             visited.add(bname)
             pb = armature.pose.bones[bname]
             for con in pb.constraints:
-                if con.mute or con.influence <= 0.5:
+                if con.mute:
+                    continue
+                if not include_inactive and con.influence <= 0.5:
                     continue
                 if con.type == "IK" and con.target == armature and con.subtarget in armature.pose.bones:
                     return bname, con
@@ -124,10 +135,11 @@ def _trace_ik_constraint(armature, start_bone, max_hops=4):
     return None, None
 
 
-def _trace_fk_writable_bone(armature, bone_name, max_hops=4):
+def _trace_fk_writable_bone(armature, bone_name, max_hops=4, *, ignore_constraints=()):
     """Follow active Copy Transforms/Rotation drivers on an FK bone to find its writable control."""
     cur = bone_name
     visited = set()
+    ignored = set(ignore_constraints or ())
     for _ in range(max_hops + 1):
         if not cur or cur in visited or cur not in armature.pose.bones:
             return None
@@ -135,7 +147,7 @@ def _trace_fk_writable_bone(armature, bone_name, max_hops=4):
         pb = armature.pose.bones[cur]
         followers = [
             con for con in pb.constraints
-            if not con.mute and con.influence > 0.5 and con.type in _CHAIN_FOLLOWERS
+            if con not in ignored and not con.mute and con.influence > 0.5 and con.type in _CHAIN_FOLLOWERS
         ]
         if not followers:
             return None if any(pb.lock_rotation) else cur
@@ -252,8 +264,9 @@ def _resolve_chain_from_foot(armature, foot_name, role_foot=None):
 
 def _resolve_leg_rig(
     armature, legs_scope="BOTH", pelvis_bone="", left_foot_bone="", right_foot_bone="", solve_mode="AUTO",
+    limb_scope="LEGS",
 ):
-    """Resolve pelvis control, BOTH leg chains (marking selected), rig mode, and forward hint."""
+    """Resolve pelvis control, leg/arm chains (marking selected), rig mode, Soft-IK metadata, and forward hint."""
     roles = {}
     forward_world = Vector((0.0, -1.0, 0.0))
     try:
@@ -263,10 +276,15 @@ def _resolve_leg_rig(
     except (FactsError, ValueError):
         roles = {}
 
+    l_scope = str(limb_scope or "LEGS").upper()
+    if l_scope not in ("LEGS", "ARMS", "ALL"):
+        raise ValueError(f"Unsupported limb_scope {limb_scope!r}; expected 'LEGS', 'ARMS', or 'ALL'")
+
     selected_sides = set(_SIDES if legs_scope == "BOTH" else (("Left",) if legs_scope == "LEFT" else ("Right",)))
     explicit_feet = {"Left": str(left_foot_bone or "").strip(), "Right": str(right_foot_bone or "").strip()}
-    angelo_by_end = {limb["end"]: limb for limb in ik_controls.limbs(armature)}
-    angelo_by_eff = {limb["effector"]: limb for limb in ik_controls.limbs(armature)}
+    angelo_limbs = ik_controls.limbs(armature)
+    angelo_by_end = {limb["end"]: limb for limb in angelo_limbs}
+    angelo_by_eff = {limb["effector"]: limb for limb in angelo_limbs}
     own_ik = set(ik_controls.own_constraints(armature, tips=True))
     db = armature.data.bones
 
@@ -274,92 +292,160 @@ def _resolve_leg_rig(
     if not trunk_bone and "上半身" in db:
         trunk_bone = "上半身"
 
-    leg_specs = []
+    limb_specs = []
     seen_lowers = {}
-    for side in _SIDES:
-        is_selected = side in selected_sides
-        exp = explicit_feet[side]
-        if exp:
-            if exp not in armature.pose.bones:
-                raise ValueError(f"{side} foot bone {exp!r} not found on armature {armature.name!r}")
-            chain = _resolve_chain_from_foot(armature, exp, role_foot=roles.get(side + "Foot"))
-            if chain is None:
-                raise ValueError(f"Could not resolve a 2-bone leg chain from {exp!r} on {armature.name!r}")
-            upper, lower, end, end_is_lower_tail = chain
-        else:
-            upper, lower, end = roles.get(side + "UpperLeg"), roles.get(side + "LowerLeg"), roles.get(side + "Foot")
-            end_is_lower_tail = False
-            if not (upper and lower and end):
+    target_kinds = (("LEG",) if l_scope == "LEGS" else (("ARM",) if l_scope == "ARMS" else ("LEG", "ARM")))
+
+    for kind in target_kinds:
+        role_triplet = ("UpperLeg", "LowerLeg", "Foot") if kind == "LEG" else ("UpperArm", "LowerArm", "Hand")
+        for side in _SIDES:
+            is_selected = side in selected_sides
+            key = side if kind == "LEG" else f"{side}Arm"
+            exp = explicit_feet[side] if kind == "LEG" else ""
+            if exp:
+                if exp not in armature.pose.bones:
+                    raise ValueError(f"{side} foot bone {exp!r} not found on armature {armature.name!r}")
+                chain = _resolve_chain_from_foot(armature, exp, role_foot=roles.get(side + "Foot"))
+                if chain is None:
+                    raise ValueError(f"Could not resolve a 2-bone leg chain from {exp!r} on {armature.name!r}")
+                upper, lower, end, end_is_lower_tail = chain
+            else:
+                upper = roles.get(side + role_triplet[0])
+                lower = roles.get(side + role_triplet[1])
+                end = roles.get(side + role_triplet[2])
+                end_is_lower_tail = False
+                if not (upper and lower and end):
+                    continue
+
+            if lower in seen_lowers:
+                if kind == "LEG":
+                    raise ValueError(
+                        f"Left and Right leg chains resolve to the same shin bone {lower!r}; "
+                        "provide distinct left_foot_bone and right_foot_bone"
+                    )
                 continue
+            seen_lowers[lower] = key
 
-        if lower in seen_lowers:
-            raise ValueError(
-                f"Left and Right leg chains resolve to the same shin bone {lower!r}; "
-                "provide distinct left_foot_bone and right_foot_bone"
-            )
-        seen_lowers[lower] = side
-
-        angelo_limb = (angelo_by_eff.get(exp) if exp else None) or angelo_by_end.get(end)
-        if angelo_limb is not None:
-            sw_cons = ik_controls.switches(armature, angelo_limb)
-            infl = max((float(c.influence) for c in sw_cons if not c.mute), default=0.0)
-            if infl > 0.5 and angelo_limb["effector"] in armature.pose.bones:
+            angelo_limb = (angelo_by_eff.get(exp) if exp else None) or angelo_by_end.get(end)
+            if angelo_limb is not None and angelo_limb["effector"] in armature.pose.bones:
+                sw_cons = ik_controls.switches(armature, angelo_limb)
+                infl = max((float(c.influence) for c in sw_cons if not c.mute), default=0.0)
+                soft_info = ik_soft.resolve_soft_ik(armature, angelo_limb)
                 ik_owner, ik_con = _trace_ik_constraint(armature, angelo_limb["lower"])
-                leg_specs.append({
-                    "side": side, "selected": is_selected,
+                # Always resolve FK writability too so mid-clip IK<->FK auto-segmentation can write FK spans.
+                # Exclude Angelo's own IK follow constraints so tracing never walks into MCH/effector bones!
+                u_fk = _trace_fk_writable_bone(armature, angelo_limb["upper"], ignore_constraints=own_ik)
+                l_fk = _trace_fk_writable_bone(armature, angelo_limb["lower"], ignore_constraints=own_ik)
+                e_fk = _trace_fk_writable_bone(armature, angelo_limb["end"], ignore_constraints=own_ik)
+                # On Angelo IK rigs, deform bones follow MCH via Angelo IK Follow (in own_ik);
+                # when switch influence == 0 they are directly writable unless rotation-locked or blocked by non-Angelo constraints.
+                pb_u, pb_l, pb_e = armature.pose.bones[angelo_limb["upper"]], armature.pose.bones[angelo_limb["lower"]], armature.pose.bones[angelo_limb["end"]]
+                fk_direct_ok = not (
+                    any(pb_u.lock_rotation) or any(pb_l.lock_rotation) or any(pb_e.lock_rotation)
+                    or _has_active_constraint(pb_u, ignore_constraints=own_ik)
+                    or _has_active_constraint(pb_l, ignore_constraints=own_ik)
+                    or _has_active_constraint(pb_e, ignore_constraints=own_ik)
+                )
+                fk_delegated_ok = bool(u_fk and l_fk and e_fk) and (
+                    u_fk != angelo_limb["upper"] or l_fk != angelo_limb["lower"] or e_fk != angelo_limb["end"]
+                )
+                limb_specs.append({
+                    "side": key, "anatomical_side": side, "kind": kind, "selected": is_selected,
                     "upper": angelo_limb["upper"], "lower": angelo_limb["lower"], "end": angelo_limb["end"],
-                    "end_is_lower_tail": False, "effector": angelo_limb["effector"], "pole": angelo_limb.get("pole"),
-                    "ik_owner": ik_owner, "ik_con_name": ik_con.name if ik_con is not None else None,
-                    "ik_subtarget": ik_con.subtarget if ik_con is not None else angelo_limb["effector"],
-                    "ik_head_tail": float(getattr(ik_con, "head_tail", 0.0)) if ik_con is not None else 0.0,
-                    "angelo_limb": angelo_limb, "mode": "ANGELO_IK",
+                    "fk_upper": angelo_limb["upper"] if fk_direct_ok else (u_fk if fk_delegated_ok else angelo_limb["upper"]),
+                    "fk_lower": angelo_limb["lower"] if fk_direct_ok else (l_fk if fk_delegated_ok else angelo_limb["lower"]),
+                    "fk_end": angelo_limb["end"] if fk_direct_ok else (e_fk if fk_delegated_ok else angelo_limb["end"]),
+                    "end_is_lower_tail": False,
+                    "effector": angelo_limb["effector"],
+                    "pole": angelo_limb.get("pole"),
+                    "ik_owner": ik_owner,
+                    "ik_con_name": ik_con.name if ik_con is not None else None,
+                    # Raw controller reach MUST always read the artist's effector (never SoftTarget!).
+                    "ik_subtarget": angelo_limb["effector"],
+                    "soft_target": soft_info["target"] if soft_info is not None else None,
+                    "soft_ik": soft_info,
+                    "ik_head_tail": float(getattr(ik_con, "head_tail", 0.0)) if (ik_con is not None and soft_info is None) else 0.0,
+                    "angelo_limb": angelo_limb,
+                    "fk_constrained": not (fk_direct_ok or fk_delegated_ok),
+                    "mode": "ANGELO_IK" if infl > 0.5 else "FK",
                 })
                 continue
 
-        ik_owner, ik_con = _trace_ik_constraint(armature, lower)
-        if ik_con is None and not end_is_lower_tail:
-            ik_owner, ik_con = _trace_ik_constraint(armature, end)
-        if ik_con is not None and ik_con not in own_ik:
-            hips_ref = pelvis_bone.strip() or roles.get("Hips", "")
-            eff = exp if exp else _resolve_foot_effector(armature, ik_con.subtarget, hips_ref)
-            if eff and _has_location_blocker(armature, eff):
-                eff = _resolve_foot_effector(armature, eff, hips_ref)
-            leg_specs.append({
-                "side": side, "selected": is_selected,
-                "upper": upper, "lower": lower, "end": end, "end_is_lower_tail": end_is_lower_tail,
-                "effector": eff,
-                "pole": ik_con.pole_subtarget if (ik_con.pole_target == armature and ik_con.pole_subtarget) else None,
-                "ik_owner": ik_owner, "ik_con_name": ik_con.name, "ik_subtarget": ik_con.subtarget,
-                "ik_head_tail": float(getattr(ik_con, "head_tail", 0.0)),
-                "angelo_limb": None, "mode": "EXTERNAL_IK",
+            ik_owner, ik_con = _trace_ik_constraint(armature, lower, include_inactive=True)
+            if ik_con is None and not end_is_lower_tail:
+                ik_owner, ik_con = _trace_ik_constraint(armature, end, include_inactive=True)
+            if ik_con is not None and ik_con not in own_ik:
+                hips_ref = pelvis_bone.strip() or roles.get("Hips", "")
+                eff = exp if exp else _resolve_foot_effector(armature, ik_con.subtarget, hips_ref)
+                if eff and _has_location_blocker(armature, eff):
+                    eff = _resolve_foot_effector(armature, eff, hips_ref)
+                u_ctrl = _trace_fk_writable_bone(armature, upper)
+                l_ctrl = _trace_fk_writable_bone(armature, lower)
+                e_ctrl = None if end_is_lower_tail else _trace_fk_writable_bone(armature, end)
+                fk_has_ctrls = (u_ctrl is not None and l_ctrl is not None and (end_is_lower_tail or e_ctrl is not None))
+                # Preserve delegated FK control bones on switchable external IK rigs instead of substituting deform bones.
+                fk_u = u_ctrl if fk_has_ctrls else upper
+                fk_l = l_ctrl if fk_has_ctrls else lower
+                fk_e = (e_ctrl if (fk_has_ctrls and e_ctrl) else end)
+                fk_blocked = not fk_has_ctrls
+                if not fk_blocked:
+                    for fk_bn in (fk_u, fk_l) + (() if end_is_lower_tail else (fk_e,)):
+                        pb_fk = armature.pose.bones[fk_bn]
+                        if any(pb_fk.lock_rotation) or _has_active_constraint(pb_fk, ignore_constraints=(ik_con,)):
+                            fk_blocked = True
+                            break
+                limb_specs.append({
+                    "side": key, "anatomical_side": side, "kind": kind, "selected": is_selected,
+                    "upper": upper, "lower": lower, "end": end,
+                    "fk_upper": fk_u, "fk_lower": fk_l, "fk_end": fk_e,
+                    "end_is_lower_tail": end_is_lower_tail,
+                    "effector": eff,
+                    "pole": ik_con.pole_subtarget if (ik_con.pole_target == armature and ik_con.pole_subtarget) else None,
+                    "ik_owner": ik_owner, "ik_con_name": ik_con.name, "ik_subtarget": ik_con.subtarget,
+                    "soft_target": None, "soft_ik": None,
+                    "ik_head_tail": float(getattr(ik_con, "head_tail", 0.0)),
+                    "angelo_limb": None,
+                    "fk_constrained": fk_blocked,
+                    "mode": "EXTERNAL_IK" if float(ik_con.influence) > 0.5 else "FK",
+                })
+                continue
+
+            u_ctrl = _trace_fk_writable_bone(armature, upper)
+            l_ctrl = _trace_fk_writable_bone(armature, lower)
+            e_ctrl = None if end_is_lower_tail else _trace_fk_writable_bone(armature, end)
+            fk_constrained = (u_ctrl is None or l_ctrl is None or (not end_is_lower_tail and e_ctrl is None))
+            fk_delegated = (not fk_constrained) and (u_ctrl != upper or l_ctrl != lower or (e_ctrl and e_ctrl != end))
+            res_u = u_ctrl if fk_delegated else upper
+            res_l = l_ctrl if fk_delegated else lower
+            res_e = e_ctrl if (fk_delegated and e_ctrl) else end
+            if not fk_constrained:
+                for fk_bn in (res_u, res_l) + (() if end_is_lower_tail else (res_e,)):
+                    pb_fk = armature.pose.bones[fk_bn]
+                    if any(pb_fk.lock_rotation) or _has_active_constraint(pb_fk):
+                        fk_constrained = True
+                        break
+            limb_specs.append({
+                "side": key, "anatomical_side": side, "kind": kind, "selected": is_selected,
+                "upper": res_u, "lower": res_l, "end": res_e,
+                "fk_upper": res_u, "fk_lower": res_l, "fk_end": res_e,
+                "deform_upper": upper, "deform_lower": lower, "deform_end": end,
+                "end_is_lower_tail": end_is_lower_tail, "effector": None, "pole": None,
+                "ik_owner": None, "ik_con_name": None, "ik_subtarget": None, "soft_target": None, "soft_ik": None,
+                "ik_head_tail": 0.0,
+                "angelo_limb": None, "fk_constrained": fk_constrained, "mode": "FK",
             })
-            continue
 
-        u_ctrl = _trace_fk_writable_bone(armature, upper)
-        l_ctrl = _trace_fk_writable_bone(armature, lower)
-        e_ctrl = None if end_is_lower_tail else _trace_fk_writable_bone(armature, end)
-        fk_constrained = (u_ctrl is None or l_ctrl is None or (not end_is_lower_tail and e_ctrl is None))
-        fk_delegated = (not fk_constrained) and (u_ctrl != upper or l_ctrl != lower or (e_ctrl and e_ctrl != end))
-        leg_specs.append({
-            "side": side, "selected": is_selected,
-            "upper": u_ctrl if fk_delegated else upper, "lower": l_ctrl if fk_delegated else lower,
-            "end": e_ctrl if (fk_delegated and e_ctrl) else end,
-            "deform_upper": upper, "deform_lower": lower, "deform_end": end,
-            "end_is_lower_tail": end_is_lower_tail, "effector": None, "pole": None,
-            "ik_owner": None, "ik_con_name": None, "ik_subtarget": None, "ik_head_tail": 0.0,
-            "angelo_limb": None, "fk_constrained": fk_constrained, "mode": "FK",
-        })
-
-    selected_legs = [leg for leg in leg_specs if leg["selected"]]
-    if not selected_legs:
+    selected_limbs = [lb for lb in limb_specs if lb["selected"]]
+    if not selected_limbs:
         sample_bones = [b.name for b in list(armature.data.bones)[:10]]
+        kind_label = "arm" if l_scope == "ARMS" else ("limb" if l_scope == "ALL" else "leg")
         raise ValueError(
-            f"No humanoid leg chains found on armature {armature.name!r} "
+            f"No humanoid {kind_label} chains found on armature {armature.name!r} "
             f"(bones include: {', '.join(sample_bones)}); "
             "provide pelvis_bone and left_foot_bone/right_foot_bone for custom rigs"
         )
 
-    modes = {leg["mode"] for leg in selected_legs}
+    modes = {lb["mode"] for lb in selected_limbs}
     if modes == {"ANGELO_IK"}:
         rig_mode = "ANGELO_IK"
     elif "EXTERNAL_IK" in modes and "FK" not in modes:
@@ -369,9 +455,13 @@ def _resolve_leg_rig(
     else:
         rig_mode = "MIXED"
 
-    needs_pelvis = (solve_mode != "SOFT_IK_EFFECTOR") or any(leg["mode"] == "FK" for leg in selected_legs)
-    eff_names = [leg["effector"] for leg in leg_specs if leg.get("effector")]
-    leg_uppers = [leg["upper"] for leg in leg_specs]
+    leg_only_specs = [lb for lb in limb_specs if lb["kind"] == "LEG"]
+    selected_leg_only = [lb for lb in selected_limbs if lb["kind"] == "LEG"]
+    needs_pelvis = bool(selected_leg_only) and (
+        solve_mode != "SOFT_IK_EFFECTOR" or any(lb["mode"] == "FK" for lb in selected_leg_only)
+    )
+    eff_names = [lb["effector"] for lb in leg_only_specs if lb.get("effector")]
+    leg_uppers = [lb["upper"] for lb in leg_only_specs]
     pelvis_override = str(pelvis_bone or "").strip()
     pelvis_ctrl = None
 
@@ -390,10 +480,10 @@ def _resolve_leg_rig(
                     code="VALIDATION",
                 )
         pelvis_ctrl = pelvis_override
-    else:
+    elif leg_only_specs:
         hips_candidate = roles.get("Hips")
         if not hips_candidate:
-            parent_of_upper = db[selected_legs[0]["upper"]].parent
+            parent_of_upper = db[selected_leg_only[0]["upper"]].parent if selected_leg_only else None
             hips_candidate = parent_of_upper.name if parent_of_upper is not None else None
         if hips_candidate:
             pelvis_ctrl = _resolve_writable_pelvis(
@@ -410,17 +500,24 @@ def _resolve_leg_rig(
             )
 
     return {
-        "rig_mode": rig_mode, "pelvis_ctrl": pelvis_ctrl, "hips_role": roles.get("Hips", pelvis_ctrl or ""),
-        "legs": leg_specs, "selected_legs": selected_legs, "forward_world": forward_world,
+        "rig_mode": rig_mode,
+        "limb_scope": l_scope,
+        "pelvis_ctrl": pelvis_ctrl,
+        "hips_role": roles.get("Hips", pelvis_ctrl or ""),
+        "legs": limb_specs,
+        "selected_legs": selected_limbs,
+        "forward_world": forward_world,
     }
 
 
 def _legs_resolved_summary(rig_info):
     return {
         leg["side"]: {
+            "kind": leg.get("kind", "LEG"),
             "upper": leg["upper"], "lower": leg["lower"], "end": leg["end"],
             "effector": leg.get("effector"), "pole": leg.get("pole"),
             "mode": leg["mode"], "selected": bool(leg["selected"]),
+            "live_soft_ik": bool(leg.get("soft_ik") is not None and leg["soft_ik"].get("strength", 0.0) > 1e-4),
         }
         for leg in rig_info["legs"]
     }

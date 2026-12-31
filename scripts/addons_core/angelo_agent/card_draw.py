@@ -359,5 +359,111 @@ def _spinner(view, cx, cy, radius, now):
         view.shape(px - r, py - r, 2 * r, 2 * r, (kit.TEAL[0], kit.TEAL[1], kit.TEAL[2], alpha), r)
 
 
+def _spotlight_section_clip(plan):
+    """Return the visible scrolled section clip rect ``(x, y, w, h)`` on ``plan``, or None."""
+    for op in getattr(plan, "ops", ()):
+        if len(op) >= 3 and op[0] == "clip" and op[2] == "section":
+            return op[1]
+    return None
+
+
+def _draw_spotlight_overlay(view, plan, spotlight, scale, now=0.0, region_w=0, region_h=0):
+    """Draw a scroll-safe external glowing focus ring and wrapped hint around a spotlighted card control."""
+    if not spotlight or plan is None:
+        return
+    target_action = spotlight.get("action")
+    target_value = spotlight.get("value")
+    rect = None
+    for hit_rect, action, value in getattr(plan, "hits", ()):
+        if action != target_action:
+            continue
+        if target_value is None or str(value) == str(target_value):
+            rect = hit_rect
+            break
+    if rect is None:
+        return
+    x, y, w, h = rect
+    s = max(0.5, float(scale or 1.0))
+    card_r = getattr(plan, "card", None)
+    clip_r = _spotlight_section_clip(plan)
+    pulse = 0.5 + 0.5 * math.sin(float(now or 0.0) * 5.0)
+    edge = tk.alpha(tk.FOCUS, 0.94)
+    gpu.state.blend_set("ALPHA")
+
+    # Guard against spotlighting a control scrolled outside the card's visible clip viewport
+    if clip_r is not None:
+        cx0, cy0, cw0, ch0 = clip_r
+        if y + h <= cy0 + 2.0 * s or y >= cy0 + ch0 - 2.0 * s:
+            from .ui_text import iface_, n_
+            arrow_txt = iface_(n_("↓ Scroll down for highlighted control")) if (y + h <= cy0 + 2.0 * s) else iface_(n_("↑ Scroll up for highlighted control"))
+            fsize = 11.0 * s
+            tw = view.measure(arrow_txt, fsize, view._font)
+            pw = min(cw0 - 12.0 * s, tw + 16.0 * s)
+            ph = fsize * 1.45 + 8.0 * s
+            ix = cx0 + (cw0 - pw) * 0.5
+            iy = (cy0 + 6.0 * s) if (y + h <= cy0 + 2.0 * s) else (cy0 + ch0 - ph - 6.0 * s)
+            view.shape(ix, iy, pw, ph, tk.OVERLAY_FILL, 6.0 * s)
+            view.stroke(ix, iy, ix + pw, iy, edge, max(1.2, 1.4 * s))
+            view.stroke(ix, iy + ph, ix + pw, iy + ph, edge, max(1.2, 1.4 * s))
+            view.text(arrow_txt, ix + 8.0 * s, iy + (ph - fsize * 0.72) * 0.5, fsize, tk.OVERLAY_TEXT, view._font)
+            return
+
+    # External rounded halo (leaves button interior label at 100% contrast)
+    pad = (3.5 + 1.8 * pulse) * s
+    halo = tk.alpha(tk.FOCUS, 0.22 + 0.14 * pulse)
+    outer_pad = pad + 3.0 * s
+    view.shape(x - outer_pad, y - outer_pad, w + 2.0 * outer_pad, h + 2.0 * outer_pad, halo, min(h * 0.5, 10.0 * s) + outer_pad)
+    x0, y0, x1, y1 = x - pad, y - pad, x + w + pad, y + h + pad
+    lw = max(1.8, 2.2 * s)
+    view.stroke(x0, y0, x1, y0, edge, lw)
+    view.stroke(x1, y0, x1, y1, edge, lw)
+    view.stroke(x1, y1, x0, y1, edge, lw)
+    view.stroke(x0, y1, x0, y0, edge, lw)
+
+    hint = str(spotlight.get("hint") or "").strip()
+    if hint:
+        fsize = 11.5 * s
+        max_pill_w = min(280.0 * s, (card_r[2] - 12.0 * s) if card_r is not None else 280.0 * s)
+        if region_w and region_w > 0:
+            max_pill_w = min(max_pill_w, float(region_w) - 16.0 * s)
+        max_text_w = max(80.0 * s, max_pill_w - 16.0 * s)
+        words = hint.split()
+        lines, cur = [], ""
+        for word in words:
+            cand = f"{cur} {word}".strip()
+            if cur and view.measure(cand, fsize, view._font) > max_text_w:
+                lines.append(cur)
+                cur = word
+                if len(lines) >= 2:
+                    break
+            else:
+                cur = cand
+        if cur and len(lines) < 2:
+            lines.append(cur)
+        if not lines:
+            lines = [hint]
+        # Elide final line if still too wide
+        while len(lines[-1]) > 4 and view.measure(lines[-1], fsize, view._font) > max_text_w:
+            lines[-1] = lines[-1][:-2].rstrip() + "…"
+        line_h = fsize * 1.38
+        tw = max(view.measure(ln, fsize, view._font) for ln in lines)
+        pw = min(max_pill_w, tw + 16.0 * s)
+        ph = len(lines) * line_h + 8.0 * s
+        px = x + w * 0.5 - pw * 0.5
+        if card_r is not None:
+            px = max(card_r[0] + 6.0 * s, min(px, card_r[0] + card_r[2] - pw - 6.0 * s))
+        if region_w and region_w > 0:
+            px = max(8.0 * s, min(px, float(region_w) - pw - 8.0 * s))
+        py = y + h + pad + 6.0 * s
+        if region_h and region_h > 0 and py + ph > float(region_h) - 8.0 * s:
+            py = max(8.0 * s, y - pad - 6.0 * s - ph)
+        view.shape(px, py, pw, ph, tk.OVERLAY_FILL, 6.0 * s)
+        view.stroke(px, py, px + pw, py, edge, max(1.0, 1.2 * s))
+        view.stroke(px, py + ph, px + pw, py + ph, edge, max(1.0, 1.2 * s))
+        for idx, ln in enumerate(lines):
+            ly = py + ph - 4.0 * s - (idx + 1) * line_h + line_h * 0.22
+            view.text(ln, px + 8.0 * s, ly, fsize, tk.OVERLAY_TEXT, view._font)
+
+
 # Public names for ``ui_kit`` components that embed the card's own controls.
-button, disclosure, ring, close_button = _button, _disclosure, _ring, _close_button
+button, disclosure, ring, close_button, draw_spotlight = _button, _disclosure, _ring, _close_button, _draw_spotlight_overlay

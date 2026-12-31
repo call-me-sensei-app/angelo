@@ -8,11 +8,13 @@ from .animator_leg_antipop_detect import (
     ANTIPOP_OWNER_TAG,
     CONTACT_MODES,
     DEFAULT_ANTIPOP_LAYER,
+    DEFAULT_JITTER_DAMP,
     DEFAULT_MAX_DROP_RATIO,
     DEFAULT_MAX_RATIO,
     DEFAULT_SOFT_RATIO,
     KEY_MODES,
     LEG_SCOPES,
+    LIMB_SCOPES,
     MAX_ANTIPOP_FRAMES,
     MAX_DIAGNOSTIC_FRAMES,
     MAX_DROP_CAP,
@@ -37,12 +39,18 @@ from .animator_leg_antipop_detect import (
     _unit,
     boundary_pin_envelope,
     clamp_soft_params,
+    classify_ik_fk_frame,
+    compute_jitter_damped_ratios,
     detect_knee_pops,
     knee_bend_angle_from_joints_rad,
     knee_bend_angle_rad,
     leg_extension_ratio,
+    ratio_from_bend_angle_rad,
+    segment_ik_fk_states,
+    smooth_bend_plane_vectors,
     soft_target_ratio,
 )
+from . import ik_soft
 
 
 def infer_leg_stance_weights(
@@ -240,6 +248,7 @@ def solve_pelvis_antipop_offsets(
     legs, fps=30.0, soft_ratio=DEFAULT_SOFT_RATIO, max_ratio=DEFAULT_MAX_RATIO,
     strength=1.0, max_drop_ratio=DEFAULT_MAX_DROP_RATIO, solve_mode="AUTO",
     pin_boundaries=False, pin_start=None, pin_end=None, return_diagnostics=False,
+    protected_mask=None, live_soft_by_leg=None, jitter_damp=0.0,
 ):
     """Compute smooth per-frame 3D world-space pelvis translations eliminating leg popping."""
     if not legs:
@@ -257,6 +266,7 @@ def solve_pelvis_antipop_offsets(
     p_start = bool(pin_boundaries) if pin_start is None else bool(pin_start)
     p_end = bool(pin_boundaries) if pin_end is None else bool(pin_end)
     env = boundary_pin_envelope(count, fps=rate, pin_start=p_start, pin_end=p_end)
+    prot = [bool(protected_mask[i]) for i in range(count)] if (protected_mask is not None and len(protected_mask) >= count) else [False] * count
 
     leg_totals = []
     for _h, _a, l1, l2, _w in legs:
@@ -271,11 +281,26 @@ def solve_pelvis_antipop_offsets(
     frame_constraints = [[] for _ in range(count)]
     has_trigger = [False] * count
     any_trigger = False
-    for (hip_pts, ankle_pts, _l1, _l2, weights), tots in zip(legs, leg_totals):
+    j_damp = max(0.0, min(1.0, float(jitter_damp or 0.0)))
+    for leg_idx, ((hip_pts, ankle_pts, _l1, _l2, weights), tots) in enumerate(zip(legs, leg_totals)):
+        ls_seq = (
+            live_soft_by_leg[leg_idx]
+            if (live_soft_by_leg is not None and leg_idx < len(live_soft_by_leg))
+            else None
+        )
+        raw_ratios = [_norm(_sub(ankle_pts[i], hip_pts[i])) / tots[i] for i in range(count)]
+        if j_damp > 1e-6:
+            u_seq = [max(float(a), 1e-9) for a in _l1] if isinstance(_l1, (list, tuple)) else [max(float(_l1), 1e-9)] * count
+            l_seq = [max(float(b), 1e-9) for b in _l2] if isinstance(_l2, (list, tuple)) else [max(float(_l2), 1e-9)] * count
+            damped_ratios = compute_jitter_damped_ratios(raw_ratios, u_seq, l_seq, jitter_damp=j_damp, protected_mask=prot)
+        else:
+            damped_ratios = raw_ratios
         for i in range(count):
+            if prot[i]:
+                continue
             sp = _sub(ankle_pts[i], hip_pts[i])
             total = tots[i]
-            raw_r = _norm(sp) / total
+            raw_r = raw_ratios[i]
             w = float(weights[i]) if weights is not None else 1.0
             eff_w = alpha * max(0.0, min(1.0, w))
             if eff_w <= 1e-6:
@@ -283,8 +308,23 @@ def solve_pelvis_antipop_offsets(
             r_base = max(raw_r, rs)
             r_soft_full = soft_target_ratio(r_base, soft_ratio=rs, max_ratio=rm, strength=1.0)
             r_tgt = r_base + eff_w * (r_soft_full - r_base)
+            if j_damp > 1e-6 and damped_ratios[i] < r_tgt:
+                r_tgt = min(r_tgt, raw_r + eff_w * (damped_ratios[i] - raw_r))
+
+            # Account for per-frame live Soft-IK compression so pelvis drop never double-compresses the leg.
+            if ls_seq is not None and i < len(ls_seq) and ls_seq[i] is not None:
+                w_l, s_l, m_l = float(ls_seq[i][0]), float(ls_seq[i][1]), float(ls_seq[i][2])
+                if w_l > 1e-6:
+                    y_live = ik_soft.soft_ik_effective_ratio(raw_r, w_l, s_l, m_l)
+                    if y_live <= r_tgt + 1e-6:
+                        continue
+                    r_ctrl, _st = ik_soft.invert_soft_ik_ratio(r_tgt, w_l, s_l, m_l)
+                    r_tgt = min(r_base, r_ctrl)
+                    if raw_r <= r_tgt + 1e-6:
+                        continue
+
             frame_constraints[i].append((sp, r_tgt * total, eff_w))
-            if raw_r > rs + 1e-6 and env[i] > 1e-6:
+            if raw_r > r_tgt + 1e-6 and env[i] > 1e-6:
                 has_trigger[i] = True
                 any_trigger = True
 
@@ -294,7 +334,7 @@ def solve_pelvis_antipop_offsets(
 
     delta = [(0.0, 0.0, 0.0)] * count
     for i in range(count):
-        if frame_constraints[i] and has_trigger[i]:
+        if not prot[i] and frame_constraints[i] and has_trigger[i]:
             cur = _symmetric_project_frame((0.0, 0.0, 0.0), frame_constraints[i], prefer_vertical, substeps=4)
             delta[i], _ = _clamp_vec_length(cur, max_drop_m)
 
@@ -302,16 +342,27 @@ def solve_pelvis_antipop_offsets(
         iterations = max(8, min(48, int(round((rate * 0.12) ** 2))))
         for _ in range(iterations):
             nxt = list(delta)
-            c0, c1 = delta[0], delta[1]
-            ws, wn = (0.55, 0.45) if has_trigger[0] else (0.50, 0.48)
-            nxt[0] = (ws * c0[0] + wn * c1[0], ws * c0[1] + wn * c1[1], ws * c0[2] + wn * c1[2])
+            if prot[0]:
+                nxt[0] = (0.0, 0.0, 0.0)
+            else:
+                c0, c1 = delta[0], ((0.0, 0.0, 0.0) if prot[1] else delta[1])
+                ws, wn = (0.55, 0.45) if has_trigger[0] else (0.50, 0.48)
+                nxt[0] = (ws * c0[0] + wn * c1[0], ws * c0[1] + wn * c1[1], ws * c0[2] + wn * c1[2])
 
-            cl, cp = delta[-1], delta[-2]
-            ws, wn = (0.55, 0.45) if has_trigger[-1] else (0.50, 0.48)
-            nxt[-1] = (ws * cl[0] + wn * cp[0], ws * cl[1] + wn * cp[1], ws * cl[2] + wn * cp[2])
+            if prot[-1]:
+                nxt[-1] = (0.0, 0.0, 0.0)
+            else:
+                cl, cp = delta[-1], ((0.0, 0.0, 0.0) if prot[-2] else delta[-2])
+                ws, wn = (0.55, 0.45) if has_trigger[-1] else (0.50, 0.48)
+                nxt[-1] = (ws * cl[0] + wn * cp[0], ws * cl[1] + wn * cp[1], ws * cl[2] + wn * cp[2])
 
             for i in range(1, count - 1):
-                a, c, b = delta[i - 1], delta[i], delta[i + 1]
+                if prot[i]:
+                    nxt[i] = (0.0, 0.0, 0.0)
+                    continue
+                a = (0.0, 0.0, 0.0) if prot[i - 1] else delta[i - 1]
+                c = delta[i]
+                b = (0.0, 0.0, 0.0) if prot[i + 1] else delta[i + 1]
                 wn = 0.45 if has_trigger[i] else 0.44
                 nxt[i] = (
                     wn * (a[0] + b[0]) + 0.10 * c[0],
@@ -320,24 +371,28 @@ def solve_pelvis_antipop_offsets(
                 )
 
             for i in range(count):
-                if frame_constraints[i]:
+                if prot[i]:
+                    nxt[i] = (0.0, 0.0, 0.0)
+                elif frame_constraints[i]:
                     cur = _symmetric_project_frame(nxt[i], frame_constraints[i], prefer_vertical, substeps=3)
                     nxt[i], _ = _clamp_vec_length(cur, max_drop_m)
             delta = nxt
 
     if p_start or p_end:
-        delta = [_mul(d, e) for d, e in zip(delta, env)]
+        delta = [(0.0, 0.0, 0.0) if prot[i] else _mul(d, e) for i, (d, e) in enumerate(zip(delta, env))]
         if p_start:
             delta[0] = (0.0, 0.0, 0.0)
         if p_end:
             delta[-1] = (0.0, 0.0, 0.0)
+    elif any(prot):
+        delta = [(0.0, 0.0, 0.0) if prot[i] else d for i, d in enumerate(delta)]
 
     if not return_diagnostics:
         return delta
 
     capped, infeasible = [], []
     for i in range(count):
-        if not frame_constraints[i]:
+        if prot[i] or not frame_constraints[i]:
             continue
         if _norm(delta[i]) >= max_drop_m - 1e-6 and any(
             _norm(_sub(sp, delta[i])) > rad + 5e-4 for sp, rad, _w in frame_constraints[i]
@@ -356,8 +411,14 @@ def solve_effector_soft_ik(
     hip_pts, ankle_pts, upper_len, lower_len, weights=None, fps=30.0,
     soft_ratio=DEFAULT_SOFT_RATIO, max_ratio=DEFAULT_MAX_RATIO, strength=1.0,
     pin_boundaries=False, pin_start=None, pin_end=None,
+    live_soft_params=None, jitter_damp=DEFAULT_JITTER_DAMP, protected_mask=None,
 ):
-    """Pull an IK foot effector smoothly toward the hip when extension exceeds ``soft_ratio``."""
+    """Pull an IK effector smoothly toward limb root when extension exceeds ``soft_ratio`` (or micro-jitter triggers).
+
+    When ``live_soft_params=(w_live, s_live, m_live)`` has active live Soft-IK (``w_live > 0``),
+    prevents double compression by comparing ``y_goal = min(G_live(r), F_requested(r))`` and inverting
+    ``G_live`` whenever tighter compression is needed.
+    """
     n = min(len(hip_pts), len(ankle_pts))
     if n == 0:
         return []
@@ -366,9 +427,27 @@ def solve_effector_soft_ik(
     env = boundary_pin_envelope(n, fps=fps, pin_start=p_start, pin_end=p_end)
 
     if isinstance(upper_len, (list, tuple)) and isinstance(lower_len, (list, tuple)):
-        totals = [max(float(a) + float(b), 1e-9) for a, b in zip(upper_len, lower_len)]
+        u_lens = [max(float(a), 1e-9) for a in upper_len[:n]]
+        l_lens = [max(float(b), 1e-9) for b in lower_len[:n]]
+        totals = [max(a + b, 1e-9) for a, b in zip(u_lens, l_lens)]
     else:
+        u_lens = [max(float(upper_len), 1e-9)] * n
+        l_lens = [max(float(lower_len), 1e-9)] * n
         totals = [max(float(upper_len) + float(lower_len), 1e-9)] * n
+
+    raw_ratios = [_norm(_sub(ankle_pts[i], hip_pts[i])) / totals[i] for i in range(n)]
+    j_damp = max(0.0, min(1.0, float(jitter_damp or 0.0)))
+    damped_ratios = (
+        compute_jitter_damped_ratios(raw_ratios, u_lens, l_lens, j_damp, protected_mask=protected_mask)
+        if j_damp > 1e-6 else raw_ratios
+    )
+    per_frame_live = None
+    const_live = None
+    if live_soft_params is not None and len(live_soft_params) > 0:
+        if isinstance(live_soft_params[0], (list, tuple)):
+            per_frame_live = live_soft_params
+        elif len(live_soft_params) == 3:
+            const_live = (float(live_soft_params[0]), float(live_soft_params[1]), float(live_soft_params[2]))
 
     out = []
     for i in range(n):
@@ -380,12 +459,41 @@ def solve_effector_soft_ik(
             continue
         sp = _sub(a, h)
         d = _norm(sp)
-        r = d / total
-        if r <= soft_ratio or d <= 1e-12:
+        r = raw_ratios[i]
+        if d <= 1e-12:
             out.append((float(a[0]), float(a[1]), float(a[2])))
             continue
-        r_tgt = soft_target_ratio(r, soft_ratio=soft_ratio, max_ratio=max_ratio, strength=eff_strength)
-        scale = (r_tgt * total) / d
+        r_req_soft = (
+            soft_target_ratio(r, soft_ratio=soft_ratio, max_ratio=max_ratio, strength=eff_strength)
+            if r > soft_ratio else r
+        )
+        r_req_jit = r + eff_strength * (damped_ratios[i] - r)
+        r_goal = min(r_req_soft, r_req_jit)
+
+        if per_frame_live is not None and i < len(per_frame_live) and per_frame_live[i] is not None:
+            w_live, s_live, m_live = (
+                float(per_frame_live[i][0]), float(per_frame_live[i][1]), float(per_frame_live[i][2]),
+            )
+        elif const_live is not None:
+            w_live, s_live, m_live = const_live
+        else:
+            w_live = s_live = m_live = 0.0
+
+        if w_live > 1e-6:
+            y_live = ik_soft.soft_ik_effective_ratio(r, w_live, s_live, m_live)
+            y_goal = min(y_live, r_goal)
+            if y_goal >= y_live - 1e-6:
+                out.append((float(a[0]), float(a[1]), float(a[2])))
+                continue
+            r_ctrl, _st = ik_soft.invert_soft_ik_ratio(y_goal, w_live, s_live, m_live)
+            r_final = min(r, r_ctrl)
+        else:
+            r_final = r_goal
+
+        if r_final >= r - 1e-6:
+            out.append((float(a[0]), float(a[1]), float(a[2])))
+            continue
+        scale = (r_final * total) / d
         out.append((h[0] + sp[0] * scale, h[1] + sp[1] * scale, h[2] + sp[2] * scale))
     return out
 

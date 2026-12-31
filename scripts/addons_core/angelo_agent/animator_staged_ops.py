@@ -308,17 +308,68 @@ def apply_anim_rig_picker_build(context, obj, operation):
 
 
 def apply_anim_leg_antipop(context, obj, operation):
-    """Inspect (read-only) or apply Soft Leg Anti-Pop on an ARMATURE (PREVIEW safe, single Undo on APPLY)."""
+    """Inspect, configure live Soft-IK, or apply Soft Limb Anti-Pop on an ARMATURE."""
     if obj.type != "ARMATURE" or obj.data is None:
         raise RefusalError("anim_leg_antipop requires an ARMATURE target", code="VALIDATION")
     params = operation["parameters"]
     op_mode = str(params.get("operation", "APPLY")).upper()
+    l_scope = str(params.get("limb_scope", "LEGS")).upper()
+
+    if op_mode == "LIVE_SOFT_IK_INSPECT":
+        try:
+            res = leg_antipop.manage_live_soft_ik(
+                obj, operation=op_mode, legs=params["legs"], limb_scope=l_scope,
+            )
+        except RefusalError:
+            raise
+        except ValueError as exc:
+            raise RefusalError(str(exc), code="VALIDATION") from exc
+        res["armature"] = _live_object_name(context, operation["target"], obj)
+        return {"kind": "anim_leg_antipop", "target": operation["target"], "target_read_only": True, **res}
+
+    if op_mode in ("LIVE_SOFT_IK_SET", "LIVE_SOFT_IK_REMOVE"):
+        _guard_private_armature_data(context, obj)
+        orig_arm = getattr(context, "originals", {}).get(operation["target"])
+        if orig_arm is not None and getattr(orig_arm, "data", None) is not None and int(orig_arm.data.users) > 1:
+            raise RefusalError(
+                f"Armature data {orig_arm.data.name!r} is shared by {orig_arm.data.users} objects; "
+                "make the Armature single-user before editing Live Soft-IK",
+                code="UNSUPPORTED",
+            )
+        try:
+            res = leg_antipop.manage_live_soft_ik(
+                obj, operation=op_mode, legs=params["legs"], limb_scope=l_scope,
+                strength=params["strength"], soft_ratio=params["soft_ratio"], max_ratio=params["max_ratio"],
+            )
+        except RefusalError:
+            raise
+        except ValueError as exc:
+            raise RefusalError(str(exc), code="VALIDATION") from exc
+        resolved_ends = sorted(
+            res.get("limbs_updated")
+            or res.get("affected_limbs")
+            or res.get("restored_limbs")
+            or ()
+        )
+        context.extras.setdefault("v250_space_switch_constraints", []).append({
+            "kind": "live_soft_ik",
+            "arm_handle": operation["target"],
+            "operation": op_mode,
+            "ends": resolved_ends,
+            "strength": float(params["strength"]),
+            "soft_ratio": float(params["soft_ratio"]),
+            "max_ratio": float(params["max_ratio"]),
+        })
+        res["armature"] = _live_object_name(context, operation["target"], obj)
+        return {"kind": "anim_leg_antipop", "target": operation["target"], **res}
+
     if op_mode == "INSPECT":
         try:
             res = leg_antipop.inspect_leg_knee_pop(
                 context.scene, obj,
                 frame_start=params.get("frame_start"), frame_end=params.get("frame_end"),
-                legs=params["legs"], soft_ratio=params["soft_ratio"], max_ratio=params["max_ratio"],
+                legs=params["legs"], limb_scope=l_scope,
+                soft_ratio=params["soft_ratio"], max_ratio=params["max_ratio"],
                 pelvis_bone=params.get("pelvis_bone") or "",
                 left_foot_bone=params.get("left_foot_bone") or "",
                 right_foot_bone=params.get("right_foot_bone") or "",
@@ -336,13 +387,15 @@ def apply_anim_leg_antipop(context, obj, operation):
         res = leg_antipop.soften_leg_knee_pop(
             context.scene, obj,
             frame_start=params.get("frame_start"), frame_end=params.get("frame_end"),
-            legs=params["legs"], soft_ratio=params["soft_ratio"], max_ratio=params["max_ratio"],
+            legs=params["legs"], limb_scope=l_scope,
+            soft_ratio=params["soft_ratio"], max_ratio=params["max_ratio"],
             strength=params["strength"], max_pelvis_drop_ratio=params["max_pelvis_drop_ratio"],
             solve_mode=params["solve_mode"], contact_mode=params["contact_mode"],
             output_mode=params.get("output_mode", "BASE"),
             key_mode=params.get("key_mode", "DENSE"),
             layer_name=params.get("layer_name") or "",
             pin_boundaries=params.get("pin_boundaries"),
+            jitter_damp=params.get("jitter_damp", 0.0),
             pelvis_bone=params.get("pelvis_bone") or "",
             left_foot_bone=params.get("left_foot_bone") or "",
             right_foot_bone=params.get("right_foot_bone") or "",

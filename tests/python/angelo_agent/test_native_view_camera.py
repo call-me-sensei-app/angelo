@@ -37,8 +37,8 @@ from angelo_agent.tool_specs import (TOOL_MAP, codex_tools, dynamic_tools, nativ
 from angelo_agent.view_framing import (AXIS_DIRECTIONS, DEFAULT_CLIP_END, DEFAULT_CLIP_START,  # noqa: E402
                                         DEPTH_RESOLUTION, FAR_RATIO, axis_basis, box_depths, free_camera,
                                         free_clip, look_at_basis, output_size)
-from angelo_agent.view_spec import (CAMERA, MAX_PAIRS, MAX_VIEWS, VIEWS_NOTE, framing_kind,  # noqa: E402
-                                    validate_view)
+from angelo_agent.view_spec import (CAMERA, MAX_PAIRS, MAX_SHEET_VIEWS, MAX_VIEWS, VIEWS_NOTE,  # noqa: E402
+                                    framing_kind, validate_view)
 
 try:
     import numpy
@@ -322,10 +322,10 @@ class CameraItemValidationTests(unittest.TestCase):
     def test_how_many_items_a_call_may_have(self):
         pair = [dict(HERO, location=[i, -26.0, 0.6], reference=str(uuid.uuid4())) for i in range(MAX_PAIRS + 1)]
         self.assertEqual(len(views(*pair[:MAX_PAIRS])["views"]), MAX_PAIRS)
-        with self.assertRaisesRegex(ValueError, "Request 1-3 views per call, or 1-6 free cameras"):
+        with self.assertRaisesRegex(ValueError, "Request 1-3 views per call; 2-12 requires sheet=true, or up to 6"):
             views(*pair)
         plain = [{"location": [i, 5, 5], "look_at": [0, 0, 0]} for i in range(MAX_VIEWS + 1)]
-        with self.assertRaisesRegex(ValueError, "only free cameras that all have reference may be up to 6 "
+        with self.assertRaisesRegex(ValueError, "sheet=true, or up to 6 cameras that all have reference "
                                                 "\\(this call has 4 views\\)"):
             views(*plain)
         with self.assertRaisesRegex(ValueError, "this call has 4 views"):
@@ -352,7 +352,7 @@ class CameraItemSchemaTests(unittest.TestCase):
     def test_every_runtime_reads_the_item_and_its_note(self):
         tool = TOOL_MAP["angelo_view"]
         schema = tool["inputSchema"]["properties"]["views"]
-        self.assertEqual(schema["maxItems"], MAX_PAIRS)
+        self.assertEqual(schema["maxItems"], MAX_SHEET_VIEWS)
         self.assertEqual(schema["description"], VIEWS_NOTE)
         self.assertIn("free camera (views)", tool["description"])
         from angelo_agent import claude_plan_guidance

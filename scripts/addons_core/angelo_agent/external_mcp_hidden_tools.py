@@ -34,7 +34,7 @@ HIDDEN_TOOLS = [
      "description": "Import a 3D/CAD asset into the open mode='background' scene.",
      "inputSchema": {"type": "object", "properties": {
          "file": {"type": "string", "description": "Asset path."},
-         "format": {"type": "string", "enum": ["FBX", "GLB", "GLTF", "USD", "USDC", "USDA", "USDZ", "OBJ", "ABC", "STL", "PLY", "STEP", "IGES", "DXF", "3DM"]},
+         "format": {"type": "string", "enum": ["FBX", "GLB", "GLTF", "USD", "USDC", "USDA", "USDZ", "OBJ", "ABC", "STL", "PLY", "STEP", "IGES", "DXF", "3DM", "VRM", "VRMA"]},
          "scale": {"type": "number"},
          "max_objects": {"type": "integer"},
          "max_vertices": {"type": "integer"}},
@@ -44,7 +44,7 @@ HIDDEN_TOOLS = [
      "description": "Export the open mode='background' scene to a 3D/CAD format or game engine target (+readback).",
      "inputSchema": {"type": "object", "properties": {
          "target": {"type": "string", "enum": ["ROBLOX", "GODOT", "UNITY", "UNREAL"]},
-         "format": {"type": "string", "enum": ["AUTO", "GLB", "GLTF", "FBX", "USD", "USDC", "USDA", "USDZ", "OBJ", "ABC", "STL", "PLY", "3MF", "DAE", "DXF", "X3D", "PMX", "STEP", "IGES", "3DM", "BLEND"]},
+         "format": {"type": "string", "enum": ["AUTO", "GLB", "GLTF", "FBX", "USD", "USDC", "USDA", "USDZ", "OBJ", "ABC", "STL", "PLY", "3MF", "DAE", "DXF", "X3D", "PMX", "STEP", "IGES", "3DM", "BLEND", "VRM", "VRM0", "VRMA"]},
          "output": {"type": "string", "description": "Relative output filename."},
          "selection_only": {"type": "boolean"},
          "overwrite": {"type": "boolean"}},

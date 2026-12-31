@@ -19,6 +19,8 @@ _MSG_COL_OK = n_("Added {added} colliders to {name} ({substeps} substeps).")
 _MSG_BAKE_OK = n_("Baked {frames} Hair Dynamics frames into Sim Cache.")
 _MSG_DEMO_OK = n_("Spawned Hand-Sweep Collision Test ({hair}) — press Play to preview.")
 _MSG_REM_OK = n_("Removed Hair Dynamics from {name}.")
+_MSG_COSSERAT_OK = n_("Cosserat Rod Hair baked {frames} frames on {name} ({device}).")
+_MSG_COSSERAT_RESET = n_("Restored Cosserat hair rest pose on {name}.")
 
 
 def _pick_groom_and_extras(scope, scene):
@@ -54,8 +56,18 @@ def snapshot_hair_dynamics(scope, scene):
     if scene is None:
         return {}
     groom, extras = _pick_groom_and_extras(scope, scene)
+    cosserat_dev = iface_(n_("CPU SIMD"))
+    try:
+        from ...ipc_physics_bridge import ipc_backend_info
+        binfo = ipc_backend_info()
+        if binfo.get("hair_available"):
+            cosserat_dev = iface_(n_("CUDA GPU")) if binfo.get("recommended_hair_device") == "cuda" else iface_(n_("CPU SIMD"))
+        else:
+            cosserat_dev = iface_(n_("Unavailable"))
+    except Exception:
+        cosserat_dev = iface_(n_("CPU SIMD"))
     if groom is None:
-        return {"hair_dyn_has_extra_sel": bool(extras)}
+        return {"hair_dyn_has_extra_sel": bool(extras), "hair_cosserat_device": cosserat_dev}
     recipe = read_recipe(groom)
     dyn_mod = next((m for m in getattr(groom, "modifiers", ()) if is_hair_dynamics_modifier(m)), None)
     configured = bool(recipe is not None and dyn_mod is not None)
@@ -84,6 +96,7 @@ def snapshot_hair_dynamics(scope, scene):
         "hair_dyn_baked_frames": baked_frames,
         "hair_dyn_stale": stale,
         "hair_dyn_has_extra_sel": bool(extras),
+        "hair_cosserat_device": cosserat_dev,
     }
 
 
@@ -197,6 +210,41 @@ def apply_hair_dynamics_card_action(action, ctx, scope, params, push_undo):
                 return False, "warn", str(rec.get("message") or rec.get("error") or action), ""
             push_undo(iface_("Remove Hair Dynamics"))
             return True, "success", iface_(_MSG_REM_OK, name=groom.name), ""
+
+        if action == "hair_dyn_cosserat_bake":
+            fibre = str(p.get("hd_fibre_preset") or "HUMAN_HAIR")
+            hold = float(p.get("hd_hold_groom", 0.65))
+            frames = max(2, int(p.get("hd_cosserat_frames", 24)))
+            col_names = [o.name for o in extras if o.type == "MESH"]
+            rec = apply_hair_dynamics_sim(ctx, {
+                "kind": "hair_dynamics_sim", "target": None,
+                "parameters": {
+                    "operation": "BAKE_COSSERAT",
+                    "groom_object": groom.name,
+                    "collider_objects": col_names,
+                    "fibre_preset": fibre,
+                    "hold_groom": hold,
+                    "frames": frames,
+                    "wind": [wind_x, 0.0, 0.0],
+                    "bake_animation": True,
+                },
+            })
+            if not rec.get("ok"):
+                return False, "warn", str(rec.get("message") or rec.get("error") or action), ""
+            push_undo(iface_("Bake Cosserat Rod Hair"))
+            det = rec.get("details") or {}
+            return True, "success", iface_(
+                _MSG_COSSERAT_OK,
+                frames=det.get("frames", frames),
+                name=groom.name,
+                device=str(det.get("device") or "cpu").upper(),
+            ), ""
+
+        if action == "hair_dyn_cosserat_reset":
+            from ... import ipc_physics_ops
+            ipc_physics_ops.reset_ipc_cosserat_hair(groom)
+            push_undo(iface_("Reset Cosserat Rod Hair"))
+            return True, "success", iface_(_MSG_COSSERAT_RESET, name=groom.name), ""
     except RefusalError as exc:
         return False, "warn", str(exc), ""
     except Exception as exc:  # noqa: BLE001 — card_host boundary must stay safe

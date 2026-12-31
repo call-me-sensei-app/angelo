@@ -276,7 +276,7 @@ def inspect_pattern_graph_summary(graph, *, detail="STANDARD"):
             se["reversed"] = s["reversed"]
         if str(s.get("seam_kind") or "STITCH").upper() != "STITCH":
             se["seam_kind"] = str(s["seam_kind"]).upper()
-        for k, dflt in (("puckering", 0.0), ("zipper_open", 0.0), ("elastic_ratio", 1.0)):
+        for k, dflt in (("puckering", 0.0), ("zipper_open", 0.0), ("elastic_ratio", 1.0), ("planned_ba_ratio", 1.0)):
             if abs(float(s.get(k, dflt)) - dflt) > 1e-4:
                 se[k] = float(s[k])
         seams_out.append(se)

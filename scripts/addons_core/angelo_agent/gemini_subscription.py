@@ -275,7 +275,8 @@ def _checked_read():
     platform = sys.platform
     user = _mac_user() if platform == "darwin" else None   # One lookup: every macOS load reads with it (r22).
     paths = [] if platform.startswith("win") else _machine_paths(platform, user)
-    if paths is None:   # An account that can't be looked up: its per-user plist can't be checked (r21).
+    paths_unknown = paths is None
+    if paths_unknown:   # An account that can't be looked up: its per-user plist can't be checked (r21).
         machine.append("account")
         paths = []
     # Every load of this read reads with one account name: this read's lookup, else the ordinary loader's fallback
@@ -320,9 +321,13 @@ def _checked_read():
                                              mac=lambda: managed_policy.mac_sources(
                                                  read=watched(managed_policy._read_plist, role=True),
                                                  user=shared_user)))
+        from . import policy_cache
         moved = any(load != loads[0] for load in loads) or any(len(outcomes) > 1 for outcomes in seen.values())
+        policy_cache.note_unreadable(bool(failed or moved or paths_unknown))
         return loads[-1], MACHINE_POLICY if machine else bool(failed or moved)
     except Exception:  # noqa: BLE001 - a policy that can't be read now can't be known to allow this.
+        from . import policy_cache
+        policy_cache.note_unreadable(True)
         return (loads[-1] if loads else None), MACHINE_POLICY if machine else True   # Snapshot kept (r10).
 
 

@@ -9,6 +9,42 @@ The format is checked by `scripts/angelo/changelog.py` and described in
 [the updates and reports contract](doc/angelo/updates_and_reports.rst). Add the new release at the
 top; run `python3 scripts/angelo/changelog.py export` after editing.
 
+## 4.1.0 — 2026-12-31
+Based on Blender 5.3.1.
+
+Angelo 4.1.0 brings exact IPC cloth, Jolt rigid bodies, coupled airflow, GPU APIC liquids, volumetric AnyHair and hair cards v2, parametric characters, VRM 1.0, infinite-zoom PBR shaders, visual diagnostics and post-crash session continuity to macOS, Windows and Linux.
+
+### Highlights
+- Simulate zero-self-intersection exact IPC cloth, two-way coupled airflow, Jolt rigid bodies, Body Jiggle and 5M-particle GPU APIC liquids.
+- Groom volumetric hair and sculpted beards up to 64k strands, build Anime 3D Blades or MetaHuman cards, and export XGen and UE5 Alembic.
+- Build coupled parametric characters, multi-tier pleated skirts, Toumeikan anime shading, 3D Pose Gallery shots and native VRM 1.0 avatars.
+- Shade at infinite zoom with native Solid, Earth, Snow, Cloth and Micro-Scratches PBR nodes, 12-layer winter snow and greybox level tools.
+- Reopen files after a crash without losing chat progress, carry context with Continue in new chat, and inspect models with visual diff tools.
+
+### New
+- Add native exact IPC cloth, volumetric soft bodies, inflatables, drop-in Cloth and Soft Body modifier baking and multi-pass adaptive cloth fold refinement across Metal, CUDA, HIP and CPU.
+- Add native multi-threaded Jolt rigid-body physics with Rigid Body World point-cache and keyframe baking, all 8 constraint types, concave auto-decomposition and bonded structural fracture.
+- Add two-way coupled Eulerian airflow, wind nozzles, Flow View streamlines and a 16-node Simulation Pipeline Graph alongside Garment Studio seam matching in Tailor mode, multi-ply allowances, layered dressing, topstitching and Finished View.
+- Introduce Body Jiggle Physics Studio with Mesh, Bone and two-way Coupled IPC soft-tissue contact, Dynamic pose-driven Flex Folds with sheer-stretch shading, true folded pleats, render-time 3D Yarn Weave and Sewing-Driven Gather Folds.
+- Add volumetric Mesh-to-Hair and sculpted beard grooming up to 64k strands, VRoid Anime 3D Blades and MetaHuman alpha-atlas hair cards, realistic curves-to-blades conversion, prefab quad scalp and XGen export.
+- Add Composable Virtual Hairdressing Salon with semantic Zone Dye, Coupled 6-Group Hair Guide Cage, Shapeable Hair Drawing Panels with marker painting, closed-loop concept-art hair matching and banded Cosserat rod hair dynamics.
+- Add coupled parametric character recipes with millimeter cross-section fitting, multi-tier pleated skirts, anchored costume trims, radial spring-bone chains, art-traced 2D face curves, multi-photo portrait PBR skin baking and native VRM 1.0, 0.x and VRMA support.
+- Add translucent anime film shading (Toumeikan) with native Through-Bangs eye transparency, Bone-Radial smooth normals and dynamic wide-angle Camera Flatten with MIT shaders for Unity, Unreal Engine, Godot and Three.js.
+- Add Robust Skin Weight Transfer via native harmonic inpainting across double-wall garments and rigid trims, plus 3D Pose Gallery (84 single and duo poses), Photo-to-Pose, Control Ref Packs and runtime collision and joint-limit guards.
+- Add procedural humanoid motion with scene-aware stair climbing and ballistic jumps, Live Soft-IK and Pose-Mode Pivot Banks, adaptive zero-phase facial capture smoothing and Weighted Cinematic Camera Studio with 18 physical rigs and continuity audits.
+- Add sparse-tiled GPU APIC liquids up to 5 million particles with surface bubbles and BFECC steam, 12-layer winter snow with GPU snow tracks and 22-degree ice halos, infinite-resolution Solid, Earth, Snow, Cloth and Micro-Scratches PBR shader nodes, and Game Level Design greybox blockout.
+- Add native Visual Diagnostics with 1-image multi-angle turnaround contact sheets, pure black-and-white silhouettes, read-only part isolation, before-and-after diff heatmaps and automatic defect hotspot zoom.
+- Add post-crash document continuity and Continue in new chat to reopen saved, unsaved or auto-saved files without losing your chat, and carry a redacted summary of requests, Project Brief, goals and interrupted steps into a fresh chat on any file.
+- Add default left-to-right non-overlapping Node Editor Auto-Layout across Shader, Geometry Nodes, Compositor and Texture trees, plus 6 offline interactive guided viewport lessons with ghost stroke playback and control spotlighting.
+
+### Improved
+- Extend Engine Link material translation to stylized NPR cel shaders and infinite-resolution procedural PBR nodes, and upgrade Image to PBR with close-up Detail Grain overlays and slope-variance roughness mipmaps.
+- Upgrade MCP tool routing across headless, compact, deferred and unified server modes with shared offscreen GPU probe caching, and backport Cycles 5.3 node-graph conversion, shading kernel and GPU sorting optimizations.
+
+### Fixed
+- Keep chats attached across crashes, file revert, Recover Auto Save, Recover Last Session and multi-chat saves even for files not yet saved in Angelo, and clear temp paths on recovered untitled auto-saves so saving never overwrites temp folders.
+- Polish Light and Dark theme contrast across overlays and studio cards, keep the chat composer caret blinking reliably across focus changes, align studio card rhythm in LTR and RTL layouts, and refine modal viewport pass-through.
+
 ## 4.0.3 — 2026-12-30
 Based on Blender 5.3.1.
 

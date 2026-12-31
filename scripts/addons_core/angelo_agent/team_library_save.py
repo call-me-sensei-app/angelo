@@ -150,8 +150,10 @@ def _objects(controller, window, handles, folder):
                 obj.select_set(True, view_layer=layer)
             # The exporter walks every scene of the file unless told the active one (io_scene_gltf2: a selected
             # object of another scene was written into this item too).
-            result = bpy.ops.export_scene.gltf(filepath=str(path), export_format='GLB', use_selection=True,
-                                               use_active_scene=True, export_apply=True)
+            from .engine_export_state import suppress_camera_flatten
+            with suppress_camera_flatten(window.scene):
+                result = bpy.ops.export_scene.gltf(filepath=str(path), export_format='GLB', use_selection=True,
+                                                   use_active_scene=True, export_apply=True)
         finally:
             for obj in objects:
                 obj.select_set(False, view_layer=layer)

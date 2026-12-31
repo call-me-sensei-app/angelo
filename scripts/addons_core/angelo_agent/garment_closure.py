@@ -9,7 +9,7 @@ module stays strictly under the 500-line ceiling. Lazy-imports ``numpy`` and ``b
 import math
 
 
-def init_seam_ramp(pos, stitches, stitch_scale=None, stitch_rest=None, *, sew_limit=0, min_gap_m=0.025):
+def init_seam_ramp(pos, stitches, stitch_scale=None, stitch_rest=None, *, sew_limit=0, min_gap_m=0.015, max_ramp_frames=8):
     """Prepare progressive stitch rest-length ramp state (``n_ramp <= 60%`` of ``sew_limit``)."""
     import numpy as np
 
@@ -33,7 +33,8 @@ def init_seam_ramp(pos, stitches, stitch_scale=None, stitch_rest=None, *, sew_li
     excess = np.maximum(0.0, init_gaps[act] - orig_rest[act])
     if len(excess) == 0 or float(excess.max()) <= float(min_gap_m):
         return None
-    n_ramp = max(2, min(int(math.floor(sew_limit * 0.60)), 8))
+    cap = max(2, int(max_ramp_frames)) if max_ramp_frames is not None else int(sew_limit)
+    n_ramp = max(2, min(int(math.floor(sew_limit * 0.65)), cap))
     return {
         "orig_rest": orig_rest,
         "init_gaps": init_gaps,

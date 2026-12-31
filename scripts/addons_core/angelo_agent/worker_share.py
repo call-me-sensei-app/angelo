@@ -31,10 +31,16 @@ def share(worker, controller, session, arguments):
             or not alive()):
         return
     made = []
+    ref_ids = [view.get("reference") for view in views if isinstance(view, dict) and view.get("reference")]
+    against = arguments.get("against")
+    if isinstance(against, str) and against:
+        ref_ids.append(against)
+    elif isinstance(against, dict) and against.get("view_id"):
+        ref_ids.append(against["view_id"])
     try:
-        for view in views:
+        for ref_id in ref_ids:
             try:
-                source = store.attached_image(view.get("reference")) if isinstance(view, dict) else None
+                source = store.attached_image(ref_id)
             except ValueError:
                 continue
             target = references_of(private, session) / source.name if source is not None else None

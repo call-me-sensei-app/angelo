@@ -60,9 +60,7 @@ def _extract_mesh_arrays(obj, *, world_space=True, include_tris=False, eval_shap
         verts = verts @ mw[:3, :3].T + mw[:3, 3]
     n_e = len(mesh.edges)
     if n_e > 0:
-        ev = np.empty(n_e * 2, dtype=np.int32)
-        mesh.edges.foreach_get("vertices", ev)
-        edges = ev.reshape(n_e, 2)
+        ev = np.empty(n_e * 2, dtype=np.int32); mesh.edges.foreach_get("vertices", ev); edges = ev.reshape(n_e, 2)
     else:
         edges = np.zeros((0, 2), dtype=np.int32)
     if not include_tris:
@@ -70,9 +68,7 @@ def _extract_mesh_arrays(obj, *, world_space=True, include_tris=False, eval_shap
     mesh.calc_loop_triangles()
     n_t = len(mesh.loop_triangles)
     if n_t > 0:
-        tv = np.empty(n_t * 3, dtype=np.int32)
-        mesh.loop_triangles.foreach_get("vertices", tv)
-        tris = tv.reshape(n_t, 3)
+        tv = np.empty(n_t * 3, dtype=np.int32); mesh.loop_triangles.foreach_get("vertices", tv); tris = tv.reshape(n_t, 3)
         if world_space and float(obj.matrix_world.to_3x3().determinant()) < 0.0:
             tris = tris[:, ::-1].copy()
     else:
@@ -148,6 +144,8 @@ def _write_mesh_or_shapekey(obj, new_verts_world, *, write_as_shape_key=False,
         n = len(mesh.vertices)
         buf = np.empty(n * 3, dtype=np.float32)
         for kb in mesh.shape_keys.key_blocks:
+            if kb.name == "_Angelo_ParamBase":
+                continue
             kb.data.foreach_get("co", buf)
             upd = buf.reshape(n, 3).astype(np.float64) + delta_local
             kb.data.foreach_set("co", np.ascontiguousarray(upd, dtype=np.float32).ravel())
@@ -164,7 +162,8 @@ def _write_mesh_or_shapekey(obj, new_verts_world, *, write_as_shape_key=False,
 
 def run_char_measure(obj, *, armature=None, space="WORLD", facing_axis="AUTO",
                      include_extremities=True, include_cameras=True, camera_lens_mm=50.0,
-                     audit_pose_overlap=False, include_csv=False, view_layer=None):
+                     audit_pose_overlap=False, include_csv=False, include_cross_sections=False,
+                     cross_section_rings=48, view_layer=None):
     """Run read-only anthropometric survey, extremity metrics & canonical close-up cameras."""
     if obj is None or obj.type != "MESH" or obj.data is None or len(obj.data.vertices) < 4:
         raise RefusalError("char_measure requires a MESH object with at least 4 vertices", code="VALIDATION")
@@ -179,65 +178,66 @@ def run_char_measure(obj, *, armature=None, space="WORLD", facing_axis="AUTO",
         include_extremities=bool(include_extremities), include_cameras=bool(include_cameras),
         camera_lens_mm=float(camera_lens_mm),
     )
-    report["object"] = obj.name
-    report["space"] = "WORLD" if world_sp else "LOCAL"
-    report["armature"] = arm.name if arm is not None else None
-    report["vertex_count"] = len(obj.data.vertices)
+    report.update(object=obj.name, space=("WORLD" if world_sp else "LOCAL"),
+                  armature=(arm.name if arm is not None else None), vertex_count=len(obj.data.vertices))
     if audit_pose_overlap:
         from .char_pose_ops import run_evaluated_pose_overlap_audit
         report["pose_overlap_audit"] = run_evaluated_pose_overlap_audit(obj, view_layer=view_layer)
     if include_csv:
         from .char_measure_csv import format_measure_csv
         report["csv_text"] = format_measure_csv(report)
-    return report
+    from .studios.parametric_character.coupled_recipe import apply_measure_extras
+    return apply_measure_extras(obj, verts, report, tris=tris, include_cross_sections=include_cross_sections, cross_section_rings=cross_section_rings)
 
 
-def run_char_proportion_sculpt(obj, params, *, armature=None, stage=None):
-    """Apply parametric body proportion sculpting with optional Woodbury measurement pinning."""
+def run_char_proportion_sculpt(obj, params, *, armature=None, scene=None,
+                               explicit_garments=None, explicit_trims=None, hair_obj=None, stage=None):
+    """Apply parametric body sculpting with Woodbury pinning, cross-section mm fit & coupled cascade."""
+    from .studios.parametric_character import coupled_recipe as crec
     _require_editable_mesh(obj, "char_proportion_sculpt")
     arm = armature or find_body_armature(obj)
     verts, edges, tris = _extract_mesh_arrays(obj, world_space=True, include_tris=True, eval_shape_keys=True)
-    anchors = _extract_bone_anchors(arm, obj=obj, world_space=True)
-    lm = cmeas.infer_landmarks(verts, edges, bone_anchors=anchors, tris=tris)
-
-    targets = params.get("target_measures_cm") or None
+    eff_p, base_v = crec.prepare_coupled_sculpt(obj, verts, params, stage=stage)
+    lm = cmeas.infer_landmarks(base_v, edges, bone_anchors=_extract_bone_anchors(arm, obj=obj, world_space=True), tris=tris)
+    targets = eff_p.get("target_measures_cm") or None
     if targets and any(v is not None for v in targets.values()):
         new_v, solved_p, pin_rec = csculpt.solve_pinned_proportions(
-            verts, edges, lm, params, targets,
-            iterations=int(params.get("pin_iterations", 4)),
-            damping=float(params.get("pin_damping", 0.15)),
-            bone_anchors=None,
-            tris=tris,
+            base_v, edges, lm, eff_p, targets, iterations=int(eff_p.get("pin_iterations", 4)),
+            damping=float(eff_p.get("pin_damping", 0.15)), bone_anchors=None, tris=tris,
         )
     else:
-        solved_p = dict(params)
-        new_v = csculpt.deform_body_proportions(verts, lm, solved_p)
-        pin_rec = {"pinned": [], "iterations": 0, "max_error_mm": 0.0}
-
+        solved_p, pin_rec = dict(eff_p), {"pinned": [], "iterations": 0, "max_error_mm": 0.0}
+        new_v = csculpt.deform_body_proportions(base_v, lm, solved_p)
+    new_v, xs_metrics = crec.apply_cross_section_fit(new_v, params, facing_axis=lm.get("facing_axis", "-Y"))
     write_info = _write_mesh_or_shapekey(
-        obj, new_v,
-        write_as_shape_key=bool(params.get("write_as_shape_key", False)),
-        shape_key_name=params.get("shape_key_name") or "Angelo_Proportions",
-        stage=stage,
+        obj, new_v, write_as_shape_key=bool(params.get("write_as_shape_key", False)),
+        shape_key_name=params.get("shape_key_name") or "Angelo_Proportions", stage=stage,
+    )
+    cascade_rec = crec.finalize_coupled_sculpt(
+        obj, base_v, new_v, params, body_tris=tris, scene=scene, armature=arm,
+        explicit_garments=explicit_garments, explicit_trims=explicit_trims, hair_obj=hair_obj, stage=stage,
     )
     after_rep = cmeas.compute_anthropometric_report(
         new_v, edges, tris=tris, bone_anchors=None, include_extremities=False, include_cameras=False,
     )
-    max_disp = float(np.max(np.linalg.norm(new_v - verts, axis=1)) * 1000.0)
-    return {
-        "object": obj.name,
-        **write_info,
-        "max_displacement_mm": round(max_disp, 3),
-        "measurements": after_rep["measurements"],
-        "symmetry": after_rep["symmetry"],
-        "pinning": pin_rec,
+    if targets and xs_metrics is not None and pin_rec.get("pinned"):
+        meas_now = after_rep["measurements"]
+        pin_rec["max_error_mm"] = round(max((abs(float(meas_now[k]) - float(targets[k])) * 10.0 for k in targets if targets.get(k) is not None and k in meas_now), default=0.0), 3)
+    out = {
+        "object": obj.name, **write_info,
+        "max_displacement_mm": round(float(np.max(np.linalg.norm(new_v - base_v, axis=1)) * 1000.0), 3),
+        "measurements": after_rep["measurements"], "symmetry": after_rep["symmetry"], "pinning": pin_rec,
         "solved_controls": {
             k: round(float(solved_p[k]), 4)
             for k in ("height_cm", "shoulder_scale", "chest_scale", "waist_scale", "hip_scale",
-                      "thigh_scale", "calf_scale", "leg_length_scale")
-            if solved_p.get(k) is not None
+                      "thigh_scale", "calf_scale", "leg_length_scale") if solved_p.get(k) is not None
         },
     }
+    if xs_metrics is not None:
+        out["cross_section_fit"] = xs_metrics
+    if cascade_rec is not None:
+        out["coupled_cascade"] = cascade_rec
+    return out
 
 
 def run_char_extremity_detail(obj, params, *, armature=None, stage=None):
@@ -454,27 +454,24 @@ def apply_char_studio_op(context, obj, operation):
         res = run_char_measure(
             obj, armature=_opt("armature"), space=p["space"], facing_axis=p["facing_axis"],
             include_extremities=p["include_extremities"], include_cameras=p["include_cameras"],
-            camera_lens_mm=p["camera_lens_mm"],
-            audit_pose_overlap=bool(p.get("audit_pose_overlap", False)),
-            include_csv=bool(p.get("include_csv", False)),
-            view_layer=getattr(context, "view_layer", None),
+            camera_lens_mm=p["camera_lens_mm"], audit_pose_overlap=bool(p.get("audit_pose_overlap", False)),
+            include_csv=bool(p.get("include_csv", False)), include_cross_sections=bool(p.get("include_cross_sections", False)),
+            cross_section_rings=int(p.get("cross_section_rings", 48)), view_layer=getattr(context, "view_layer", None),
         )
         return _readback(obj, operation, **res)
-
     if kind == "char_proportion_sculpt":
-        res = run_char_proportion_sculpt(obj, p, armature=_opt("armature"), stage=context)
+        from .studios.parametric_character.coupled_recipe import resolve_staged_cascade_targets
+        cg, ct, ch, writes = resolve_staged_cascade_targets(context, p, _mesh)
+        res = run_char_proportion_sculpt(obj, p, armature=_opt("armature"), scene=context.scene,
+                                         explicit_garments=cg, explicit_trims=ct, hair_obj=ch, stage=context)
         _update_stage(context)
-        return _readback(obj, operation, **res)
-
+        return _readback(obj, operation, writes=writes, **res) if writes else _readback(obj, operation, **res)
     if kind == "char_extremity_detail":
         res = run_char_extremity_detail(obj, p, armature=_opt("armature"), stage=context)
         _update_stage(context)
         return _readback(obj, operation, **res)
-
     if kind == "char_skin_reduce":
-        res = run_char_skin_reduce(
-            obj, p, armature=_opt("armature"), scene=context.scene, view_layer=context.view_layer, stage=context,
-        )
+        res = run_char_skin_reduce(obj, p, armature=_opt("armature"), scene=context.scene, view_layer=context.view_layer, stage=context)
         _update_stage(context)
         return _readback(obj, operation, **res)
 

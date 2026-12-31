@@ -19,13 +19,14 @@ from . import (object_bounds, scene_queries, view_cache, view_capture_pool, view
                view_free_camera, view_policy, view_warm)
 from .input_policy import tool_running
 from .view_framing import (AXIS_DIRECTIONS, axis_basis, basis_from_view_matrix, camera_matrix,
-                           orthographic_fit, orthographic_projection, output_size, render_aspect, view_matrix)
+                           equalize_turnaround_cameras, orthographic_fit, orthographic_projection, output_size,
+                           render_aspect, view_matrix)
 from .view_blur import EEVEE_LOOKS, NOT_DRAWN, own_offscreen_per_draw, scene_blurs
 from .view_looks import (BACKGROUND, EEVEE_SHADINGS, OVERLAY, SHADING, UV_CHECKER, UV_CHECKER_OFF,  # noqa: F401
                          display_keys)
 from .view_png import encode_png, encode_scanlines, pack_rgb_scanlines
-from .view_spec import (ATTRIBUTE, DEPTH, FIT, LIT, MAX_PAIRS, RENDERED, SCENE_CAMERA, TOOL_NAME,
-                        WEIGHT, framing_kind, validate_view)
+from .view_spec import (ATTRIBUTE, DEPTH, FIT, LIT, MAX_PAIRS, RENDERED, SCENE_CAMERA, SILHOUETTE,
+                        TOOL_NAME, WEIGHT, framing_kind, validate_view)
 from .refusal_codes import coded
 # The drawing viewport (view_viewport); view_motion, view_warm and web_compare reach these through this module.
 from .view_viewport import DisplayOverrides, _draw_area, _view3d_areas, _viewport_state, window_region
@@ -187,24 +188,40 @@ def _camera(window, primary, item, points, epoch, resolution):
 
 def _plan_views(window, primary, checked, objects, targets, epoch, viewport, references, *, explicit_resolution=False):
     """Cameras, sizes, cache keys and cache hits; returns (plans, truncated). Free cameras: view_free_camera."""
+    from . import view_isolate
+    locked_sheet_cams = view_isolate.resolve_locked_sheet_cameras(checked, epoch, window.scene.session_uid)
     points, truncated, shared = None, False, {}
-    if any(framing_kind(item) in ("AXIS", FIT) for item in checked["views"]):
+    if locked_sheet_cams is None and any(framing_kind(item) in ("AXIS", FIT) or (type(item) is dict and "axis" in item) for item in checked["views"]):
         points, truncated = _framing_points(window, objects)
+        shared["target_points"] = points
     plans = []
     for index, item in enumerate(checked["views"]):
-        camera, facts = view_free_camera.plan(window, references, index, item, shared, epoch, checked["resolution"],
-                                              explicit_resolution=explicit_resolution)
-        camera = camera or _camera(window, primary, item, points, epoch, checked["resolution"])
-        width, height = output_size(camera.get("output_resolution", checked["resolution"]), camera["aspect"])
+        if locked_sheet_cams is not None:
+            camera, facts = locked_sheet_cams[index], {}
+        else:
+            camera, facts = view_free_camera.plan(window, references, index, item, shared, epoch, checked["resolution"],
+                                                  explicit_resolution=explicit_resolution)
+            camera = camera or _camera(window, primary, item, points, epoch, checked["resolution"])
+        locked_sz = camera.pop("locked_tile_size", None)
+        if locked_sz is not None:
+            width, height = locked_sz
+        else:
+            from .view_diag_math import sheet_tile_size
+            width, height = (sheet_tile_size(checked["resolution"], camera["aspect"], len(checked["views"]))
+                             if checked.get("sheet") else output_size(camera.get("output_resolution", checked["resolution"]), camera["aspect"]))
         if facts.get("pair") is not None:   # Side by side: halves fitted to a deliverable picture.
             width, height = view_compare.fitted(width, height, item)
-        key = None if facts.get("pair") else view_cache.image_key(  # A pair's picture also holds its image.
+        plans.append(dict(facts, item=item, camera=camera, width=width, height=height, key=None, cached=None))
+    if checked.get("sheet") and locked_sheet_cams is None:
+        equalize_turnaround_cameras(plans)
+    for plan in plans:
+        uncached = bool(plan.get("pair") or checked.get("isolate") or checked.get("against"))
+        plan["key"] = None if uncached else view_cache.image_key(  # Pair/isolate/against always draw live scene pixels.
             scene_uid=window.scene.session_uid, epoch=epoch, view_layer=window.view_layer.angelo_lifetime,
             frame=window.scene.frame_current, viewport=viewport, targets=checked["targets"],
             revisions=[target["revision"] for target in targets], shading=checked["shading"],
-            size=(width, height), camera=camera)
-        plans.append(dict(facts, item=item, camera=camera, width=width, height=height, key=key,
-                          cached=view_cache.images.get(key)))
+            size=(plan["width"], plan["height"]), camera=plan["camera"])
+        plan["cached"] = view_cache.images.get(plan["key"])
     view_compare.prepare(plans, window, objects, references=references)  # Each pair's image (and OUTLINE's silhouettes) before drawing.
     return plans, truncated
 
@@ -298,51 +315,21 @@ def _shaders_pending(window, area):
     return bool(bpy.app.is_job_running("SHADER_COMPILATION"))
 
 
-def _write_views(references, plans, encoded, shading, provenance=None, *, window=None, objects=None, annotate=None, crop=None):
-    """Write each PNG to a new private chat reference (with optional diagnostic overlays & iTXt provenance)."""
-    from . import review_provenance
-    views, written = [], []
-    try:
-        for index, plan in enumerate(plans):
-            png = plan["cached"]["png"] if plan["cached"] else encoded[index]
-            if (annotate or crop) and png:
-                from . import view_diagnostics
-                png = view_diagnostics.apply_annotations_to_png(
-                    png, plan["camera"], annotate or (), window=window, objects=objects, crop=crop,
-                )
-            if provenance is not None and png:
-                try:
-                    view_prov = dict(provenance, extra={**(provenance.get("extra") or {}), "view_camera": _public_camera(plan["camera"])})
-                    png = review_provenance.embed_png_provenance(png, view_prov)
-                except ValueError:
-                    pass
-            kind = framing_kind(plan["item"])
-            label = view_free_camera.label(plan) or f"{plan['item'] if kind != 'REUSE' else 'Reused'} view"
-            reference = references.new_observation(f"{label} · {shading.lower()}")
-            written.append(reference)
-            owned_paths.require_writable(reference["path"])
-            with open(reference["path"], "wb") as handle:
-                handle.write(png)
-            os.chmod(reference["path"], 0o600)
-            reference["bytes"] = len(png)
-            views.append(view_compare.with_pair(plan, dict(
-                reference, view_id=reference["id"], view=plan["item"], framing=kind, shading=shading,
-                width=plan["width"], height=plan["height"], camera=_public_camera(plan["camera"]),
-                cache_hit=plan["cached"] is not None, **({"depth": plan["depth"]} if "depth" in plan else {}))))
-    except Exception:
-        for reference in written:
-            references.discard_observation(reference)
-        raise
-    return views
-
-
-def _remember(plans, views, encoded, cacheable):
+def _remember(plans, views, encoded, cacheable, sheet_cameras=None):
     """Admit REUSE cameras for every view; cache only certain, fresh drawings."""
+    for vid, cam in (sheet_cameras or {}).items():
+        view_cache.cameras.remember(vid, cam)
+    if sheet_cameras:
+        for index, plan in enumerate(plans):
+            if plan["key"] is not None and plan["cached"] is None and cacheable:
+                camera = {k: v for k, v in plan["camera"].items() if k not in ("reused_from", "output_resolution")}
+                view_cache.images.put(plan["key"], encoded[index], plan["width"], plan["height"], camera)
+        return
     for index, (plan, view) in enumerate(zip(plans, views)):
         camera = {key: value for key, value in plan["camera"].items()
                   if key not in ("reused_from", "output_resolution")}
         view_cache.cameras.remember(view["view_id"], camera)
-        if plan["cached"] is None and cacheable:
+        if plan["key"] is not None and plan["cached"] is None and cacheable:
             view_cache.images.put(plan["key"], encoded[index], plan["width"], plan["height"], camera)
 
 
@@ -390,16 +377,26 @@ def execute(window, args, references, controller=None, wait_shaders=False):
             uncertainty.append({"code": "framing_bounds_truncated",
                                 "detail": "Instance bounds exceeded the scan budget; the frame may crop content"})
         uncertainty.extend(view_free_camera.notes(plans))
-        python = None  # Add-on Python the display writes let run (view_policy); WEIGHT, DEPTH, cache hits write none.
-        if checked["shading"] in (WEIGHT, DEPTH):   # The host draws the targets itself (view_weights, view_depth).
-            from . import view_depth, view_weights
-            capture = (view_weights if checked["shading"] == WEIGHT else view_depth).capture(window, plans, objects,
-                                                                                             checked)
+        python = None  # Add-on Python the display writes let run (view_policy); WEIGHT, DEPTH, SILHOUETTE, cache hits write none.
+        if checked["shading"] in (WEIGHT, DEPTH, SILHOUETTE):   # The host draws the targets itself (view_weights, view_depth, view_isolate).
+            from . import view_depth, view_isolate, view_weights
+            handler = view_weights if checked["shading"] == WEIGHT else (view_depth if checked["shading"] == DEPTH else view_isolate)
+            capture = (handler.capture_silhouette if checked["shading"] == SILHOUETTE else handler.capture)(
+                window, plans, objects, checked)
             uncertainty.extend(capture["uncertainty"])
         else:
+            isolate = bool(checked.get("isolate"))
             if any(plan["cached"] is None for plan in plans):
-                python = view_policy.admit_display(area.spaces.active, checked["shading"], controller)
-            capture = _capture(window, area, checked["shading"], plans)
+                from . import view_isolate
+                extra_k = view_isolate.ISOLATE_KEYS if isolate else ()
+                python = view_policy.admit_display(area.spaces.active, checked["shading"], controller,
+                                                   force_dirties=isolate, extra_keys=extra_k)
+            if isolate:
+                from . import view_isolate
+                with view_isolate.isolate_targets(window, objects):
+                    capture = _capture(window, area, checked["shading"], plans)
+            else:
+                capture = _capture(window, area, checked["shading"], plans)
         uncertainty.extend(view_compare.notes(plans))  # OUTLINE's, known once its pictures are made.
         uncertainty.extend(view_warm.notes(window, checked["shading"]))   # Materials Blender failed to compile.
         if capture["unavailable"]:
@@ -419,20 +416,24 @@ def execute(window, args, references, controller=None, wait_shaders=False):
         )
     except Exception as exc:  # noqa: BLE001 - capture never fails due to optional provenance metadata.
         provenance_error = f"{type(exc).__name__}: {exc}"
-    views = _write_views(references, plans, capture["encoded"], checked["shading"], provenance=provenance,
-                         window=window, objects=objects, annotate=checked.get("annotate"), crop=checked.get("crop"))
+    from . import view_isolate
+    views, sheet_cams, prov_embedded = view_isolate.finalize_diagnostic_views(
+        references, plans, capture["encoded"], checked, public_camera_fn=_public_camera,
+        provenance=provenance, window=window, objects=objects, epoch=epoch, scene_uid=window.scene.session_uid,
+    )
     prov_summary = (
         {
             "input_digest": provenance["input_digest"], "frame": provenance["inputs"].get("frame"),
             "meshes": len(provenance["inputs"].get("meshes") or ()),
             "atlases": len(provenance["inputs"].get("atlases") or ()),
-            "where": "png_itxt",
+            "where": "png_itxt" if prov_embedded else "receipt_only",
         }
         if provenance is not None else None
     )
-    # LIT also depends on the scene's colour management and film settings, which no depsgraph update reports.
+    # LIT/WEIGHT/DEPTH/SILHOUETTE/isolate/against are never cached as raw static images.
     _remember(plans, views, capture["encoded"],
-              cacheable=not uncertainty and checked["shading"] not in (LIT, WEIGHT, DEPTH))
+              cacheable=not uncertainty and not checked.get("isolate") and not checked.get("against") and checked["shading"] not in (LIT, WEIGHT, DEPTH, SILHOUETTE),
+              sheet_cameras=sheet_cams)
     side_effects = []
     if viewport.rendered and capture["encoded"]:
         # Only reachable when every 3D Viewport in the window is in Rendered shading.
@@ -463,6 +464,8 @@ def execute(window, args, references, controller=None, wait_shaders=False):
     elif checked["shading"] == DEPTH:
         from .view_depth import NOTE
         result["note"] = NOTE
+    elif checked["shading"] == SILHOUETTE:
+        result["note"] = view_isolate.SILHOUETTE_NOTE
     elif checked["shading"] == ATTRIBUTE:
         result["note"] = ("Workbench solid colours from each mesh's active colour attribute (uniform where a mesh "
                           "has none), viewport data. " + result["note"])
@@ -489,4 +492,9 @@ def execute(window, args, references, controller=None, wait_shaders=False):
         # The scene renders with motion blur; this viewport look shows none, by design (view_blur).
         result["material_preview" if checked["shading"] == "MATERIAL" else "lit_preview"]["motion_blur"] = NOT_DRAWN
     result["note"] += view_compare.note(plans)
+    if checked.get("isolate"):
+        result["isolated"] = True
+        result["note"] += " Isolated to targets (non-target geometry temporarily hidden; scene lights/world kept; occlusion/emission from hidden meshes omitted)."
+    if checked.get("sheet"):
+        result["sheet"] = True
     return view_policy.disclose(result, python)

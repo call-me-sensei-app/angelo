@@ -16,11 +16,15 @@ from ...animator_pack_card_text import (  # noqa: F401
     JIGGLE_CHIP_MODE,
     JIGGLE_CHIP_RANGE,
     JIGGLE_CHIP_STALE,
+    JIGGLE_CLOTH_FABRIC_CHOICES,
+    JIGGLE_CLOTH_FABRIC_LABEL,
     JIGGLE_EXP_GODOT_BTN,
     JIGGLE_EXP_UE_BTN,
     JIGGLE_EXP_VRC_BTN,
     JIGGLE_EXP_VRM_BTN,
     JIGGLE_EXPORT_LABEL,
+    JIGGLE_FABRIC_ZONE_CHOICES,
+    JIGGLE_FABRIC_ZONE_LABEL,
     JIGGLE_GLUTE_BTN,
     JIGGLE_LOOP_TOGGLE,
     JIGGLE_MODE_CHOICES,
@@ -58,11 +62,9 @@ def build_body_jiggle_section(card, b, state, *, embed=False):
         if not card.jiggle_open:
             return
     if not state.has_rig:
-        b.gap(3)
         b.paragraph(iface_(JIGGLE_NO_RIG_HINT), 11.5, kit.MUTED, x=b.pad, leading=1.2)
         return
 
-    b.gap(3)
     # Status chips when configured + active bake range pill so artists always see what range will bake
     j_configured = bool(getattr(state, "jiggle_configured", False))
     j_mode = str(getattr(state, "jiggle_mode", "") or card.jiggle_mode)
@@ -74,98 +76,79 @@ def build_body_jiggle_section(card, b, state, *, embed=False):
     if j_configured:
         chips.append(("done", iface_(JIGGLE_CHIP_MODE, mode=j_mode)))
     if span:
-        chips.append(("info", iface_(JIGGLE_CHIP_RANGE, span=span)))
+        chips.append(("preview", iface_(JIGGLE_CHIP_RANGE, span=span)))
     if j_configured and j_stale:
-        chips.append(("warn", iface_(JIGGLE_CHIP_STALE)))
+        chips.append(("needs_you", iface_(JIGGLE_CHIP_STALE)))
     if j_configured and j_check:
-        chips.append(("warn", iface_(JIGGLE_CHIP_CHECK)))
+        chips.append(("needs_you", iface_(JIGGLE_CHIP_CHECK)))
     if chips:
-        b.chips(chips)
-        b.gap(3)
+        b.chips(chips)   # The kit keeps a strip's 12 px below it (card_kit_rhythm).
 
-    # Top simple controls: Breast / Butt toggles + Preset + Support + Amount
-    b.paragraph(iface_(JIGGLE_REGIONS_LABEL), 11.5, kit.MUTED, x=b.pad, leading=1.15)
-    b.gap(2)
+    # Top simple controls: Breast / Butt toggles + Preset + Support + Amount (label tight above, group gap between)
+    b.label(iface_(JIGGLE_REGIONS_LABEL))
     b.buttons([
         ("jiggle_toggle_breast", None, iface_(JIGGLE_BREAST_BTN), "selected" if card.jiggle_breast else "secondary", True),
         ("jiggle_toggle_glute", None, iface_(JIGGLE_GLUTE_BTN), "selected" if card.jiggle_glute else "secondary", True),
     ], align="left", height=24)
+    b.label(iface_(JIGGLE_PRESET_LABEL))
+    b.pills("jiggle_preset", [(code, iface_(lbl)) for code, lbl in JIGGLE_PRESET_CHOICES], card.jiggle_preset)
+    b.label(iface_(JIGGLE_SUPPORT_LABEL))
+    b.pills("jiggle_support", [(code, iface_(lbl)) for code, lbl in JIGGLE_SUPPORT_CHOICES], card.jiggle_support)
+    b.label(iface_(JIGGLE_AMOUNT_LABEL))
+    b.pills("jiggle_amount", [(code, iface_(lbl)) for code, lbl in JIGGLE_AMOUNT_CHOICES], card.jiggle_amount)
 
-    b.gap(3)
-    b.paragraph(iface_(JIGGLE_PRESET_LABEL), 11.5, kit.MUTED, x=b.pad, leading=1.15)
-    b.gap(2)
-    b.buttons([
-        ("jiggle_preset", code, iface_(lbl), "selected" if card.jiggle_preset == code else "secondary", True)
-        for code, lbl in JIGGLE_PRESET_CHOICES
-    ], align="left", height=23)
-
-    b.gap(3)
-    b.paragraph(iface_(JIGGLE_SUPPORT_LABEL), 11.5, kit.MUTED, x=b.pad, leading=1.15)
-    b.gap(2)
-    b.buttons([
-        ("jiggle_support", code, iface_(lbl), "selected" if card.jiggle_support == code else "secondary", True)
-        for code, lbl in JIGGLE_SUPPORT_CHOICES
-    ], align="left", height=23)
-
-    b.gap(3)
-    b.paragraph(iface_(JIGGLE_AMOUNT_LABEL), 11.5, kit.MUTED, x=b.pad, leading=1.15)
-    b.gap(2)
-    b.buttons([
-        ("jiggle_amount", code, iface_(lbl), "selected" if card.jiggle_amount == code else "secondary", True)
-        for code, lbl in JIGGLE_AMOUNT_CHOICES
-    ], align="left", height=23)
-
-    b.gap(4)
+    b.gap(16)   # The action group stands clear of the last choice row.
     if not j_configured:
         b.buttons([
             ("jiggle_setup", None, iface_(JIGGLE_ADD_BTN), "primary", state.has_rig),
             ("jiggle_adjust_regions", None, iface_(JIGGLE_ADJUST_BTN), "secondary", state.has_rig),
-        ], align="left", height=27)
+        ], align="left", height=28)
     else:
         b.buttons([
             ("jiggle_update", None, iface_(JIGGLE_UPDATE_BTN), "primary", state.has_rig),
             ("jiggle_test_bounce", None, iface_(JIGGLE_BOUNCE_BTN), "secondary", state.has_rig),
-        ], align="left", height=27)
-        b.gap(3)
+        ], align="left", height=28)
         b.buttons([
             ("jiggle_adjust_regions", None, iface_(JIGGLE_ADJUST_BTN), "secondary", state.has_rig),
             ("jiggle_remove", None, iface_(JIGGLE_REMOVE_BTN), "secondary", state.has_rig),
         ], align="left", height=24)
 
     if j_configured and j_enabled_count == 0:
-        b.gap(3)
         b.notice("warn", iface_(JIGGLE_ZERO_ENABLED_NOTICE))
     elif j_configured and j_stale:
-        b.gap(3)
         b.notice("warn", iface_(JIGGLE_STALE_NOTICE))
     elif j_configured and j_check:
-        b.gap(3)
         b.notice("warn", iface_(JIGGLE_CHECK_NOTICE))
 
     # Folded Advanced Tuning & Engine Export drawer
-    b.gap(3)
     b.disclosure("toggle_jiggle_more", iface_(JIGGLE_MORE_SECTION), card.jiggle_more_open, size=11.5)
     if card.jiggle_more_open:
-        b.gap(2)
-        b.paragraph(iface_(JIGGLE_MODE_LABEL), 11.0, kit.MUTED, x=b.pad, leading=1.15)
-        b.gap(2)
-        b.buttons([
-            ("jiggle_mode", code, iface_(lbl), "selected" if card.jiggle_mode == code else "secondary", True)
-            for code, lbl in JIGGLE_MODE_CHOICES
-        ], align="left", height=23)
-        b.gap(3)
+        b.label(iface_(JIGGLE_MODE_LABEL), 11.0)
+        b.pills("jiggle_mode", [(code, iface_(lbl)) for code, lbl in JIGGLE_MODE_CHOICES], card.jiggle_mode)
+        if card.jiggle_mode == "COUPLED_IPC":
+            b.label(iface_(JIGGLE_CLOTH_FABRIC_LABEL), 11.0)
+            b.pills(
+                "jiggle_cloth_fabric",
+                [(code, iface_(lbl)) for code, lbl in JIGGLE_CLOTH_FABRIC_CHOICES],
+                getattr(card, "jiggle_cloth_fabric", "SILK_CHIFFON"),
+            )
+            b.label(iface_(JIGGLE_FABRIC_ZONE_LABEL), 11.0)
+            b.pills(
+                "jiggle_fabric_zone_mode",
+                [(code, iface_(lbl)) for code, lbl in JIGGLE_FABRIC_ZONE_CHOICES],
+                getattr(card, "jiggle_fabric_zone_mode", "UNIFORM"),
+            )
         b.toggle("jiggle_toggle_loop", None, iface_(JIGGLE_LOOP_TOGGLE), card.jiggle_loop)
         b.toggle("jiggle_toggle_asym", None, iface_(JIGGLE_ASYM_TOGGLE), card.jiggle_asym)
-        b.gap(3)
-        b.paragraph(iface_(JIGGLE_EXPORT_LABEL), 11.0, kit.MUTED, x=b.pad, leading=1.15)
+        b.gap(12)   # A new group after the toggle rows, not their tail.
+        b.label(iface_(JIGGLE_EXPORT_LABEL), 11.0)
         if j_configured and card.jiggle_mode == "BONE" and j_mode != "BONE":
             b.gap(2)
             b.paragraph(iface_(JIGGLE_SWITCH_BONE_HINT), 10.5, kit.MUTED, x=b.pad, leading=1.15)
-        b.gap(2)
         can_export = j_configured and j_mode == "BONE"
         b.buttons([
             ("jiggle_export", "VRM", iface_(JIGGLE_EXP_VRM_BTN), "secondary", can_export),
             ("jiggle_export", "VRCHAT", iface_(JIGGLE_EXP_VRC_BTN), "secondary", can_export),
             ("jiggle_export", "GODOT", iface_(JIGGLE_EXP_GODOT_BTN), "secondary", can_export),
             ("jiggle_export", "UNREAL", iface_(JIGGLE_EXP_UE_BTN), "secondary", can_export),
-        ], align="left", height=23)
+        ], align="left", height=24)

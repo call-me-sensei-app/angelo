@@ -7,6 +7,7 @@ Re-exports ``apply_vrm0_extension`` from ``vrm_builder_v0`` for unified imports.
 
 import math
 
+from . import vrm_coords
 from .vrm_builder_v0 import apply_vrm0_extension  # noqa: F401
 from .vrm_glb import append_image_bytes
 from .vrm_math import compute_world_matrices, mat3_inv
@@ -16,6 +17,7 @@ from .vrm_spec import (
     DEFAULT_MTOON,
     EXPORTER_VERSION,
     HUMANOID_BONE_NAMES,
+    MTOON1_SPEC_DEFAULTS,
     VRM1_DEFAULT_LICENSE_URL,
     VRM1_EXPRESSION_PRESETS,
 )
@@ -89,12 +91,31 @@ def apply_vrm1_extensions(doc, bin_data, payload, *, tail_map=None, yaw_radians=
     node_by_name, mesh_node_by_name, mesh_idx_by_name, morph_index = _index_scene_entities(doc)
     world_mats, _ = compute_world_matrices(doc)
 
+    # Collect optional per-texture sampler dicts from material configs so imported samplers round-trip cleanly.
+    key_samplers = {}
+    for mcfg in (payload.get("materials") or {}).values():
+        if not isinstance(mcfg, dict):
+            continue
+        smp_map = mcfg.get("texture_samplers") or {}
+        for k_field, s_slot in (
+            ("shadeTextureKey", "shade_texture"),
+            ("shadingShiftTextureKey", "shading_shift_texture"),
+            ("matcapTextureKey", "matcap_texture"),
+            ("rimTextureKey", "rim_texture"),
+            ("outlineTextureKey", "outline_texture"),
+            ("uvAnimMaskTextureKey", "uv_anim_mask_texture"),
+            ("emissiveTextureKey", "emissive_texture"),
+        ):
+            tk = mcfg.get(k_field)
+            if tk and s_slot in smp_map:
+                key_samplers[tk] = smp_map[s_slot]
+
     img_map, tex_map = {}, {}
     for key, blob in (payload.get("extra_textures") or {}).items():
         if not blob:
             continue
         raw, mime = blob if isinstance(blob, tuple) else (blob, "image/png")
-        ii, ti = append_image_bytes(doc, bin_data, raw, mime_type=mime, name=key)
+        ii, ti = append_image_bytes(doc, bin_data, raw, mime_type=mime, name=key, sampler=key_samplers.get(key))
         img_map[key], tex_map[key] = ii, ti
 
     raw_meta = {**DEFAULT_META, **(payload.get("meta") or {})}
@@ -147,18 +168,21 @@ def apply_vrm1_extensions(doc, bin_data, payload, *, tail_map=None, yaw_radians=
         "rangeMapVerticalUp": _range_map(la_in.get("rangeMapVerticalUp"), la_type),
     }
 
+    mat_idx_by_name = {
+        str(m.get("name") or f"Material_{mi}"): mi for mi, m in enumerate(doc.get("materials") or ())
+    }
     preset_out = {}
     for k, v in (payload.get("expressions_preset") or {}).items():
         if k not in VRM1_EXPRESSION_PRESETS:
             continue
-        built = _build_expr(v, mesh_node_by_name, mesh_idx_by_name, morph_index, allow_empty=(k == "neutral"))
+        built = _build_expr(v, mesh_node_by_name, mesh_idx_by_name, morph_index, mat_idx_by_name, allow_empty=(k == "neutral"))
         if built is not None:
             preset_out[k] = built
     custom_out = {}
     for k, v in (payload.get("expressions_custom") or {}).items():
         if not k or k in VRM1_EXPRESSION_PRESETS:
             continue
-        built = _build_expr(v, mesh_node_by_name, mesh_idx_by_name, morph_index, allow_empty=False)
+        built = _build_expr(v, mesh_node_by_name, mesh_idx_by_name, morph_index, mat_idx_by_name, allow_empty=False)
         if built is not None:
             custom_out[k] = built
 
@@ -173,7 +197,10 @@ def apply_vrm1_extensions(doc, bin_data, payload, *, tail_map=None, yaw_radians=
     _add_extension_used(doc, "VRMC_vrm")
     doc.setdefault("extensions", {})["VRMC_vrm"] = vrm_ext
     _apply_mtoon(doc, payload.get("materials") or {}, tex_map)
-    _apply_springs(doc, payload.get("springs") or [], payload.get("colliders") or [], node_by_name, tail_map or {}, world_mats)
+    _apply_springs(
+        doc, payload.get("springs") or [], payload.get("colliders") or [], node_by_name, tail_map or {}, world_mats,
+        extended_colliders=payload.get("extended_colliders") or (),
+    )
     _apply_constraints(doc, payload.get("node_constraints") or [], node_by_name)
     return doc, bin_data
 
@@ -187,7 +214,7 @@ def _range_map(val, look_at_type):
     return {"inputMaxValue": in_max, "outputScale": out_scale}
 
 
-def _build_expr(expr, mesh_node_by_name, mesh_idx_by_name, morph_index, *, allow_empty=False):
+def _build_expr(expr, mesh_node_by_name, mesh_idx_by_name, morph_index, mat_idx_by_name=None, *, allow_empty=False):
     binds = []
     for b in expr.get("binds") or ():
         ni, mi = mesh_node_by_name.get(b.get("mesh", "")), mesh_idx_by_name.get(b.get("mesh", ""))
@@ -196,7 +223,28 @@ def _build_expr(expr, mesh_node_by_name, mesh_idx_by_name, morph_index, *, allow
         ti = (morph_index.get(mi) or {}).get(b.get("shape_key", ""))
         if ti is not None:
             binds.append({"node": ni, "index": ti, "weight": max(0.0, min(1.0, float(b.get("weight", 1.0))))})
-    if not binds and not allow_empty:
+    mat_binds = []
+    for mb in expr.get("material_color_binds") or ():
+        mi = (mat_idx_by_name or {}).get(mb.get("material", ""))
+        if mi is None and isinstance(mb.get("material_index"), int):
+            mi = mb["material_index"]
+        if mi is not None:
+            mat_binds.append({
+                "material": mi, "type": str(mb.get("type") or "color"),
+                "targetValue": [float(c) for c in (mb.get("targetValue") or [1.0, 1.0, 1.0, 1.0])[:4]],
+            })
+    tex_binds = []
+    for tb in expr.get("texture_transform_binds") or ():
+        mi = (mat_idx_by_name or {}).get(tb.get("material", ""))
+        if mi is None and isinstance(tb.get("material_index"), int):
+            mi = tb["material_index"]
+        if mi is not None:
+            tex_binds.append({
+                "material": mi,
+                "scale": [float(c) for c in (tb.get("scale") or [1.0, 1.0])[:2]],
+                "offset": [float(c) for c in (tb.get("offset") or [0.0, 0.0])[:2]],
+            })
+    if not binds and not mat_binds and not tex_binds and not allow_empty:
         return None
     out = {
         "isBinary": bool(expr.get("is_binary", False)),
@@ -206,6 +254,10 @@ def _build_expr(expr, mesh_node_by_name, mesh_idx_by_name, morph_index, *, allow
     }
     if binds:
         out["morphTargetBinds"] = binds
+    if mat_binds:
+        out["materialColorBinds"] = mat_binds
+    if tex_binds:
+        out["textureTransformBinds"] = tex_binds
     return out
 
 
@@ -217,7 +269,7 @@ def _clamp_rq_offset(rq, alpha_mode, zwrite):
 
 
 def _apply_mtoon(doc, mat_configs, tex_map):
-    used_mtoon = used_unlit = False
+    used_mtoon = used_unlit = used_em_strength = False
     for mat in doc.get("materials") or ():
         cfg = mat_configs.get(mat.get("name"))
         if not cfg:
@@ -226,10 +278,15 @@ def _apply_mtoon(doc, mat_configs, tex_map):
         if not m.get("unlit") and not m.get("enabled", True):
             continue
         pbr = mat.setdefault("pbrMetallicRoughness", {})
-        if "baseColorFactor" in cfg and "baseColorTexture" not in pbr and cfg.get("_explicit_base_color", True):
-            pbr["baseColorFactor"] = [float(c) for c in m["baseColorFactor"][:4]]
-        if m.get("doubleSided"):
-            mat["doubleSided"] = True
+        if "baseColorFactor" in cfg and cfg.get("_explicit_base_color", True):
+            bcf = [float(c) for c in m["baseColorFactor"][:4]]
+            if "baseColorTexture" not in pbr or any(abs(bcf[i] - 1.0) > 1e-5 for i in range(4)):
+                pbr["baseColorFactor"] = bcf
+        if "doubleSided" in cfg:
+            if m.get("doubleSided"):
+                mat["doubleSided"] = True
+            else:
+                mat.pop("doubleSided", None)
         explicit_alpha = cfg.get("_explicit_alpha", "alphaMode" in cfg and cfg.get("alphaMode") is not None)
         if explicit_alpha and m.get("alphaMode") in ("OPAQUE", "MASK", "BLEND"):
             mat["alphaMode"] = m["alphaMode"]
@@ -241,6 +298,12 @@ def _apply_mtoon(doc, mat_configs, tex_map):
             mat.pop("alphaCutoff", None)
         if any(abs(float(c)) > 1e-5 for c in m.get("emissiveFactor", (0, 0, 0))):
             mat["emissiveFactor"] = [max(0.0, min(1.0, float(c))) for c in m["emissiveFactor"][:3]]
+        if cfg.get("emissiveTextureKey") in tex_map:
+            mat["emissiveTexture"] = {"index": tex_map[cfg["emissiveTextureKey"]]}
+        em_str = float(m.get("emissiveStrength", 1.0))
+        if abs(em_str - 1.0) > 1e-4 and ("emissiveFactor" in mat or "emissiveTexture" in mat):
+            mat.setdefault("extensions", {})["KHR_materials_emissive_strength"] = {"emissiveStrength": max(0.0, em_str)}
+            used_em_strength = True
         if m.get("unlit"):
             mat.setdefault("extensions", {})["KHR_materials_unlit"] = {}
             used_unlit = True
@@ -267,25 +330,48 @@ def _apply_mtoon(doc, mat_configs, tex_map):
             "outlineColorFactor": [float(c) for c in m["outlineColorFactor"][:3]],
             "outlineLightingMixFactor": float(m["outlineLightingMixFactor"]),
         }
-        for k, f in (("shadeTextureKey", "shadeMultiplyTexture"), ("matcapTextureKey", "matcapTexture"),
-                     ("rimTextureKey", "rimMultiplyTexture"), ("outlineTextureKey", "outlineWidthMultiplyTexture")):
+        for k, f in (
+            ("shadeTextureKey", "shadeMultiplyTexture"),
+            ("matcapTextureKey", "matcapTexture"),
+            ("rimTextureKey", "rimMultiplyTexture"),
+            ("outlineTextureKey", "outlineWidthMultiplyTexture"),
+            ("uvAnimMaskTextureKey", "uvAnimationMaskTexture"),
+        ):
             if cfg.get(k) in tex_map:
                 mt[f] = {"index": tex_map[cfg[k]]}
-        if "shadeMultiplyTexture" not in mt and "baseColorTexture" in pbr:
+        if cfg.get("shadingShiftTextureKey") in tex_map:
+            mt["shadingShiftTexture"] = {
+                "index": tex_map[cfg["shadingShiftTextureKey"]],
+                "scale": float(m.get("shadingShiftTextureScale", 1.0)),
+            }
+        # Only mirror baseColorTexture into shadeMultiplyTexture when shadeUsesBaseTexture is True (MToon 1.0 spec!).
+        if "shadeMultiplyTexture" not in mt and "baseColorTexture" in pbr and m.get("shadeUsesBaseTexture", True):
             mt["shadeMultiplyTexture"] = dict(pbr["baseColorTexture"])
+        for uv_field in ("uvAnimationScrollXSpeedFactor", "uvAnimationScrollYSpeedFactor", "uvAnimationRotationSpeedFactor"):
+            uv_val = float(m.get(uv_field, 0.0))
+            if abs(uv_val) > 1e-6:
+                mt[uv_field] = uv_val
         mat.setdefault("extensions", {})["VRMC_materials_mtoon"] = mt
         used_mtoon = True
     if used_mtoon:
         _add_extension_used(doc, "VRMC_materials_mtoon")
     if used_unlit:
         _add_extension_used(doc, "KHR_materials_unlit")
+    if used_em_strength:
+        _add_extension_used(doc, "KHR_materials_emissive_strength")
 
 
-def _apply_springs(doc, springs_in, colliders_in, node_by_name, tail_map, world_mats):
+def _apply_springs(doc, springs_in, colliders_in, node_by_name, tail_map, world_mats, *, extended_colliders=()):
     if not springs_in and not colliders_in:
         return
+    ext_by_idx = {
+        int(ec["index"]): ec["extension"]
+        for ec in (extended_colliders or ())
+        if isinstance(ec, dict) and isinstance(ec.get("index"), int) and isinstance(ec.get("extension"), dict)
+    }
+    used_ext_collider = False
     colliders, group_indices = [], {}
-    for col in colliders_in:
+    for src_ci, col in enumerate(colliders_in):
         ni = node_by_name.get(col.get("bone"))
         if ni is None:
             continue
@@ -296,30 +382,57 @@ def _apply_springs(doc, springs_in, colliders_in, node_by_name, tail_map, world_
             shape = {"capsule": {"offset": off, "radius": rad, "tail": tail}}
         else:
             shape = {"sphere": {"offset": off, "radius": rad}}
-        group_indices.setdefault(str(col.get("group") or "Default"), []).append(len(colliders))
-        colliders.append({"node": ni, "shape": shape})
+        col_idx = len(colliders)
+        c_groups = vrm_coords.parse_collider_groups(col.get("group")) or ("Default",)
+        for gname in c_groups:
+            group_indices.setdefault(gname, []).append(col_idx)
+        c_rec = {"node": ni, "shape": shape}
+        if src_ci in ext_by_idx:
+            c_rec["extensions"] = {"VRMC_springBone_extended_collider": ext_by_idx[src_ci]}
+            used_ext_collider = True
+        colliders.append(c_rec)
 
     collider_groups, group_id = [], {}
     for gname, clist in group_indices.items():
         group_id[gname] = len(collider_groups)
         collider_groups.append({"name": gname, "colliders": clist})
 
-    springs = []
-    for sp in springs_in:
-        chain = [node_by_name[b] for b in (sp.get("bones") or ()) if b in node_by_name]
-        if not chain:
-            continue
-        if chain[-1] in tail_map:
-            chain.append(tail_map[chain[-1]])
-        if len(chain) < 2:
-            continue
-        gd = sp.get("gravity_dir", (0.0, -1.0, 0.0))
+    def _make_joint(ni, src):
+        gd = src.get("gravity_dir", (0.0, -1.0, 0.0))
         gn = math.sqrt(float(gd[0]) ** 2 + float(gd[1]) ** 2 + float(gd[2]) ** 2) or 1.0
         gdir = [float(gd[0]) / gn, float(gd[1]) / gn, float(gd[2]) / gn]
-        joints = [{"node": ni, "hitRadius": max(0.0, float(sp.get("hit_radius", 0.02))),
-                   "stiffness": max(0.0, float(sp.get("stiffness", 1.0))),
-                   "gravityPower": max(0.0, float(sp.get("gravity_power", 0.1))),
-                   "gravityDir": gdir, "dragForce": max(0.0, min(1.0, float(sp.get("drag_force", 0.4))))} for ni in chain]
+        return {
+            "node": ni,
+            "hitRadius": max(0.0, float(src.get("hit_radius", 0.02))),
+            "stiffness": max(0.0, float(src.get("stiffness", 1.0))),
+            "gravityPower": max(0.0, float(src.get("gravity_power", 0.1))),
+            "gravityDir": gdir,
+            "dragForce": max(0.0, min(1.0, float(src.get("drag_force", 0.4)))),
+        }
+
+    springs = []
+    for sp in springs_in:
+        raw_joints = sp.get("joints") or ()
+        if raw_joints:
+            joint_pairs = [(node_by_name[j["bone"]], j) for j in raw_joints if j.get("bone") in node_by_name]
+            if not joint_pairs:
+                continue
+            chain = [ni for ni, _ in joint_pairs]
+            if chain[-1] in tail_map:
+                joint_pairs.append((tail_map[chain[-1]], joint_pairs[-1][1]))
+                chain.append(tail_map[chain[-1]])
+            if len(joint_pairs) < 2:
+                continue
+            joints = [_make_joint(ni, jdef) for ni, jdef in joint_pairs]
+        else:
+            chain = [node_by_name[b] for b in (sp.get("bones") or ()) if b in node_by_name]
+            if not chain:
+                continue
+            if chain[-1] in tail_map:
+                chain.append(tail_map[chain[-1]])
+            if len(chain) < 2:
+                continue
+            joints = [_make_joint(ni, sp) for ni in chain]
         entry = {"name": str(sp.get("name") or "Spring"), "joints": joints}
         cgs = [group_id[g] for g in (sp.get("collider_groups") or ()) if g in group_id]
         if cgs:
@@ -338,6 +451,8 @@ def _apply_springs(doc, springs_in, colliders_in, node_by_name, tail_map, world_
     if springs:
         ext["springs"] = springs
     _add_extension_used(doc, "VRMC_springBone")
+    if used_ext_collider:
+        _add_extension_used(doc, "VRMC_springBone_extended_collider")
     doc.setdefault("extensions", {})["VRMC_springBone"] = ext
 
 

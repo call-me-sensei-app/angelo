@@ -158,26 +158,49 @@ def build_effector_offset_entries(
     return entries, [[frames[s], frames[e]] for s, e in spans]
 
 
-def build_fk_offset_entries(armature, frames, fk_targets_by_bone, fk_base_locals, spans, *, key_times=None):
-    """Convert dense FK target transforms + base locals into exact OFFSET layer channel entries."""
+def build_fk_offset_entries(
+    armature, frames, fk_targets_by_bone, fk_base_locals, spans, *, key_times=None, fk_eligible_by_bone=None,
+):
+    """Convert per-bone FK target transforms + base locals into exact OFFSET layer channel entries.
+
+    ``spans`` may be either a ``dict[bone_name -> [(s, e), ...]]`` (per-limb) or a flat span list.
+    """
     entries = []
+    f0 = float(frames[0]) if frames else 0.0
     for bn, target_map in fk_targets_by_bone.items():
         pb = armature.pose.bones[bn]
         rot_mode = pb.rotation_mode
         base_rows = fk_base_locals.get(bn) or []
         if len(base_rows) != len(frames):
             continue
+        b_spans = spans.get(bn, ()) if isinstance(spans, dict) else spans
+        if key_times is not None:
+            elig = (fk_eligible_by_bone or {}).get(bn)
+            if elig is not None:
+                b_key_times = [
+                    t for t in key_times
+                    if 0 <= int(round(float(t) - f0)) < len(elig) and elig[int(round(float(t) - f0))]
+                ]
+            else:
+                b_key_times = list(key_times)
+            if not b_key_times:
+                continue
+        else:
+            b_key_times = None
+            if not b_spans:
+                continue
+
         # Location (if bone is not connected)
         if not pb.bone.use_connect and "location" in target_map:
             dp_loc = pb.path_from_id("location")
             t_locs = target_map["location"]
             d_locs = [om.location_offset_delta(base_rows[i]["loc"], t_locs[i]) for i in range(len(frames))]
             for ax in range(3):
-                if key_times is not None:
+                if b_key_times is not None:
                     ser = [d_locs[i][ax] for i in range(len(frames))]
-                    pairs = [(t, om.lerp_series_at_time(frames, ser, t)) for t in key_times]
+                    pairs = [(t, om.lerp_series_at_time(frames, ser, t)) for t in b_key_times]
                 else:
-                    pairs = [(frames[i], d_locs[i][ax]) for s, e in spans for i in range(s, e + 1)]
+                    pairs = [(frames[i], d_locs[i][ax]) for s, e in b_spans for i in range(s, e + 1)]
                 entries.append((bn, dp_loc, ax, pairs))
 
         rkey = target_map.get("rot_path")
@@ -207,17 +230,17 @@ def build_fk_offset_entries(armature, frames, fk_targets_by_bone, fk_base_locals
                     d_rots.append(d)
                     prev_d = d
             n_ax = len(d_rots[0])
-            if rot_mode == "QUATERNION" and key_times is not None:
-                interp_qs = [om.interpolate_quat_series_at_time(frames, d_rots, t) for t in key_times]
+            if rot_mode == "QUATERNION" and b_key_times is not None:
+                interp_qs = [om.interpolate_quat_series_at_time(frames, d_rots, t) for t in b_key_times]
                 for ax in range(4):
-                    entries.append((bn, dp_rot, ax, [(t, q[ax]) for t, q in zip(key_times, interp_qs)]))
+                    entries.append((bn, dp_rot, ax, [(t, q[ax]) for t, q in zip(b_key_times, interp_qs)]))
             else:
                 for ax in range(n_ax):
-                    if key_times is not None:
+                    if b_key_times is not None:
                         ser = [d_rots[i][ax] for i in range(len(frames))]
-                        pairs = [(t, om.lerp_series_at_time(frames, ser, t)) for t in key_times]
+                        pairs = [(t, om.lerp_series_at_time(frames, ser, t)) for t in b_key_times]
                     else:
-                        pairs = [(frames[i], d_rots[i][ax]) for s, e in spans for i in range(s, e + 1)]
+                        pairs = [(frames[i], d_rots[i][ax]) for s, e in b_spans for i in range(s, e + 1)]
                     entries.append((bn, dp_rot, ax, pairs))
     return entries
 

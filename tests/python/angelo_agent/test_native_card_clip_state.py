@@ -31,7 +31,7 @@ from angelo_agent import canvas_rtl, card_kit as kit, ui_text  # noqa: E402
 from test_native_bake_card_scroll import KEY, VIEW_1024, actions, laid_out, options, tallest  # noqa: E402
 from test_native_scatter_card import VIEW  # noqa: E402
 
-TALL = (1488, 1380)   # A view the tallest Bake card fits whole in (the F5b Mac view, layout pixels at 1x).
+TALL = (1488, 1400)   # A view the tallest Bake card fits whole in (as in F5b, layout pixels at 1x).
 
 
 class Gpu(types.ModuleType):

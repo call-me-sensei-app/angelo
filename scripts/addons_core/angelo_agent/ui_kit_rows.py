@@ -101,7 +101,7 @@ def draw_list_row(view, rect, scale, ui=None, title="", subtitle="", lead=None, 
             right -= mw + 12 * s
         elif kind == "check":
             cx, cy = right - 6 * s, y + h / 2
-            mark = tk.TEAL if enabled else dim(tk.MUTED)
+            mark = tk.TEAL if enabled else tk.DISABLED_TEXT
             ui_kit.check(view, cx, cy, 1.15 * s, mark, 1.8 * s)
             right -= 22 * s
         elif kind == "chip":
@@ -117,13 +117,13 @@ def draw_list_row(view, rect, scale, ui=None, title="", subtitle="", lead=None, 
             view.stroke(cx + 2 * s, cy, cx - 2.5 * s, cy - 4.5 * s, tk.MUTED, 1.6 * s)
             right -= 18 * s
     width = max(20 * s, right - tx)
-    color = tk.TEXT if enabled else dim(tk.TEXT)
+    color = tk.TEXT if enabled else tk.DISABLED_TEXT
     size, small = tk.TYPE_BODY * s, tk.TYPE_SMALL * s
     title = _elide(view, title, width, size)
     if subtitle:
         ui_kit.text(view, title, tx, y + h / 2 + 3 * s, size, color)
         ui_kit.text(view, _elide(view, subtitle, width, small), tx, y + h / 2 - small - 2 * s, small,
-                    tk.MUTED if enabled else dim(tk.MUTED))
+                    tk.MUTED if enabled else tk.DISABLED_TEXT)
     else:
         text_middle(view, title, tx, y, h, size, color)
 
@@ -166,10 +166,10 @@ def draw_provider_tile(view, rect, scale, ui=None, letter="", name="", caption="
     tx = x + 12 * s + side + 10 * s
     width = x + w - 10 * s - tx
     size, small = tk.TYPE_BODY * s, tk.TYPE_SMALL * s
-    color = tk.TEXT if enabled else dim(tk.TEXT)
+    color = tk.TEXT if enabled else tk.DISABLED_TEXT
     ui_kit.text(view, _elide(view, name, width, size), tx, y + h / 2 + 3 * s, size, color)
     ui_kit.text(view, _elide(view, caption, width, small), tx, y + h / 2 - small - 2 * s, small,
-                tk.MUTED if enabled else dim(tk.MUTED))
+                tk.MUTED if enabled else tk.DISABLED_TEXT)
 
 
 # -- scrollbar ---------------------------------------------------------------------------------------------------

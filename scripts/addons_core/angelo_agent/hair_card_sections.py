@@ -5,12 +5,39 @@
 import sys
 
 from . import card_kit as kit
+from .studios.hair_salon import card_section as gc_card
 from .ui_text import iface_, n_
 
 PANELS_SECTION = n_("Panels, Crown & Inspect")
 PANEL_LABEL = n_("Drawing Panel Preset")
+PANEL_HINT = n_("Tip: Sketch plan → Add & shape panel (Soft falloff) → Paint strands with Marker → Compile")
 ADD_PANEL = n_("Add Drawing Panel")
 MAKE_BRAID = n_("Generate Braid")
+SKETCH_PLAN = n_("3D Sketch")
+SKETCH_FREEHAND = n_("Freehand (T)")
+SKETCH_CLEAR = n_("Clear Sketch")
+SHAPE_PANEL = n_("Shape Panel")
+PANEL_MARKER = n_("Panel Marker")
+COMPILE_STRANDS = n_("Compile Strands")
+MIGRATE_PART = n_("Migrate Part")
+MIGRATE_BLEND = n_("From .blend…")
+HEAD_PROXY = n_("Head Proxy")
+SKETCH_PRESET_FMT = n_("Sketch: {preset}")
+MIGRATE_PRESET_FMT = n_("Part: {preset}")
+PROXY_SHAPE_FMT = n_("Proxy: {shape}")
+
+SKETCH_PRESETS = (
+    ("ANIME_BOB", n_("Bob")), ("LONG_STRAIGHT", n_("Long")),
+    ("TWIN_TAILS", n_("Twins")), ("SHORT_LAYERED", n_("Short")),
+)
+MIGRATE_PRESETS = (
+    ("FLUFFY_TAIL", n_("Tail")), ("TWIN_TAILS", n_("Twins")),
+    ("ANIME_BANGS", n_("Bangs")), ("SIDE_BRAID_ACCENT", n_("Braid")),
+    ("AHOGE_CREST", n_("Ahoge")),
+)
+PROXY_SHAPES = (
+    ("ANIME_HEAD", n_("Anime")), ("REALISTIC_HEAD", n_("Real")), ("CHIBI_HEAD", n_("Chibi")),
+)
 PARTING_LABEL = n_("Crown Parting")
 ADD_PARTING = n_("Add Parting")
 ATTACH_ROOTS = n_("Attach Roots")
@@ -60,6 +87,10 @@ SWAY_TEST = n_("Sway Test")
 REFIT_HEAD = n_("Refit Head")
 CUSTOM_KEYS = n_("Custom Keys")
 VRCHAT_EXPORT = n_("VRChat Pack")
+SALON_COMPILE = n_("Salon Updo")
+SALON_PATCH = n_("Loosen Braid")
+SALON_DYE = n_("Zone Dye")
+GUIDE_CAGE_PRESETS = gc_card.GC_PRESET_CHOICES
 
 CUSTOM_PROFILES = (
     ("DIAMOND", n_("Diamond")), ("CRESCENT", n_("Crescent")), ("FLAT_RIBBON", n_("Ribbon")),
@@ -90,6 +121,18 @@ def _label(b, label):
     b.gap(2)
 
 
+def _short_label(items, key):
+    for k, lbl in items:
+        if k == key:
+            return iface_(lbl)
+    return iface_(items[0][1])
+
+
+def cycle_choice(items, current, value=None):
+    keys = [k for k, _ in items]
+    return value if value in keys else keys[(keys.index(current) + 1) % len(keys)]
+
+
 def build_panels_disclosure(card, b, state, panel_presets):
     b.disclosure("toggle_panels", iface_(PANELS_SECTION), card.panels_open)
     if not card.panels_open:
@@ -99,31 +142,55 @@ def build_panels_disclosure(card, b, state, panel_presets):
     b.choice("panel_preset", [(k, iface_(lbl)) for k, lbl in panel_presets], card.panel_preset,
              "choice_open", open=lambda: not card.fold.folded and card.open_choice == "panel_preset",
              close_action="choice_close")
-    b.gap(4)
+    b.gap(3)
     b.buttons([
         ("add_panel", None, iface_(ADD_PANEL), "secondary", True),
         ("make_braid", None, iface_(MAKE_BRAID), "secondary", True),
-    ], align="left", height=30)
-    b.gap(5)
+    ], align="left", height=26)
+    b.gap(2)
+    b.buttons([
+        ("hair_panel_sculpt", None, iface_(SHAPE_PANEL), "secondary", True),
+        ("hair_panel_marker", None, iface_(PANEL_MARKER), "secondary", True),
+        ("hair_panel_compile", None, iface_(COMPILE_STRANDS), "secondary", True),
+    ], align="left", height=26)
+    b.gap(2)
+    b.buttons([
+        ("hair_sketch_plan", None, iface_(SKETCH_PLAN), "secondary", True),
+        ("hair_sketch_draw", None, iface_(SKETCH_FREEHAND), "secondary", True),
+        ("hair_sketch_clear", None, iface_(SKETCH_CLEAR), "secondary", True),
+    ], align="left", height=25)
+    b.gap(2)
+    b.buttons([
+        ("sketch_preset", None, iface_(SKETCH_PRESET_FMT, preset=_short_label(SKETCH_PRESETS, card.sketch_preset)), "secondary", True),
+        ("migrate_preset", None, iface_(MIGRATE_PRESET_FMT, preset=_short_label(MIGRATE_PRESETS, card.migrate_preset)), "secondary", True),
+        ("proxy_shape", None, iface_(PROXY_SHAPE_FMT, shape=_short_label(PROXY_SHAPES, card.proxy_shape)), "secondary", True),
+    ], align="left", height=24)
+    b.gap(2)
+    b.buttons([
+        ("hair_migrate_part", None, iface_(MIGRATE_PART), "secondary", True),
+        ("hair_migrate_blend", None, iface_(MIGRATE_BLEND), "secondary", True),
+        ("hair_head_proxy", None, iface_(HEAD_PROXY), "secondary", True),
+    ], align="left", height=25)
+    b.gap(4)
     _label(b, PARTING_LABEL)
     b.segmented("parting_style", [(k, iface_(lbl)) for k, lbl in PARTING_STYLES], card.parting_style, width=b.inner)
-    b.gap(4)
+    b.gap(3)
     b.buttons([
         ("crown_parting", None, iface_(ADD_PARTING), "secondary", True),
         ("attach_parting", None, iface_(ATTACH_ROOTS), "secondary", state.curve_count > 0),
-    ], align="left", height=30)
-    b.gap(5)
+    ], align="left", height=26)
+    b.gap(4)
     _label(b, INSPECT_LABEL)
     b.segmented("inspect_mode", [(k, iface_(lbl)) for k, lbl in INSPECT_MODES], state.inspect_mode, width=b.inner)
-    b.gap(4)
+    b.gap(3)
     b.buttons([
         ("crown_normals", None, iface_(CROWN_NORMALS), "secondary", state.has_walls),
         ("hair_outline", None, iface_(HAIR_OUTLINE), "secondary", state.has_walls),
-    ], align="left", height=30)
-    b.gap(5)
+    ], align="left", height=26)
+    b.gap(4)
     _label(b, PROJ_LABEL)
     b.segmented("projection_mode", [(k, iface_(lbl)) for k, lbl in PROJECTION_MODES], card.projection_mode, width=b.inner)
-    b.gap(4)
+    b.gap(3)
 
 
 def build_sculpt_disclosure(card, b, state):
@@ -187,11 +254,13 @@ def build_sculpt_disclosure(card, b, state):
 
 
 def build_pipeline_v330_disclosure(card, b, state):
-    """Collapsible v3.3.0 end-to-end hair production tools (Strip UV, Optimize, Bake v2, Auto-Rig, Refit, VRChat)."""
+    """Collapsible v3.3.0 end-to-end hair production tools (Guide Cage, Strip UV, Bake v2, Auto-Rig, VRChat)."""
     b.disclosure("toggle_pipeline", iface_(PIPELINE_SECTION), card.pipeline_open)
     if not card.pipeline_open:
         return
     b.gap(4)
+    gc_card.build_guide_cage_disclosure(card, b, state)
+    b.gap(3)
     has_mesh = state.has_meshes or state.has_walls
     b.buttons([
         ("hair_strip_uv", None, iface_(STRIP_UV), "secondary", has_mesh),
@@ -233,6 +302,12 @@ def build_pipeline_v330_disclosure(card, b, state):
         ("hair_custom_shapekeys", None, iface_(CUSTOM_KEYS), "secondary", has_mesh),
         ("hair_vrchat_export", None, iface_(VRCHAT_EXPORT), "secondary", has_mesh),
     ], align="left", height=30)
+    b.gap(3)
+    b.buttons([
+        ("salon_compile", None, iface_(SALON_COMPILE), "secondary", True),
+        ("salon_patch", None, iface_(SALON_PATCH), "secondary", True),
+        ("salon_apply_dye", None, iface_(SALON_DYE), "secondary", True),
+    ], align="left", height=28)
     b.gap(4)
 
 

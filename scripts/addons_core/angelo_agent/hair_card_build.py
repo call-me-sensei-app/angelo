@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Hair Card Studio Blender mesh/child materialization, metadata helpers & journaled v3.3.0 commit hooks."""
 
-import json, math, os
+import json, math
+from pathlib import Path
 import bpy
 import numpy as np
 
@@ -62,8 +63,7 @@ def require_editable(obj, label):
     if getattr(obj.data, "users", 1) > 1:
         raise RefusalError(f"{label}: mesh '{obj.data.name}' is shared by {obj.data.users} objects; make single-user before editing", code="UNSUPPORTED")
 
-
-def extract_external_guides(source_obj, head_verts, head_tris, *, facing_axis="AUTO", seed=19):
+def extract_external_guides(source_obj, head_verts, head_tris, *, facing_axis="AUTO", seed=19, scene=None):
     """Extract world-space guide curves from a MESH (via Mesh-to-Hair v2) or CURVE/CURVES object."""
     if source_obj is None:
         return None
@@ -87,6 +87,9 @@ def extract_external_guides(source_obj, head_verts, head_tris, *, facing_axis="A
             if len(sl) >= 2:
                 strands.append(sl)
         return strands if strands else None
+    if source_obj.type == "EMPTY":
+        from .studios.hair_salon.guide_cage_scene import extract_cage_empty_guides
+        return extract_cage_empty_guides(source_obj, scene, lambda ch, sc: extract_external_guides(ch, head_verts, head_tris, facing_axis=facing_axis, seed=seed, scene=sc))
     if source_obj.type == "MESH":
         sv, st, srgb, is_srgb = extract_world_triangles_and_colors(source_obj, sample_colors=True, use_uv_lookahead=False)
         res = solve_mesh_to_hair_v2(
@@ -148,43 +151,34 @@ def write_card_mesh_data(me, build_res, *, world_to_local=None):
         me.normals_split_custom_set(lnrms.astype(np.float32).tolist())
 
 
-def build_guide_curve_data(name_prefix, solved_layers, *, stage=None, world_to_local=None, hu=0.24):
+def build_guide_curve_data(name_prefix, solved_layers, *, stage=None, world_to_local=None, hu=0.24, on_alloc=None):
     """Build colored 3D guide-curve datablock for instant ``Curves`` display mode."""
     cu = bpy.data.curves.new(f"{name_prefix}_GuidesData", "CURVE")
-    cu.dimensions = "3D"
-    cu.bevel_depth = max(0.0004, float(hu) * 0.005)
-    cu.bevel_resolution = 0
-    if stage is not None and hasattr(stage, "track_id"):
-        stage.track_id(cu)
-
+    if on_alloc is not None: on_alloc("curve", cu)
+    if stage is not None and hasattr(stage, "track_id"): stage.track_id(cu)
+    cu.dimensions, cu.bevel_depth, cu.bevel_resolution = "3D", max(0.0004, float(hu) * 0.005), 0
     mat_idx_by_lid = {}
     for item in solved_layers:
-        if item["kind"] != "cards" or len(item["strands"]) == 0:
-            continue
+        if item["kind"] != "cards" or len(item["strands"]) == 0: continue
         lid = item["id"]
         if lid not in mat_idx_by_lid:
             gm = bpy.data.materials.new(f"_HC_Guide_{lid[:16]}")
+            if on_alloc is not None: on_alloc("material", gm)
+            if stage is not None and hasattr(stage, "track_id"): stage.track_id(gm)
             gm.use_nodes = True
             rgb = hex_to_linear_rgb(item["color_hex"])
             bsdf = next((n for n in gm.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
             if bsdf is not None:
                 bsdf.inputs["Base Color"].default_value = (float(rgb[0]), float(rgb[1]), float(rgb[2]), 1.0)
-                if "Emission Color" in bsdf.inputs:
-                    bsdf.inputs["Emission Color"].default_value = (float(rgb[0]), float(rgb[1]), float(rgb[2]), 1.0)
-                if "Emission Strength" in bsdf.inputs:
-                    bsdf.inputs["Emission Strength"].default_value = 0.35
+                if "Emission Color" in bsdf.inputs: bsdf.inputs["Emission Color"].default_value = (float(rgb[0]), float(rgb[1]), float(rgb[2]), 1.0)
+                if "Emission Strength" in bsdf.inputs: bsdf.inputs["Emission Strength"].default_value = 0.35
             gm.diffuse_color = (float(rgb[0]), float(rgb[1]), float(rgb[2]), 1.0)
-            if stage is not None and hasattr(stage, "track_id"):
-                stage.track_id(gm)
             cu.materials.append(gm)
             mat_idx_by_lid[lid] = len(cu.materials) - 1
-
-        mi = mat_idx_by_lid[lid]
-        strands = item["strands"]
+        mi, strands = mat_idx_by_lid[lid], item["strands"]
         step = max(1, len(strands) // 160)
         for pts in strands[::step]:
-            if len(pts) < 2:
-                continue
+            if len(pts) < 2: continue
             lpts = _xform_pts(pts, world_to_local)
             sp = cu.splines.new("POLY")
             sp.points.add(len(lpts) - 1)
@@ -194,26 +188,22 @@ def build_guide_curve_data(name_prefix, solved_layers, *, stage=None, world_to_l
     return cu
 
 
-def build_guide_preview_obj(scene, parent_obj, solved_layers, *, stage=None, world_to_local=None, hu=0.24):
+def build_guide_preview_obj(scene, parent_obj, solved_layers, *, stage=None, world_to_local=None, hu=0.24, on_alloc=None):
     """Build or update thin colored curve-guide child object under ``parent_obj``."""
     existing = next((c for c in parent_obj.children if c.get("angelo_hc_guides_preview")), None)
-    cu = build_guide_curve_data(parent_obj.name, solved_layers, stage=stage, world_to_local=world_to_local, hu=hu)
+    cu = build_guide_curve_data(parent_obj.name, solved_layers, stage=stage, world_to_local=world_to_local, hu=hu, on_alloc=on_alloc)
     if existing is not None:
         old_data = existing.data
         existing.data = cu
-        if old_data is not None and old_data.users == 0:
-            bpy.data.curves.remove(old_data)
+        if old_data is not None and old_data.users == 0: bpy.data.curves.remove(old_data)
         return existing
-
     g_obj = bpy.data.objects.new(f"{parent_obj.name}_Guides", cu)
-    g_obj.parent = parent_obj
-    g_obj["angelo_hc_guides_preview"] = True
-    g_obj.hide_viewport = True
-    g_obj.hide_render = True
-    if stage is not None and hasattr(stage, "add_object"):
-        stage_new_obj(stage, g_obj, g_obj.name, None)
-    else:
-        scene.collection.objects.link(g_obj)
+    if on_alloc is not None: on_alloc("object", g_obj)
+    if stage is not None and hasattr(stage, "track_id"): stage.track_id(g_obj)
+    g_obj.parent, g_obj["angelo_hc_guides_preview"] = parent_obj, True
+    g_obj.hide_viewport = g_obj.hide_render = True
+    if stage is not None and hasattr(stage, "add_object"): stage_new_obj(stage, g_obj, g_obj.name, None)
+    else: scene.collection.objects.link(g_obj)
     return g_obj
 
 
@@ -249,7 +239,7 @@ def sync_accessories(scene, parent_obj, accessories, *, stage=None, world_to_loc
 
 def store_external_guides(hair_obj, guides, world_to_local=None):
     """Persist converted guide polylines in ``hair_obj`` local space so edits never lose converted grooms."""
-    if not guides:
+    if guides is None or len(guides) == 0:
         return
     packed = []
     for g in guides:
@@ -356,10 +346,8 @@ def _journal_idprop(obj, key, new_val, undo_journal):
     prev = obj.get(key)
     obj[key] = new_val
     def _rb(o=obj, k=key, h=had, p=prev):
-        if h:
-            o[k] = p
-        elif k in o:
-            del o[k]
+        if h: o[k] = p
+        elif k in o: del o[k]
     undo_journal.append(_rb)
 
 
@@ -375,13 +363,24 @@ def _snap_view(live_obj):
 
 def _restore_view(snap):
     o, pm, pt, pm0, hv, hr, gc, gv, gr = snap
-    if pt is not None:
-        o["angelo_hc_textured_mat"] = pt
-    o[HAIR_CARD_MODE_PROP] = pm; o.hide_viewport = hv; o.hide_render = hr
-    if pm0 is not None and o.data and len(o.data.materials) > 0:
-        o.data.materials[0] = pm0
-    if gc is not None:
-        gc.hide_viewport = gv; gc.hide_render = gr
+    if pt is not None: o["angelo_hc_textured_mat"] = pt
+    o[HAIR_CARD_MODE_PROP], o.hide_viewport, o.hide_render = pm, hv, hr
+    if pm0 is not None and o.data and len(o.data.materials) > 0: o.data.materials[0] = pm0
+    if gc is not None: gc.hide_viewport, gc.hide_render = gv, gr
+
+
+def hide_source_targets(src, scene=None):
+    """Return ``src`` plus owned scene children when ``src`` is a tagged Hair Guide Cage root."""
+    from .studios.hair_salon import guide_cage_tx as tx
+    if src is None or (scene is not None and not tx.is_in_scene(src, scene)):
+        raise RefusalError("Hair card source left the active scene", code="STALE_DEPENDENCY")
+    targets = [src]
+    if src.type == "EMPTY" and "angelo_hair_guide_cage_v1" in src:
+        targets.extend(tx.owned_children_in_scene(src, scene))
+    for obj in targets:
+        if tx.is_linked_in_other_scene(obj, scene) or not getattr(obj, "is_editable", True):
+            raise RefusalError(f"Cannot hide shared or read-only source '{obj.name}'. Set hide_source=False.", code="OWNERSHIP")
+    return targets
 
 
 def commit_v330_hair_card_effects(stage, live_scene, resolve_live, field_journal, undo_journal, keep_roots):
@@ -390,10 +389,15 @@ def commit_v330_hair_card_effects(stage, live_scene, resolve_live, field_journal
         kind = ent.get("kind")
         if kind == "hide_source":
             src = resolve_live(stage, live_scene, ent.get("target"))
-            if src is not None:
-                field_journal.append((src, "hide_viewport", bool(src.hide_viewport)))
-                field_journal.append((src, "hide_render", bool(src.hide_render)))
-                src.hide_viewport = True; src.hide_render = True
+            # New aliases are still private until program_commit links them after these hooks.
+            scope = live_scene
+            if str(ent["target"]).startswith("$"):
+                from .stage_new_objects import new_objects
+                if src in new_objects(stage):
+                    scope = stage.scene
+            for ob in hide_source_targets(src, scope):
+                field_journal.extend(((ob, "hide_viewport", bool(ob.hide_viewport)), (ob, "hide_render", bool(ob.hide_render))))
+                ob.hide_viewport = ob.hide_render = True
         elif kind == "edit_sync":
             live_obj = resolve_live(stage, live_scene, ent.get("target"))
             if live_obj is None:
@@ -473,24 +477,11 @@ def publish_v330_hair_card_renders(stage, live_scene, resolve_live, disk_journal
         live_obj = resolve_live(stage, live_scene, job.get("target"))
         if live_obj is None:
             continue
-        out_p = job["output_path"]
-        existed = os.path.exists(out_p)
-        prev_bytes = None
-        if existed:
-            with open(out_p, "rb") as fh:
-                prev_bytes = fh.read()
+        out_p = Path(job["output_path"])
+        prev_bytes = out_p.read_bytes() if out_p.exists() else None
         render_hair_card_triptych(
             live_scene, live_obj,
             cameras=job["cameras"], focus=job["focus"], lighting=job["lighting"],
-            output_path=out_p, width=job["width"], height=job["height"],
+            output_path=str(out_p), width=job["width"], height=job["height"],
         )
-        if existed and prev_bytes is not None:
-            def _restore_png(p=out_p, data=prev_bytes):
-                with open(p, "wb") as fh:
-                    fh.write(data)
-            disk_journal.append(_restore_png)
-        else:
-            def _rm_png(p=out_p):
-                if os.path.exists(p):
-                    os.remove(p)
-            disk_journal.append(_rm_png)
+        disk_journal.append(lambda p=out_p, data=prev_bytes: p.write_bytes(data) if data is not None else p.unlink(missing_ok=True))

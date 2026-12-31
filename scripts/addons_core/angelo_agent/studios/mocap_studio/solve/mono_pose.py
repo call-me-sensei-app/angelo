@@ -1154,12 +1154,11 @@ def build_rigid_motion_clip(
         fc = np.clip(np.asarray(face_conf, dtype=np.float32), 0.0, 1.0)
     else:
         fc = np.zeros(n_f, dtype=np.float32)
-    if gaze_yaw_pitch is not None and len(gaze_yaw_pitch) == n_f:
-        gz = np.asarray(gaze_yaw_pitch, dtype=np.float32)
-    else:
-        gz = np.zeros((n_f, 2, 2), dtype=np.float32)
+    has_gaze = gaze_yaw_pitch is not None and len(gaze_yaw_pitch) == n_f
+    gz = np.asarray(gaze_yaw_pitch, dtype=np.float32) if has_gaze else None
 
     obs_stats["face_pct"] = round(100.0 * float(np.mean(fc > 0.15)), 1) if n_f else 0.0
+    obs_stats["gaze_observed"] = bool(has_gaze)
     obs_stats["tongue"] = str(tongue_status)
     obs_stats["tongue_pct"] = round(float(tongue_observed_pct), 1) if tongue_status != "unavailable" else 0.0
 
@@ -1181,9 +1180,10 @@ def build_rigid_motion_clip(
         "contacts": contacts.astype(bool),
         "face_w": fw,
         "face_conf": fc,
-        "gaze": gz,
         "breakdown_mask": breakdown.astype(bool),
     }
+    if gz is not None:
+        arrays["gaze"] = gz
     meta = {
         **root_meta,
         "frames": n_f,

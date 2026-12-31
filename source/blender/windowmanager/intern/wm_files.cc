@@ -10,6 +10,7 @@
  */
 
 /* Placed up here because of crappy WINSOCK stuff. */
+#include <algorithm>
 #include <cerrno>
 #include <cstddef>
 #include <cstring>
@@ -21,6 +22,7 @@
 #include <vector>
 #include <climits>
 #ifndef WIN32
+#  include <sys/stat.h>
 #  include <unistd.h>
 #else
 #  include <io.h>
@@ -37,6 +39,7 @@
 /* For #SHGetSpecialFolderPath, has to be done before `BLI_winstuff.hh`
  * because 'near' is disabled through `BLI_windstuff.h`. */
 #  include "BLI_winstuff.hh"
+#  include "utfconv.hh"
 #  include <shlobj.h>
 #endif
 
@@ -49,6 +52,7 @@
 #include "MEM_guardedalloc.h"
 
 #include "BLI_fileops.hh"
+#include "BLI_fileops_types.hh"
 #include "BLI_filereader.hh"
 #include "BLI_hash_xxh3.hh"
 #include "BLI_linklist.hh"
@@ -1371,10 +1375,959 @@ static std::string wm_angelo_recovery_note_stamp(const char *recovery_filepath)
                      int64_t(info.st_mtime));
 }
 
-void WM_angelo_recovery_note_write(const Main *bmain, const char *recovery_filepath)
+static bool wm_angelo_valid_document_id(const char *id)
+{
+  if (id == nullptr) {
+    return false;
+  }
+  size_t length = 0;
+  for (; id[length] != '\0'; length++) {
+    const char ch = id[length];
+    const bool hex = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+    if (!hex || length >= 32) {
+      return false;
+    }
+  }
+  return length == 32;
+}
+
+static std::string wm_angelo_hex_encode(const std::string &raw)
+{
+  static const char digits[] = "0123456789abcdef";
+  std::string out;
+  out.reserve(raw.size() * 2);
+  for (const unsigned char ch : raw) {
+    out.push_back(digits[(ch >> 4) & 0x0f]);
+    out.push_back(digits[ch & 0x0f]);
+  }
+  return out;
+}
+
+static bool wm_angelo_hex_decode(const std::string_view hex, std::string *r_out)
+{
+  if ((hex.size() & 1U) != 0) {
+    return false;
+  }
+  std::string out;
+  out.reserve(hex.size() / 2);
+  auto nibble = [](const char ch) -> int {
+    if (ch >= '0' && ch <= '9') {
+      return ch - '0';
+    }
+    if (ch >= 'a' && ch <= 'f') {
+      return 10 + (ch - 'a');
+    }
+    return -1;
+  };
+  for (size_t i = 0; i < hex.size(); i += 2) {
+    const int hi = nibble(hex[i]);
+    const int lo = nibble(hex[i + 1]);
+    if (hi < 0 || lo < 0) {
+      return false;
+    }
+    const char ch = static_cast<char>((hi << 4) | lo);
+    if (ch == '\0') {
+      return false; /* Reject embedded NUL bytes in decoded paths. */
+    }
+    out.push_back(ch);
+  }
+  *r_out = std::move(out);
+  return true;
+}
+
+static bool wm_angelo_file_identity_equal(const FileIdentity &a, const FileIdentity &b);
+
+static bool wm_angelo_same_file_node(const FileIdentity &a, const FileIdentity &b)
+{
+  return a.device == b.device && a.device_signed == b.device_signed &&
+         a.index_low == b.index_low && a.index_high == b.index_high &&
+         (a.index_low != 0 || a.index_high != 0);
+}
+
+static bool wm_angelo_same_directory(const char *dir_a, const char *dir_b)
+{
+  if (dir_a == nullptr || dir_b == nullptr || dir_a[0] == '\0' || dir_b[0] == '\0') {
+    return false;
+  }
+  if (wm_angelo_same_path(wm_angelo_canonical_path(dir_a), wm_angelo_canonical_path(dir_b))) {
+    return true;
+  }
+#ifdef WIN32
+  FileIdentity id_a{}, id_b{};
+  if (BLI_file_identity(dir_a, &id_a) && BLI_file_identity(dir_b, &id_b)) {
+    return wm_angelo_same_file_node(id_a, id_b);
+  }
+#else
+  /* Follow directory symlinks (e.g., macOS /tmp -> /private/tmp, /var -> /private/var) and
+   * compare device/inode only so tempdir mtime updates never cause false negatives. */
+  struct stat st_a{}, st_b{};
+  if (stat(dir_a, &st_a) == 0 && stat(dir_b, &st_b) == 0 && S_ISDIR(st_a.st_mode) &&
+      S_ISDIR(st_b.st_mode))
+  {
+    return st_a.st_dev == st_b.st_dev && st_a.st_ino == st_b.st_ino;
+  }
+#endif
+  return false;
+}
+
+static bool wm_angelo_same_dir_or_file(const char *path_a, const char *path_b)
+{
+  if (path_a == nullptr || path_b == nullptr || path_a[0] == '\0' || path_b[0] == '\0') {
+    return false;
+  }
+  if (wm_angelo_same_path(wm_angelo_canonical_path(path_a), wm_angelo_canonical_path(path_b))) {
+    return true;
+  }
+  FileIdentity id_a{}, id_b{};
+  if (BLI_file_identity(path_a, &id_a) && BLI_file_identity(path_b, &id_b)) {
+    return wm_angelo_same_file_node(id_a, id_b);
+  }
+  return wm_angelo_same_directory(path_a, path_b);
+}
+
+bool WM_angelo_is_temp_recovery_file(const char *filepath)
+{
+  if (filepath == nullptr || filepath[0] == '\0' || strlen(filepath) >= FILE_MAX) {
+    return false;
+  }
+  const char *tempdir_base = BKE_tempdir_base();
+  if (tempdir_base == nullptr || tempdir_base[0] == '\0') {
+    return false;
+  }
+  char tempdir[FILE_MAX], path[FILE_MAX], parent_dir[FILE_MAX];
+  STRNCPY(tempdir, tempdir_base);
+  BLI_path_canonicalize_native(tempdir, sizeof(tempdir));
+  BLI_path_slash_rstrip(tempdir);
+  STRNCPY(path, filepath);
+  BLI_path_canonicalize_native(path, sizeof(path));
+  /* Require the file to be a DIRECT child of BKE_tempdir_base() (never nested temp subdirs),
+   * comparing parent directories by resolved OS identity so macOS /tmp <-> /private/tmp,
+   * /var <-> /private/var, and Windows 8.3 short %TEMP% paths match reliably. */
+  BLI_path_split_dir_part(path, parent_dir, sizeof(parent_dir));
+  BLI_path_slash_rstrip(parent_dir);
+  if (parent_dir[0] == '\0' || !wm_angelo_same_directory(parent_dir, tempdir)) {
+    return false;
+  }
+  const char *base = BLI_path_basename(path);
+  if (base == nullptr || base[0] == '\0') {
+    return false;
+  }
+  if (WM_angelo_same_file_name(base, BLENDER_QUIT_FILE)) {
+    return true;
+  }
+  static constexpr std::string_view autosave_suffix = "_autosave.blend";
+  const size_t base_len = strlen(base);
+  if (base_len <= autosave_suffix.size()) {
+    return false;
+  }
+  return BLI_strcasecmp(base + (base_len - autosave_suffix.size()), autosave_suffix.data()) == 0;
+}
+
+static std::string wm_angelo_recovery_receipt_dir(const bool create)
+{
+  std::string root = wm_angelo_state_root;
+  if (root.empty()) {
+    const std::optional<std::string> fallback =
+        create ? BKE_appdir_folder_id_create(BLENDER_USER_CONFIG, "angelo-agent") :
+                 BKE_appdir_folder_id(BLENDER_USER_CONFIG, "angelo-agent");
+    if (!fallback || fallback->empty()) {
+      return "";
+    }
+    root = *fallback;
+  }
+  char root_norm[FILE_MAX], dir[FILE_MAX];
+  if (root.size() >= sizeof(root_norm)) {
+    return "";
+  }
+  STRNCPY(root_norm, root.c_str());
+  BLI_path_normalize(root_norm);
+  BLI_path_slash_rstrip(root_norm);
+  BLI_path_join(dir, sizeof(dir), root_norm, "recovery-docs");
+#ifdef WIN32
+  DWORD root_attrs = INVALID_FILE_ATTRIBUTES;
+  {
+    UTF16_ENCODE(root_norm);
+    root_attrs = GetFileAttributesW(root_norm_16);
+    if (root_attrs == INVALID_FILE_ATTRIBUTES && create) {
+      BLI_dir_create_recursive(root_norm);
+      root_attrs = GetFileAttributesW(root_norm_16);
+    }
+    UTF16_UN_ENCODE(root_norm);
+  }
+  if (root_attrs == INVALID_FILE_ATTRIBUTES || (root_attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+      (root_attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+  {
+    if (create) {
+      CLOG_WARN(&LOG, "Angelo: recovery receipt root \"%s\" is unavailable or unsafe", root_norm);
+    }
+    return "";
+  }
+  DWORD dir_attrs = INVALID_FILE_ATTRIBUTES;
+  bool dir_ok = true;
+  {
+    UTF16_ENCODE(dir);
+    dir_attrs = GetFileAttributesW(dir_16);
+    if (dir_attrs == INVALID_FILE_ATTRIBUTES) {
+      if (!create || (!CreateDirectoryW(dir_16, nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)) {
+        dir_ok = false;
+      }
+      else {
+        dir_attrs = GetFileAttributesW(dir_16);
+      }
+    }
+    UTF16_UN_ENCODE(dir);
+  }
+  if (!dir_ok || dir_attrs == INVALID_FILE_ATTRIBUTES ||
+      (dir_attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+      (dir_attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+  {
+    if (create) {
+      CLOG_WARN(&LOG, "Angelo: recovery receipt directory \"%s\" is unavailable or unsafe", dir);
+    }
+    return "";
+  }
+#else
+  struct stat root_st;
+  if (lstat(root_norm, &root_st) != 0) {
+    if (!create || errno != ENOENT || !BLI_dir_create_recursive(root_norm)) {
+      if (create) {
+        CLOG_WARN(&LOG, "Angelo: recovery receipt root \"%s\" could not be created", root_norm);
+      }
+      return "";
+    }
+    chmod(root_norm, 0700);
+    if (lstat(root_norm, &root_st) != 0) {
+      return "";
+    }
+  }
+  /* Reject world-writable roots, and reject group-writable roots unless owned by the user's own
+   * primary group (Ubuntu/Debian/Fedora default user-private umask 0002 creates 0775 dirs). */
+  if (!S_ISDIR(root_st.st_mode) || root_st.st_uid != getuid() ||
+      (root_st.st_mode & S_IWOTH) != 0 ||
+      ((root_st.st_mode & S_IWGRP) != 0 && root_st.st_gid != getgid()))
+  {
+    if (create) {
+      CLOG_WARN(&LOG, "Angelo: recovery receipt root \"%s\" has unsafe permissions", root_norm);
+    }
+    return "";
+  }
+  struct stat dir_st;
+  if (lstat(dir, &dir_st) != 0) {
+    if (!create || (mkdir(dir, 0700) != 0 && errno != EEXIST) || lstat(dir, &dir_st) != 0) {
+      if (create) {
+        CLOG_WARN(&LOG, "Angelo: could not create recovery receipt dir \"%s\"", dir);
+      }
+      return "";
+    }
+  }
+  if (!S_ISDIR(dir_st.st_mode) || dir_st.st_uid != getuid() ||
+      (dir_st.st_mode & (S_IWGRP | S_IWOTH)) != 0)
+  {
+    if (create) {
+      CLOG_WARN(&LOG, "Angelo: recovery receipt dir \"%s\" has unsafe permissions", dir);
+    }
+    return "";
+  }
+#endif
+  return std::string(dir);
+}
+
+static std::string wm_angelo_recovery_receipt_path(const char *recovery_filepath,
+                                                   const bool create_dir)
+{
+  const std::string dir = wm_angelo_recovery_receipt_dir(create_dir);
+  if (dir.empty() || !WM_angelo_is_temp_recovery_file(recovery_filepath)) {
+    return "";
+  }
+  /* All valid temp recovery files live directly in BKE_tempdir_base(), so keying by normalized
+   * basename avoids macOS /var <-> /private/var and Windows 8.3 short-path hash mismatches. */
+  const char *base = BLI_path_basename(recovery_filepath);
+  if (base == nullptr || base[0] == '\0') {
+    return "";
+  }
+  std::string key(base);
+#if defined(WIN32) || defined(__APPLE__)
+  for (char &ch : key) {
+    if (ch >= 'A' && ch <= 'Z') {
+      ch = char(ch - 'A' + 'a');
+    }
+  }
+#endif
+  const std::array<uint8_t, 16> digest = BLI_hash_xxh3_128(
+      Span<std::byte>(reinterpret_cast<const std::byte *>(key.data()), key.size()));
+  const std::string hex = wm_angelo_hex_encode(
+      std::string(reinterpret_cast<const char *>(digest.data()), digest.size()));
+  const std::string filename = "rec-" + hex + ".doc";
+  char full[FILE_MAX];
+  BLI_path_join(full, sizeof(full), dir.c_str(), filename.c_str());
+  return std::string(full);
+}
+
+static bool wm_angelo_remove_private_receipt(const std::string &path)
+{
+  if (path.empty()) {
+    return false;
+  }
+#ifdef WIN32
+  bool removed = false;
+  const char *cpath = path.c_str();
+  {
+    UTF16_ENCODE(cpath);
+    const DWORD attrs = GetFileAttributesW(cpath_16);
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+        (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+    {
+      removed = DeleteFileW(cpath_16) != 0;
+    }
+    UTF16_UN_ENCODE(cpath);
+  }
+  return removed;
+#else
+  struct stat st;
+  if (lstat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != getuid()) {
+    return false;
+  }
+  return unlink(path.c_str()) == 0;
+#endif
+}
+
+static bool wm_angelo_write_private_receipt(const std::string &dest, const std::string &content)
+{
+  static uint64_t tmp_seq = 0;
+  if (dest.empty()) {
+    return false;
+  }
+  const std::string tmp = fmt::format(
+      "{}.{}.{}.tmp", dest, static_cast<long long>(abs(getpid())), ++tmp_seq);
+#ifdef WIN32
+  bool ok = false;
+  const char *ctmp = tmp.c_str();
+  const char *cdest = dest.c_str();
+  {
+    UTF16_ENCODE(ctmp);
+    UTF16_ENCODE(cdest);
+    HANDLE handle = CreateFileW(ctmp_16,
+                                GENERIC_WRITE,
+                                0,
+                                nullptr,
+                                CREATE_NEW,
+                                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                                nullptr);
+    if (handle != INVALID_HANDLE_VALUE) {
+      ok = true;
+      size_t written_total = 0;
+      while (written_total < content.size()) {
+        DWORD chunk = 0;
+        const DWORD want = static_cast<DWORD>(
+            std::min<size_t>(content.size() - written_total, 65536));
+        if (!WriteFile(handle, content.data() + written_total, want, &chunk, nullptr) ||
+            chunk == 0)
+        {
+          ok = false;
+          break;
+        }
+        written_total += chunk;
+      }
+      if (ok && !FlushFileBuffers(handle)) {
+        ok = false;
+      }
+      if (!CloseHandle(handle)) {
+        ok = false;
+      }
+      if (ok) {
+        const DWORD dest_attrs = GetFileAttributesW(cdest_16);
+        if (dest_attrs != INVALID_FILE_ATTRIBUTES &&
+            ((dest_attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
+             (dest_attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0))
+        {
+          ok = false;
+        }
+      }
+      if (ok &&
+          !MoveFileExW(ctmp_16, cdest_16, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+      {
+        ok = false;
+      }
+      if (!ok) {
+        DeleteFileW(ctmp_16);
+      }
+    }
+    UTF16_UN_ENCODE(cdest);
+    UTF16_UN_ENCODE(ctmp);
+  }
+  return ok;
+#else
+  int open_flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW;
+#  ifdef O_CLOEXEC
+  open_flags |= O_CLOEXEC;
+#  endif
+  const int fd = open(tmp.c_str(), open_flags, 0600);
+  if (fd < 0) {
+    return false;
+  }
+  bool ok = true;
+  size_t written_total = 0;
+  while (written_total < content.size()) {
+    const ssize_t n = write(fd, content.data() + written_total, content.size() - written_total);
+    if (n < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      ok = false;
+      break;
+    }
+    if (n == 0) {
+      ok = false;
+      break;
+    }
+    written_total += size_t(n);
+  }
+  if (ok && fsync(fd) != 0) {
+    ok = false;
+  }
+  if (close(fd) != 0) {
+    ok = false;
+  }
+  if (ok) {
+    struct stat dest_st;
+    if (lstat(dest.c_str(), &dest_st) == 0) {
+      if (!S_ISREG(dest_st.st_mode) || dest_st.st_uid != getuid()) {
+        ok = false;
+      }
+    }
+    else if (errno != ENOENT) {
+      ok = false;
+    }
+  }
+  if (ok && rename(tmp.c_str(), dest.c_str()) != 0) {
+    ok = false;
+  }
+  if (!ok) {
+    unlink(tmp.c_str());
+  }
+  return ok;
+#endif
+}
+
+static bool wm_angelo_read_private_receipt(const std::string &path, std::string *r_content)
+{
+  static constexpr size_t MAX_RECEIPT_BYTES = 16384;
+  if (path.empty()) {
+    return false;
+  }
+#ifdef WIN32
+  HANDLE handle = INVALID_HANDLE_VALUE;
+  const char *cpath = path.c_str();
+  {
+    UTF16_ENCODE(cpath);
+    handle = CreateFileW(cpath_16,
+                         GENERIC_READ,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         nullptr,
+                         OPEN_EXISTING,
+                         FILE_FLAG_OPEN_REPARSE_POINT,
+                         nullptr);
+    UTF16_UN_ENCODE(cpath);
+  }
+  if (handle == INVALID_HANDLE_VALUE) {
+    return false;
+  }
+  BY_HANDLE_FILE_INFORMATION info{};
+  if (!GetFileInformationByHandle(handle, &info) ||
+      (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0)
+  {
+    CloseHandle(handle);
+    return false;
+  }
+  const uint64_t size = (uint64_t(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+  if (size == 0 || size > MAX_RECEIPT_BYTES) {
+    CloseHandle(handle);
+    return false;
+  }
+  std::string buf(size_t(size), '\0');
+  size_t total = 0;
+  bool ok = true;
+  while (total < buf.size()) {
+    DWORD got = 0;
+    if (!ReadFile(handle, buf.data() + total, DWORD(buf.size() - total), &got, nullptr)) {
+      ok = false;
+      break;
+    }
+    if (got == 0) {
+      break;
+    }
+    total += got;
+  }
+  char extra = 0;
+  DWORD extra_got = 0;
+  if (ok && ReadFile(handle, &extra, 1, &extra_got, nullptr) && extra_got != 0) {
+    ok = false;
+  }
+  CloseHandle(handle);
+  if (!ok || total != buf.size() || memchr(buf.data(), '\0', buf.size()) != nullptr) {
+    return false;
+  }
+  *r_content = std::move(buf);
+  return true;
+#else
+  int open_flags = O_RDONLY | O_NOFOLLOW;
+#  ifdef O_CLOEXEC
+  open_flags |= O_CLOEXEC;
+#  endif
+  const int fd = open(path.c_str(), open_flags);
+  if (fd < 0) {
+    return false;
+  }
+  struct stat st;
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != getuid() || st.st_size <= 0 ||
+      uint64_t(st.st_size) > MAX_RECEIPT_BYTES)
+  {
+    close(fd);
+    return false;
+  }
+  std::string buf(size_t(st.st_size), '\0');
+  size_t total = 0;
+  bool ok = true;
+  while (total < buf.size()) {
+    const ssize_t n = read(fd, buf.data() + total, buf.size() - total);
+    if (n < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      ok = false;
+      break;
+    }
+    if (n == 0) {
+      break;
+    }
+    total += size_t(n);
+  }
+  char extra = 0;
+  if (ok && read(fd, &extra, 1) != 0) {
+    ok = false;
+  }
+  close(fd);
+  if (!ok || total != buf.size() || memchr(buf.data(), '\0', buf.size()) != nullptr) {
+    return false;
+  }
+  *r_content = std::move(buf);
+  return true;
+#endif
+}
+
+static bool wm_angelo_file_identity_equal(const FileIdentity &a, const FileIdentity &b)
+{
+  if (a.device != b.device || a.device_signed != b.device_signed || a.index_low != b.index_low ||
+      a.index_high != b.index_high || a.size != b.size || a.modified_ns != b.modified_ns)
+  {
+    return false;
+  }
+  if (a.created_ns > 0 && b.created_ns > 0 && a.created_ns != b.created_ns) {
+    return false;
+  }
+  return true;
+}
+
+static std::string wm_angelo_format_identity(const FileIdentity &id)
+{
+  return fmt::format("{} {} {} {} {} {} {}",
+                     id.device,
+                     id.device_signed ? 1 : 0,
+                     id.index_low,
+                     id.index_high,
+                     id.size,
+                     id.modified_ns,
+                     id.created_ns);
+}
+
+static bool wm_angelo_parse_identity(const std::string &line, FileIdentity *r_id)
+{
+  unsigned long long dev = 0, low = 0, high = 0;
+  long long size = 0, mtime = 0, ctime = 0;
+  int dev_signed = 0;
+  char trailing = '\0';
+  if (sscanf(line.c_str(),
+             "%llu %d %llu %llu %lld %lld %lld%c",
+             &dev,
+             &dev_signed,
+             &low,
+             &high,
+             &size,
+             &mtime,
+             &ctime,
+             &trailing) != 7)
+  {
+    return false;
+  }
+  if (dev_signed != 0 && dev_signed != 1) {
+    return false;
+  }
+  FileIdentity id{};
+  id.device = uint64_t(dev);
+  id.device_signed = (dev_signed == 1);
+  id.index_low = uint64_t(low);
+  id.index_high = uint64_t(high);
+  id.size = int64_t(size);
+  id.modified_ns = int64_t(mtime);
+  id.created_ns = int64_t(ctime);
+  *r_id = id;
+  return true;
+}
+
+static std::string wm_angelo_document_id;
+static bool wm_angelo_document_stamped = false;
+static FileIdentity wm_angelo_document_orig_identity{};
+static bool wm_angelo_document_orig_identity_valid = false;
+
+static bool wm_angelo_recovered_doc_active = false;
+static std::string wm_angelo_recovered_doc_id;
+static std::string wm_angelo_recovered_doc_path;
+static bool wm_angelo_recovered_doc_stamped = false;
+static FileIdentity wm_angelo_recovered_doc_orig_identity{};
+static bool wm_angelo_recovered_doc_orig_identity_valid = false;
+
+struct AngeloScopedRecoveredDoc {
+  bool prev_active;
+  std::string prev_id;
+  std::string prev_path;
+  bool prev_stamped;
+  FileIdentity prev_orig_identity;
+  bool prev_orig_identity_valid;
+
+  AngeloScopedRecoveredDoc()
+      : prev_active(wm_angelo_recovered_doc_active),
+        prev_id(wm_angelo_recovered_doc_id),
+        prev_path(wm_angelo_recovered_doc_path),
+        prev_stamped(wm_angelo_recovered_doc_stamped),
+        prev_orig_identity(wm_angelo_recovered_doc_orig_identity),
+        prev_orig_identity_valid(wm_angelo_recovered_doc_orig_identity_valid)
+  {
+    wm_angelo_recovered_doc_active = false;
+    wm_angelo_recovered_doc_id.clear();
+    wm_angelo_recovered_doc_path.clear();
+    wm_angelo_recovered_doc_stamped = false;
+    wm_angelo_recovered_doc_orig_identity = FileIdentity{};
+    wm_angelo_recovered_doc_orig_identity_valid = false;
+  }
+
+  ~AngeloScopedRecoveredDoc()
+  {
+    wm_angelo_recovered_doc_active = prev_active;
+    wm_angelo_recovered_doc_id = std::move(prev_id);
+    wm_angelo_recovered_doc_path = std::move(prev_path);
+    wm_angelo_recovered_doc_stamped = prev_stamped;
+    wm_angelo_recovered_doc_orig_identity = prev_orig_identity;
+    wm_angelo_recovered_doc_orig_identity_valid = prev_orig_identity_valid;
+  }
+};
+
+struct AngeloOwnedAutosave {
+  std::string filepath;
+  std::string doc_id;
+  std::string receipt_path;
+  std::string quit_receipt_path;
+  FileIdentity written_identity{};
+  bool written_valid = false;
+};
+static std::vector<AngeloOwnedAutosave> wm_angelo_owned_autosaves;
+static bool wm_angelo_quit_written = false;
+
+static bool wm_angelo_parse_receipt(const std::string &content,
+                                    FileIdentity *r_expected_identity,
+                                    std::string *r_doc_id,
+                                    bool *r_doc_stamped,
+                                    bool *r_orig_valid,
+                                    FileIdentity *r_orig_identity,
+                                    std::string *r_original)
+{
+  std::vector<std::string> lines;
+  size_t pos = 0;
+  while (pos <= content.size()) {
+    const size_t nl = content.find('\n', pos);
+    if (nl == std::string::npos) {
+      if (pos < content.size()) {
+        lines.emplace_back(content.substr(pos));
+      }
+      break;
+    }
+    lines.emplace_back(content.substr(pos, nl - pos));
+    pos = nl + 1;
+    if (lines.size() > 8) {
+      return false;
+    }
+  }
+  if (lines.size() != 7 || lines[0] != "angelo-recovery-doc 2") {
+    return false;
+  }
+  FileIdentity expected_identity{};
+  if (!wm_angelo_parse_identity(lines[1], &expected_identity)) {
+    return false;
+  }
+  if (!wm_angelo_valid_document_id(lines[2].c_str())) {
+    return false;
+  }
+  if ((lines[3] != "0" && lines[3] != "1") || (lines[4] != "0" && lines[4] != "1")) {
+    return false;
+  }
+  const bool doc_stamped = (lines[3] == "1");
+  const bool orig_valid = (lines[4] == "1");
+  FileIdentity orig_identity{};
+  if (orig_valid && !wm_angelo_parse_identity(lines[5], &orig_identity)) {
+    return false;
+  }
+  std::string original;
+  if (!wm_angelo_hex_decode(lines[6], &original)) {
+    return false;
+  }
+  if (r_expected_identity != nullptr) {
+    *r_expected_identity = expected_identity;
+  }
+  if (r_doc_id != nullptr) {
+    *r_doc_id = lines[2];
+  }
+  if (r_doc_stamped != nullptr) {
+    *r_doc_stamped = doc_stamped;
+  }
+  if (r_orig_valid != nullptr) {
+    *r_orig_valid = orig_valid;
+  }
+  if (r_orig_identity != nullptr) {
+    *r_orig_identity = orig_identity;
+  }
+  if (r_original != nullptr) {
+    *r_original = std::move(original);
+  }
+  return true;
+}
+
+bool WM_angelo_has_recovery_receipt(const char *filepath)
+{
+  if (!WM_angelo_is_temp_recovery_file(filepath)) {
+    return false;
+  }
+  FileIdentity actual_identity{};
+  if (!BLI_file_identity(filepath, &actual_identity)) {
+    return false;
+  }
+  const std::string receipt = wm_angelo_recovery_receipt_path(filepath, false);
+  std::string content;
+  if (!wm_angelo_read_private_receipt(receipt, &content)) {
+    return false;
+  }
+  FileIdentity expected_identity{};
+  if (!wm_angelo_parse_receipt(
+          content, &expected_identity, nullptr, nullptr, nullptr, nullptr, nullptr))
+  {
+    return false;
+  }
+  return wm_angelo_file_identity_equal(expected_identity, actual_identity);
+}
+
+void WM_angelo_quit_written_note(const bool written)
+{
+  if (!BLI_thread_is_main()) {
+    return;
+  }
+  wm_angelo_quit_written = written;
+}
+
+void WM_angelo_document_id_set(const char *id,
+                               const bool stamped,
+                               const FileIdentity *original_identity)
+{
+  if (!BLI_thread_is_main()) {
+    return;
+  }
+  if (wm_angelo_valid_document_id(id)) {
+    wm_angelo_document_id = id;
+    wm_angelo_document_stamped = stamped;
+    if (original_identity != nullptr) {
+      wm_angelo_document_orig_identity = *original_identity;
+      wm_angelo_document_orig_identity_valid = true;
+    }
+    else {
+      wm_angelo_document_orig_identity = FileIdentity{};
+      wm_angelo_document_orig_identity_valid = false;
+    }
+  }
+  else {
+    wm_angelo_document_id.clear();
+    wm_angelo_document_stamped = false;
+    wm_angelo_document_orig_identity = FileIdentity{};
+    wm_angelo_document_orig_identity_valid = false;
+  }
+}
+
+bool WM_angelo_recovered_document(std::string *r_id,
+                                  std::string *r_original_path,
+                                  bool *r_stamped,
+                                  FileIdentity *r_original_identity,
+                                  bool *r_original_identity_valid)
+{
+  if (!BLI_thread_is_main() || !wm_angelo_recovered_doc_active ||
+      wm_angelo_recovered_doc_id.empty())
+  {
+    return false;
+  }
+  if (r_id != nullptr) {
+    *r_id = wm_angelo_recovered_doc_id;
+  }
+  if (r_original_path != nullptr) {
+    *r_original_path = wm_angelo_recovered_doc_path;
+  }
+  if (r_stamped != nullptr) {
+    *r_stamped = wm_angelo_recovered_doc_stamped;
+  }
+  if (r_original_identity != nullptr && wm_angelo_recovered_doc_orig_identity_valid) {
+    *r_original_identity = wm_angelo_recovered_doc_orig_identity;
+  }
+  if (r_original_identity_valid != nullptr) {
+    *r_original_identity_valid = wm_angelo_recovered_doc_orig_identity_valid;
+  }
+  return true;
+}
+
+static void wm_angelo_prune_stale_receipts(const std::string &dir)
+{
+  static bool pruned = false;
+  if (pruned || dir.empty()) {
+    return;
+  }
+  pruned = true;
+  struct direntry *filelist = nullptr;
+  const unsigned int count = BLI_filelist_dir_contents(dir.c_str(), &filelist);
+  if (filelist == nullptr) {
+    return;
+  }
+  const time_t now = time(nullptr);
+  constexpr time_t kMaxReceiptAgeSec = 30 * 24 * 3600;
+  for (unsigned int i = 0; i < count; i++) {
+    const char *name = filelist[i].relname;
+    if (name == nullptr || !STRPREFIX(name, "rec-")) {
+      continue;
+    }
+    const time_t mtime = static_cast<time_t>(filelist[i].s.st_mtime);
+    if (mtime > 0 && now > mtime && (now - mtime) > kMaxReceiptAgeSec && filelist[i].path != nullptr)
+    {
+      wm_angelo_remove_private_receipt(filelist[i].path);
+    }
+  }
+  BLI_filelist_free(filelist, count);
+}
+
+static void wm_angelo_recovery_doc_write(const Main *bmain,
+                                         const char *recovery_filepath,
+                                         const FileIdentity *written_identity)
+{
+  if (!WM_angelo_is_temp_recovery_file(recovery_filepath)) {
+    return;
+  }
+  const std::string receipt = wm_angelo_recovery_receipt_path(recovery_filepath, true);
+  if (receipt.empty()) {
+    return;
+  }
+  wm_angelo_prune_stale_receipts(wm_angelo_recovery_receipt_dir(false));
+  if (wm_angelo_document_id.empty() || written_identity == nullptr) {
+    wm_angelo_remove_private_receipt(receipt);
+    return;
+  }
+  const char *original = bmain ? BKE_main_blendfile_path(bmain) : "";
+  const std::string orig_str(original ? original : "");
+  const std::string content = fmt::format(
+      "angelo-recovery-doc 2\n"
+      "{}\n"
+      "{}\n"
+      "{}\n"
+      "{}\n"
+      "{}\n"
+      "{}\n",
+      wm_angelo_format_identity(*written_identity),
+      wm_angelo_document_id,
+      wm_angelo_document_stamped ? 1 : 0,
+      wm_angelo_document_orig_identity_valid ? 1 : 0,
+      wm_angelo_document_orig_identity_valid ?
+          wm_angelo_format_identity(wm_angelo_document_orig_identity) :
+          std::string("0 0 0 0 0 0 0"),
+      wm_angelo_hex_encode(orig_str));
+  if (!wm_angelo_write_private_receipt(receipt, content)) {
+    CLOG_WARN(&LOG, "Angelo: could not write recovery document receipt for \"%s\"", recovery_filepath);
+  }
+}
+
+static void wm_angelo_recovery_doc_read(Main *bmain, const char *recovery_filepath)
+{
+  wm_angelo_recovered_doc_active = false;
+  wm_angelo_recovered_doc_id.clear();
+  wm_angelo_recovered_doc_path.clear();
+  wm_angelo_recovered_doc_stamped = false;
+  wm_angelo_recovered_doc_orig_identity = FileIdentity{};
+  wm_angelo_recovered_doc_orig_identity_valid = false;
+  if (!WM_angelo_is_temp_recovery_file(recovery_filepath)) {
+    return;
+  }
+  std::string read_path;
+  FileIdentity read_identity{};
+  if (!BLO_angelo_last_read(&read_path, &read_identity) ||
+      !wm_angelo_same_dir_or_file(read_path.c_str(), recovery_filepath))
+  {
+    return;
+  }
+  const std::string receipt = wm_angelo_recovery_receipt_path(recovery_filepath, false);
+  std::string content;
+  if (!wm_angelo_read_private_receipt(receipt, &content)) {
+    return;
+  }
+  FileIdentity expected_identity{};
+  std::string doc_id;
+  bool doc_stamped = false;
+  bool orig_id_valid = false;
+  FileIdentity orig_identity{};
+  std::string original;
+  if (!wm_angelo_parse_receipt(content,
+                               &expected_identity,
+                               &doc_id,
+                               &doc_stamped,
+                               &orig_id_valid,
+                               &orig_identity,
+                               &original) ||
+      !wm_angelo_file_identity_equal(expected_identity, read_identity))
+  {
+    return;
+  }
+  const char *main_path = bmain ? BKE_main_blendfile_path(bmain) : "";
+  const std::string main_canon = wm_angelo_canonical_path(main_path);
+  if (!original.empty()) {
+    if (main_canon.empty() || !wm_angelo_same_dir_or_file(original.c_str(), main_path)) {
+      return;
+    }
+  }
+  else {
+    if (!main_canon.empty() && !wm_angelo_same_dir_or_file(recovery_filepath, main_path)) {
+      return;
+    }
+    /* Clear bmain->filepath so an untitled recovery does not masquerade as a temp autosave file
+     * for subsequent Ctrl+S saves or a second crash's Auto Save / quit.blend. */
+    if (bmain != nullptr && !main_canon.empty()) {
+      BKE_main_blendfile_path_set(bmain, nullptr);
+      G.filepath_last_blend[0] = '\0';
+    }
+  }
+  wm_angelo_recovered_doc_id = doc_id;
+  wm_angelo_recovered_doc_path = original;
+  wm_angelo_recovered_doc_stamped = doc_stamped;
+  wm_angelo_recovered_doc_orig_identity = orig_identity;
+  wm_angelo_recovered_doc_orig_identity_valid = orig_id_valid;
+  wm_angelo_recovered_doc_active = true;
+}
+
+void WM_angelo_recovery_note_write(const Main *bmain,
+                                   const char *recovery_filepath,
+                                   const FileIdentity *written_identity)
 {
   const std::string note = wm_angelo_recovery_note_path(recovery_filepath);
   const std::string stamp = wm_angelo_recovery_note_stamp(recovery_filepath);
+  /* Always update the private descriptor-backed recovery receipt in Angelo's state folder. */
+  wm_angelo_recovery_doc_write(bmain, recovery_filepath, written_identity);
   if (!WM_angelo_restored_save_pending(bmain) || stamp.empty()) {
     if (BLI_exists(note.c_str())) {
       BLI_delete(note.c_str(), false, false);
@@ -1581,7 +2534,30 @@ static void wm_file_read_post(bContext *C,
         }
         BLI_angelo_strip_provenance_prune(live_strip_uids.data(), live_strip_uids.size());
       }
-      BKE_callback_exec_string(bmain, filepath, BKE_CB_EVT_LOAD_POST);
+      /* Angelo: clear any previous document's id before load_post installs the new one, and if
+       * this load recovered an autosave or quit.blend, expose its verified private receipt
+       * identity strictly for the duration of load_post (RAII-scoped across nested loads). */
+      wm_angelo_document_id.clear();
+      wm_angelo_document_stamped = false;
+      wm_angelo_document_orig_identity = FileIdentity{};
+      wm_angelo_document_orig_identity_valid = false;
+      {
+        AngeloScopedRecoveredDoc recovered_scope;
+        if ((G.fileflags & G_FILE_RECOVER_READ) != 0 && filepath != nullptr && filepath[0] != '\0')
+        {
+          wm_angelo_recovery_doc_read(bmain, filepath);
+          /* Even without a receipt, an untitled temp recovery file leaves bmain->filepath at the
+           * temp file itself because fg->filepath was empty; clear it so Ctrl+S opens Save As and
+           * subsequent auto-saves stay untitled. */
+          if (WM_angelo_is_temp_recovery_file(filepath) &&
+              wm_angelo_same_dir_or_file(BKE_main_blendfile_path(bmain), filepath))
+          {
+            BKE_main_blendfile_path_set(bmain, nullptr);
+            G.filepath_last_blend[0] = '\0';
+          }
+        }
+        BKE_callback_exec_string(bmain, filepath, BKE_CB_EVT_LOAD_POST);
+      }
       if (!wm_checkpoint_read_post_live(C, *params)) { return; }
 #ifdef WITH_PYTHON
       /* Angelo: whose document this is decides whether its folder takes new files a script named
@@ -1635,8 +2611,13 @@ static void wm_file_read_post(bContext *C,
     }
 
 #if 1
-    /* Angelo: a Restore's working copy is never a saved document (#WM_angelo_recovery_copy). */
-    const bool unsaved = params->checkpoint_install || WM_angelo_recovery_copy(filepath);
+    /* Angelo: a Restore's working copy or recovered Auto Save / Last Session temp file is never
+     * a saved document (#WM_angelo_recovery_copy), so quit prompts to save and Auto Save keeps
+     * running on recovered scenes. */
+    const bool recovered_temp = ((G.fileflags & G_FILE_RECOVER_READ) != 0 &&
+                                 WM_angelo_is_temp_recovery_file(filepath));
+    const bool unsaved = params->checkpoint_install || WM_angelo_recovery_copy(filepath) ||
+                         recovered_temp;
     WM_event_add_notifier(C, NC_WM | ND_FILEREAD, unsaved ? &wm_checkpoint_read_unsaved : nullptr);
     wm_angelo_background_saved_state(wm, !unsaved);
     /* Clear static filtered asset tree caches. */
@@ -4262,9 +5243,30 @@ bool WM_autosave_write(wmWindowManager *wm, Main *bmain, ReportList *reports)
   /* Error reporting into console. */
   BlendFileWriteParams params{};
   params.use_durable = true;
+  FileIdentity written{};
+  bool written_valid = false;
+  params.written = &written;
+  params.written_valid = &written_valid;
   const bool success = BLO_write_file(bmain, filepath, fileflags, &params, reports);
   if (success) {
-    WM_angelo_recovery_note_write(bmain, filepath);
+    WM_angelo_recovery_note_write(bmain, filepath, written_valid ? &written : nullptr);
+    const std::string written_path(filepath);
+    const std::string canon_written = wm_angelo_canonical_path(filepath);
+    const std::string receipt_path = wm_angelo_recovery_receipt_path(filepath, false);
+    char filepath_quit[FILE_MAX];
+    BLI_path_join(filepath_quit, sizeof(filepath_quit), BKE_tempdir_base(), BLENDER_QUIT_FILE);
+    const std::string quit_receipt_path = wm_angelo_recovery_receipt_path(filepath_quit, false);
+    wm_angelo_owned_autosaves.erase(
+        std::remove_if(wm_angelo_owned_autosaves.begin(),
+                       wm_angelo_owned_autosaves.end(),
+                       [&](const AngeloOwnedAutosave &entry) {
+                         return wm_angelo_same_path(
+                             wm_angelo_canonical_path(entry.filepath.c_str()), canon_written);
+                       }),
+        wm_angelo_owned_autosaves.end());
+    wm_angelo_owned_autosaves.push_back(
+        {written_path, wm_angelo_document_id, receipt_path, quit_receipt_path, written, written_valid});
+    wm_angelo_quit_written = false;
   }
 
   /* Restart auto-save timer. */
@@ -4332,32 +5334,73 @@ void wm_autosave_timer(Main *bmain, wmWindowManager *wm, wmTimer * /*wt*/)
 
 void wm_autosave_delete()
 {
-  char filepath[FILE_MAX];
+  char fallback_path[FILE_MAX];
+  wm_autosave_location(fallback_path);
 
-  wm_autosave_location(filepath);
+  char filepath_quit[FILE_MAX];
+  BLI_path_join(filepath_quit, sizeof(filepath_quit), BKE_tempdir_base(), BLENDER_QUIT_FILE);
 
-  if (BLI_exists(filepath)) {
-    char filepath_quit[FILE_MAX];
-    BLI_path_join(filepath_quit, sizeof(filepath_quit), BKE_tempdir_base(), BLENDER_QUIT_FILE);
-
-    /* For global undo; remove temporarily saved file, otherwise rename. */
-    const std::string note = wm_angelo_recovery_note_path(filepath);
-    if (U.uiflag & USER_GLOBALUNDO) {
-      BLI_delete(filepath, false, false);
-      if (BLI_exists(note.c_str())) {
-        BLI_delete(note.c_str(), false, false);
+  /* Promote the newest owned autosave to quit.blend only when Global Undo is disabled, no fresh
+   * quit.blend was written at exit, and the autosave belongs to the current document. Never call
+   * BKE_appdir_folder_id() here because wm_autosave_delete() runs after BKE_appdir_exit(). */
+  std::string promoted;
+  if ((U.uiflag & USER_GLOBALUNDO) == 0 && !wm_angelo_quit_written &&
+      !wm_angelo_owned_autosaves.empty())
+  {
+    const AngeloOwnedAutosave &latest = wm_angelo_owned_autosaves.back();
+    if (latest.doc_id == wm_angelo_document_id && BLI_exists(latest.filepath.c_str())) {
+      std::string receipt_body;
+      const bool had_receipt = !latest.receipt_path.empty() &&
+                               wm_angelo_read_private_receipt(latest.receipt_path, &receipt_body);
+      if (BLI_rename_overwrite(latest.filepath.c_str(), filepath_quit) == 0) {
+        promoted = wm_angelo_canonical_path(latest.filepath.c_str());
+        const std::string note = wm_angelo_recovery_note_path(latest.filepath.c_str());
+        const std::string quit_note = wm_angelo_recovery_note_path(filepath_quit);
+        if (BLI_exists(note.c_str())) {
+          BLI_rename_overwrite(note.c_str(), quit_note.c_str());
+        }
+        else if (BLI_exists(quit_note.c_str())) {
+          BLI_delete(quit_note.c_str(), false, false);
+        }
+        wm_angelo_remove_private_receipt(latest.receipt_path);
+        if (had_receipt && !latest.quit_receipt_path.empty() && latest.written_valid) {
+          /* Atomic rename inside tempdir preserves the descriptor-verified identity; never
+           * re-stat /tmp/quit.blend by path. */
+          wm_angelo_write_private_receipt(latest.quit_receipt_path, receipt_body);
+        }
+        else if (!latest.quit_receipt_path.empty()) {
+          wm_angelo_remove_private_receipt(latest.quit_receipt_path);
+        }
       }
     }
-    else {
-      BLI_rename_overwrite(filepath, filepath_quit);
-      const std::string quit_note = wm_angelo_recovery_note_path(filepath_quit);
-      if (BLI_exists(note.c_str())) {
-        BLI_rename_overwrite(note.c_str(), quit_note.c_str());
-      }
-      else if (BLI_exists(quit_note.c_str())) {
-        BLI_delete(quit_note.c_str(), false, false);
-      }
+  }
+
+  auto cleanup_one = [&](const char *path, const std::string &receipt_path) {
+    if (path == nullptr || path[0] == '\0') {
+      return;
     }
+    const std::string canon = wm_angelo_canonical_path(path);
+    if (!promoted.empty() && wm_angelo_same_path(canon, promoted)) {
+      return;
+    }
+    if (BLI_exists(path)) {
+      BLI_delete(path, false, false);
+    }
+    const std::string note = wm_angelo_recovery_note_path(path);
+    if (BLI_exists(note.c_str())) {
+      BLI_delete(note.c_str(), false, false);
+    }
+    if (!receipt_path.empty()) {
+      wm_angelo_remove_private_receipt(receipt_path);
+    }
+  };
+
+  for (const AngeloOwnedAutosave &entry : wm_angelo_owned_autosaves) {
+    cleanup_one(entry.filepath.c_str(), entry.receipt_path);
+  }
+  wm_angelo_owned_autosaves.clear();
+  if (BLI_exists(fallback_path)) {
+    cleanup_one(fallback_path, "");
   }
 }
 

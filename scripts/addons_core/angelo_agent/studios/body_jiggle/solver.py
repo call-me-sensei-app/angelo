@@ -192,6 +192,141 @@ def solve_oscillator_axis(forcing, omega, zeta, dt, cuts=None, loop=False):
     return x_out
 
 
+def solve_oscillator_axis_piecewise(
+    forcing,
+    omega_pos,
+    zeta_pos,
+    omega_neg,
+    zeta_neg,
+    dt,
+    cuts=None,
+    loop=False,
+):
+    """Integrate 1D piecewise asymmetric damped harmonic oscillator (Cai et al. 2018) with sub-stepped exact propagators.
+
+    Uses ``(omega_pos, zeta_pos)`` when ``x >= 0`` and ``(omega_neg, zeta_neg)`` when ``x < 0``.
+    Sub-steps at ``h_sub <= 1/120 s`` for frame-rate invariance across 24-120 fps, zero NaNs,
+    and solves exact periodic loop closure (``< 1e-11``) via 2D Newton shooting when ``loop=True``.
+    """
+    f = np.asarray(forcing, dtype=np.float64).reshape(-1)
+    n = len(f)
+    if n == 0:
+        return np.zeros(0, dtype=np.float64)
+
+    wp = max(float(omega_pos), 1e-3)
+    zp = max(float(zeta_pos), 0.0)
+    wn = max(float(omega_neg), 1e-3)
+    zn = max(float(zeta_neg), 0.0)
+    if abs(wp - wn) < 1e-9 and abs(zp - zn) < 1e-9:
+        return solve_oscillator_axis(f, wp, zp, dt, cuts=cuts, loop=loop)
+
+    h = max(float(dt), 1e-6)
+    sub = max(1, min(16, int(math.ceil(h * 120.0 - 1e-9))))
+    h_sub = h / float(sub)
+
+    Ap = propagator(wp, zp, h_sub)
+    An = propagator(wn, zn, h_sub)
+    ap00, ap01, ap10, ap11 = float(Ap[0, 0]), float(Ap[0, 1]), float(Ap[1, 0]), float(Ap[1, 1])
+    an00, an01, an10, an11 = float(An[0, 0]), float(An[0, 1]), float(An[1, 0]), float(An[1, 1])
+    inv_wp2 = 1.0 / (wp * wp)
+    inv_wn2 = 1.0 / (wn * wn)
+
+    c_mask = np.zeros(n, dtype=bool) if cuts is None else np.asarray(cuts, dtype=bool)
+    f_list = [float(v) for v in f]
+    c_list = [bool(v) for v in c_mask]
+
+    def _static_eq(f_val):
+        return f_val * inv_wp2 if f_val >= 0.0 else f_val * inv_wn2
+
+    def _run_from(x0, v0, *, record=True):
+        xs = np.empty(n, dtype=np.float64) if record else None
+        x = float(x0)
+        v = float(v0)
+        if record:
+            xs[0] = x
+        inv_sub = 1.0 / float(sub)
+        for k in range(n - 1):
+            if c_list[k + 1]:
+                x = _static_eq(f_list[k + 1])
+                v = 0.0
+                if record:
+                    xs[k + 1] = x
+                continue
+            fk = f_list[k]
+            df = f_list[k + 1] - fk
+            for j in range(sub):
+                f_mid = fk + df * ((j + 0.5) * inv_sub)
+                if x > 0.0 or (x == 0.0 and (v > 0.0 or (v == 0.0 and f_mid >= 0.0))):
+                    eq = f_mid * inv_wp2
+                    dx = x - eq
+                    x = ap00 * dx + ap01 * v + eq
+                    v = ap10 * dx + ap11 * v
+                else:
+                    eq = f_mid * inv_wn2
+                    dx = x - eq
+                    x = an00 * dx + an01 * v + eq
+                    v = an10 * dx + an11 * v
+            if record:
+                xs[k + 1] = x
+        return xs, x, v
+
+    sx, sv = _static_eq(f_list[0]), 0.0
+
+    # Exact periodic orbit via linear warm-start + 2D Newton shooting on G(s) = F(s) - s = 0
+    if loop and n >= 3 and not any(c_list[1:]) and min(zp, zn) > 1e-4:
+        w_avg = 0.5 * (wp + wn)
+        z_avg = 0.5 * (zp + zn)
+        A_lin = propagator(w_avg, z_avg, h)
+        inv_wa2 = 1.0 / (w_avg * w_avg)
+        ls = np.zeros(2, dtype=np.float64)
+        for k in range(n - 1):
+            eq = 0.5 * (f_list[k] + f_list[k + 1]) * inv_wa2
+            y = np.array([ls[0] - eq, ls[1]], dtype=np.float64)
+            yn = A_lin @ y
+            ls = np.array([yn[0] + eq, yn[1]], dtype=np.float64)
+        M = np.eye(2, dtype=np.float64) - np.linalg.matrix_power(A_lin, n - 1)
+        if abs(float(np.linalg.det(M))) > 1e-10:
+            s0 = np.linalg.solve(M, ls)
+            sx, sv = float(s0[0]), float(s0[1])
+
+        for _ in range(10):
+            _, fx, fv = _run_from(sx, sv, record=False)
+            rx, rv = fx - sx, fv - sv
+            res_norm = math.hypot(rx, rv)
+            if res_norm < 1e-12:
+                break
+            ex = max(1e-7, 1e-6 * max(1.0, abs(sx)))
+            ev = max(1e-7, 1e-6 * max(1.0, abs(sv)))
+            _, fx_x, fv_x = _run_from(sx + ex, sv, record=False)
+            _, fx_v, fv_v = _run_from(sx, sv + ev, record=False)
+            j00 = (fx_x - fx) / ex - 1.0
+            j10 = (fv_x - fv) / ex
+            j01 = (fx_v - fx) / ev
+            j11 = (fv_v - fv) / ev - 1.0
+            det = j00 * j11 - j01 * j10
+            if abs(det) < 1e-14:
+                # Fallback: one fixed-point contraction step
+                sx, sv = fx, fv
+                continue
+            dsx = -(j11 * rx - j01 * rv) / det
+            dsv = -(-j10 * rx + j00 * rv) / det
+            alpha = 1.0
+            improved = False
+            for _ls in range(5):
+                nx, nv = sx + alpha * dsx, sv + alpha * dsv
+                _, nfx, nfv = _run_from(nx, nv, record=False)
+                if math.hypot(nfx - nx, nfv - nv) < res_norm:
+                    sx, sv = nx, nv
+                    improved = True
+                    break
+                alpha *= 0.5
+            if not improved:
+                break
+
+    x_out, _, _ = _run_from(sx, sv, record=True)
+    return x_out
+
+
 def quat_from_axis_angle(axis, angle):
     """Return unit quaternion (w, x, y, z) for rotation of ``angle`` rad around ``axis``."""
     ax = np.asarray(axis, dtype=np.float64)
@@ -237,12 +372,28 @@ def displacement_to_trs(
         d_t = np.array([dx, 0.0, dz], dtype=np.float64)
         dt_norm = float(np.linalg.norm(d_t))
 
-        # Volume-preserving squash-and-stretch along outward normal (+Y)
-        s_n = max(0.75, min(1.25, 1.0 + kappa * d_n / ell))
-        s_t = 1.0 / math.sqrt(s_n)
-        scales[i] = (s_t, s_n, s_t)
+        # Multi-axis volume-preserving squash-and-stretch (exact det = sx * sy * sz == 1.0):
+        # - Outward normal strain (d_n along +Y): outward pull stretches +Y and narrows X/Z.
+        # - Vertical bounce strain (d_z along +Z): landing drop (d_z < 0) squashes Z and bulges
+        #   outward (+Y) & laterally (X); upward rebound (d_z > 0) elongates Z and narrows X/Y.
+        # Bounded cleanly to prevent rim foldover on fitted garments while remaining visibly elastic.
+        s_n = max(0.88, min(1.14, 1.0 + 0.65 * kappa * d_n / ell))
+        s_v = max(0.88, min(1.12, 1.0 + 0.48 * kappa * dz / ell))
+        inv_sn = 1.0 / math.sqrt(s_n)
+        inv_sv = 1.0 / math.sqrt(s_v)
+        sx = max(0.84, min(1.18, inv_sn * inv_sv))
+        sy = max(0.84, min(1.18, s_n * inv_sv))
+        sz = max(0.84, min(1.18, inv_sn * s_v))
+        vol = sx * sy * sz
+        if abs(vol - 1.0) > 1e-9:
+            inv_cbrt = vol ** (-1.0 / 3.0)
+            sx *= inv_cbrt
+            sy *= inv_cbrt
+            sz *= inv_cbrt
+        scales[i] = (sx, sy, sz)
 
-        # Apex-compensated translation: scale already moves apex along +Y by (s_n - 1) * ell
+        # Apex-compensated translation: cancel normal-strain apex shift (s_n - 1)*ell while preserving
+        # the vertical-impact outward bulge so landing squash visibly puffs outward.
         if allow_translate:
             loc_y = d_n - (s_n - 1.0) * ell
             locs[i] = ((1.0 - tau) * dx, loc_y, (1.0 - tau) * dz)
@@ -333,10 +484,45 @@ def solve_region_trajectory(
     for i in range(n_frames):
         forcing[i] = gain * (rot[i].T @ (g_vec - acc_world[i]) - g_bind_local)
 
-    # Solve each axis independently with exact closed-form propagator
+    # Resolve inward medial direction (+1 or -1 along local X) before solving so medial wall cushioning
+    # and cleavage stop share one consistent anatomical sign.
+    if medial_sign is not None and int(medial_sign) in (-1, 1):
+        inward_sign = int(medial_sign)
+    else:
+        kind = str(params.get("kind", "BREAST")).upper()
+        side = str(params.get("side", "L")).upper()
+        # With X = Y x Z: BREAST (+Y forward) has +X pointing right -> L medial is +X, R medial is -X.
+        # GLUTE (+Y rearward) has +X pointing left -> L medial is -X, R medial is +X.
+        if kind == "BREAST":
+            inward_sign = 1 if side == "L" else -1
+        else:
+            inward_sign = -1 if side == "L" else 1
+
+    # Anisotropic 3-axis piecewise asymmetric damped oscillator (Scurr et al. 2009 + Cai et al. 2018):
+    # - Lateral (X): firmer medially toward sternum/cleavage, freer laterally.
+    # - Outward/inward normal (Y): elastic wall resistance inward (-Y) vs freer outward protrusion (+Y).
+    # - Vertical (Z): softer downward drop (-Z) with firmer upward elastic rebound (+Z).
+    wx_out, zx_out = 1.10 * omega, min(3.0, zeta * 1.08)
+    wx_med, zx_med = 1.38 * omega, min(3.0, zeta * 1.25)
+    wx_pos, zx_pos = (wx_med, zx_med) if inward_sign > 0 else (wx_out, zx_out)
+    wx_neg, zx_neg = (wx_out, zx_out) if inward_sign > 0 else (wx_med, zx_med)
+
+    wy_pos, zy_pos = 1.12 * omega, min(3.0, zeta * 1.08)
+    wy_neg, zy_neg = 1.75 * omega, min(3.0, zeta * 1.40)
+
+    wz_pos, zz_pos = 1.12 * omega, min(3.0, zeta * 1.05)
+    wz_neg, zz_neg = 0.90 * omega, max(0.02, zeta * 0.92)
+
+    axis_cfg = (
+        (wx_pos, zx_pos, wx_neg, zx_neg),
+        (wy_pos, zy_pos, wy_neg, zy_neg),
+        (wz_pos, zz_pos, wz_neg, zz_neg),
+    )
     raw_x = np.empty((n_frames, 3), dtype=np.float64)
-    for axis in range(3):
-        raw_x[:, axis] = solve_oscillator_axis(forcing[:, axis], omega, zeta, dt, cuts=cut_mask, loop=loop)
+    for axis, (wp, zp, wn, zn) in enumerate(axis_cfg):
+        raw_x[:, axis] = solve_oscillator_axis_piecewise(
+            forcing[:, axis], wp, zp, wn, zn, dt, cuts=cut_mask, loop=loop,
+        )
 
     # Asymmetric anatomical limits (in scene units matching radius)
     r_m = max(0.015 * grav_unit_scale, float(radius))
@@ -351,17 +537,6 @@ def solve_region_trajectory(
     lim_x_neg = lim_lat
     if medial_gap is not None and float(medial_gap) > 0.0:
         half_gap = max(0.002 * grav_unit_scale, 0.5 * float(medial_gap))
-        if medial_sign is not None and int(medial_sign) in (-1, 1):
-            inward_sign = int(medial_sign)
-        else:
-            kind = str(params.get("kind", "BREAST")).upper()
-            side = str(params.get("side", "L")).upper()
-            # With X = Y x Z: BREAST (+Y forward) has +X pointing right -> L medial is +X, R medial is -X.
-            # GLUTE (+Y rearward) has +X pointing left -> L medial is -X, R medial is +X.
-            if kind == "BREAST":
-                inward_sign = 1 if side == "L" else -1
-            else:
-                inward_sign = -1 if side == "L" else 1
         if inward_sign > 0:
             lim_x_pos = min(lim_x_pos, half_gap)
         else:

@@ -11,9 +11,10 @@ import bpy
 from . import (
     hair_pose_lock as pose_lock, hair_sculpt_core as core, hair_sculpt_draw as draw_mod,
     hair_sculpt_live as hlive, hair_sculpt_math as hmath, hair_sculpt_modal_helpers as mhelp,
-    hair_sculpt_ops as ops, hair_sculpt_profiles as hprof, input_policy, scene_homes,
+    hair_sculpt_ops as ops, hair_sculpt_profiles as hprof, hair_sculpt_tool_modal as tmodal,
+    input_policy, scene_homes,
 )
-from .hair_sculpt_spec import PARTING_TAG, SCALP_REF_PROP, WALL_TAG
+from .hair_sculpt_spec import PANEL_TAG, PARTING_TAG, SCALP_REF_PROP, WALL_TAG
 from .refusal_codes import RefusalError
 from .ui_text import iface_, n_, rpt_
 
@@ -27,6 +28,7 @@ MIN_STROKE_STEP = 0.006
 
 _ray = draw_mod.ray
 _raycast_surface = draw_mod.raycast_surface
+_raycast_surface_hit = draw_mod.raycast_surface_hit
 _project_to_depth_plane = draw_mod.project_to_depth_plane
 _scene_guide_polylines = draw_mod.scene_guide_polylines
 _find_scalp_in_scene = draw_mod.find_scalp_in_scene
@@ -53,7 +55,9 @@ class ANGELO_OT_stylized_hair_draw(bpy.types.Operator):
     tool_mode: bpy.props.EnumProperty(
         name="Mode",
         items=(("DRAW", "Draw", ""), ("CURVE_BRUSH", "Curve Brush", ""), ("BRUSH", "Anchor Brush", ""),
-               ("SCISSORS", "Scissors", ""), ("LOOP_GUIDE", "Loop Disc", "")),
+               ("SCISSORS", "Scissors", ""), ("LOOP_GUIDE", "Loop Disc", ""),
+               ("PANEL_SCULPT", "Panel Sculpt", ""), ("PANEL_MARKER", "Panel Marker", ""),
+               ("SKETCH_REF", "3D Sketch", "")),
         default="DRAW",
     )
     mirror_x: bpy.props.BoolProperty(name="Live Mirror X", default=False)
@@ -106,6 +110,18 @@ class ANGELO_OT_stylized_hair_draw(bpy.types.Operator):
         selected_curves = [o.name for o in ops._ordered_selected(context, "CURVE")]
         self._guide_names, self._unbridged_names, self._session_created_uids = list(selected_curves), list(selected_curves), []
         self._guide_cache, self._older_guide_cache, self._active_guide_cache, self._parting_cache = [], [], [], []
+        self._panel_points_cache, self._panel_strands_cache = [], []
+        self._active_panel_name, self._active_panel_island = "", 0
+        self._active_panel_islands_cache = None
+        self._marker_uv_stroke, self._marker_mirror_stroke_3d = [], []
+        self._pending_outline_uv, self._pending_outline_island, self._pending_outline_panel = [], 0, ""
+        self._pending_outline_3d, self._pending_outline_fill_3d = [], ([], [])
+        self._marker_tier = "TRUNK"
+        self._marker_erase, self._sculpt_anchor_pt = False, None
+        self._sculpt_tx = None
+        self._sculpt_undo_stack, self._marker_undo_stack, self._sketch_undo_stack = [], [], []
+        self._hover_panel_pt, self._hover_panel_normal = None, (0.0, -1.0, 0.0)
+        self._all_panels_silhouette = False
         wf = core.head_world_frame(init_scalp) if init_scalp is not None else {"center": (0.0, 0.0, 0.0), "radii": (0.11, 0.12, 0.12)}
         self._head_center_cache, self._head_radius_cache, self._mirror_cx = wf["center"], max(wf["radii"][0], wf["radii"][1]), float(wf["center"][0])
         self._depth_ref = tuple(context.scene.cursor.location)
@@ -123,6 +139,31 @@ class ANGELO_OT_stylized_hair_draw(bpy.types.Operator):
             raise
         return {"RUNNING_MODAL"}
 
+    def _refresh_panel_cache(self, context):
+        tmodal.refresh_panel_cache(self, context)
+
+    def _clear_pending_outline(self):
+        self._pending_outline_uv, self._pending_outline_island, self._pending_outline_panel = [], 0, ""
+        self._pending_outline_3d, self._pending_outline_fill_3d = [], ([], [])
+
+    def _visible_panels(self, scene):
+        return [
+            o for o in scene.objects
+            if o.type == "MESH" and o.get(PANEL_TAG) and o.data is not None and not o.hide_viewport and not o.hide_get()
+        ]
+
+    def _pick_panel_hit(self, context, event, *, max_dist=0.14):
+        return tmodal.pick_panel_hit(self, context, event, max_dist=max_dist)
+
+    def _ray_plane_intersect(self, context, event, plane_origin, plane_normal):
+        return tmodal.ray_plane_intersect(context, event, plane_origin, plane_normal)
+
+    def _rollback_sculpt_tx(self, context):
+        tmodal.rollback_sculpt_tx(self, context)
+
+    def _resolve_marker_parent_id(self, panel, tier, island):
+        return tmodal.resolve_marker_parent_id(panel, tier, island)
+
     def _refresh_cache(self, context):
         objs, lines = _scene_guide_polylines(context.scene, self._guide_names)
         live_names = {o.name for o in objs}
@@ -136,12 +177,13 @@ class ANGELO_OT_stylized_hair_draw(bpy.types.Operator):
             core.sample_curve_world(o, samples_v=14)
             for o in context.scene.objects if o.type == "CURVE" and o.get(PARTING_TAG)
         ]
+        self._refresh_panel_cache(context)
 
     def _status(self, context):
         workspace = getattr(context, "workspace", None)
         if workspace is not None:
             workspace.status_text_set(iface_(
-                "Mode {mode} (D draw · V curve brush · G brush · K scissors · U disc) | F bridge | E thicken | X mirror | M live | [ ] size | Esc done",
+                "Mode {mode} (D draw · S shape panel · A marker · T sketch · V curve brush · G brush · K scissors · U disc) | Q tier | F bridge | E thicken | X mirror | [ ] size | Backspace undo | Enter compile | Esc done",
                 mode=self.tool_mode,
             ))
 
@@ -200,26 +242,7 @@ class ANGELO_OT_stylized_hair_draw(bpy.types.Operator):
         self._stroke, self._stroke_hit_panel = [], False
 
     def _undo_last_stroke(self, context):
-        scene = context.scene
-        obj = None
-        while self._session_created_uids:
-            uid = self._session_created_uids.pop()
-            found = next((o for o in scene.objects if o.type == "CURVE" and int(o.session_uid) == uid), None)
-            if found is not None:
-                obj = found
-                break
-        if obj is None:
-            return
-        target_name = obj.name
-        curve_data = obj.data
-        bpy.data.objects.remove(obj, do_unlink=True)
-        if curve_data is not None and curve_data.users == 0 and curve_data.name in bpy.data.curves:
-            bpy.data.curves.remove(curve_data)
-        self._unbridged_names = [n for n in self._unbridged_names if n != target_name]
-        self._guide_names = [n for n in self._guide_names if n != target_name]
-        self._refresh_cache(context)
-        bpy.ops.ed.undo_push(message="Remove Hair Guide")   # i18n: undo history entry, named in English
-        self.report({"INFO"}, rpt_("Removed last guide curve"))
+        tmodal.undo_last_stroke(self, context)
 
     def _bridge_wall(self, context, *, keep_last=False):
         scene = context.scene
@@ -306,7 +329,10 @@ class ANGELO_OT_stylized_hair_draw(bpy.types.Operator):
     def modal(self, context, event):
         if self._context_gone(context):
             try:
+                self._rollback_sculpt_tx(context)
                 self._drawing, self._stroke, self._snap_point, self._stroke_hit_panel = False, [], None, False
+                self._marker_mirror_stroke_3d = []
+                self._active_panel_islands_cache = None
             finally:
                 self._end(context)
             return {"CANCELLED", "PASS_THROUGH"}
@@ -315,25 +341,7 @@ class ANGELO_OT_stylized_hair_draw(bpy.types.Operator):
             self._refresh_cache(context)
             self._status(context)
         if self._drawing and (event.type == "WINDOW_DEACTIVATE" or (event.type == "LEFTMOUSE" and event.value == "RELEASE")):
-            self._drawing = False
-            if self.tool_mode == "DRAW":
-                self._commit_stroke(context)
-            elif self.tool_mode == "CURVE_BRUSH" and len(self._stroke) >= 2:
-                mhelp.apply_viewport_curve_brush(context, self._stroke, island_mask=self.island_mask, scalp=self._session_scalp(context))
-                bpy.ops.ed.undo_push(message="Hair Curve Brush")   # i18n: undo history entry, named in English
-                self._stroke = []
-            elif self.tool_mode == "SCISSORS" and self._scissors_start and self._scissors_end:
-                if mhelp.cut_curves_by_screen_line(context, self._scissors_start, self._scissors_end):
-                    bpy.ops.ed.undo_push(message="Hair Scissors Cut")   # i18n: undo history entry, named in English
-                self._scissors_start = self._scissors_end = None
-                self._refresh_cache(context)
-            elif self.tool_mode == "BRUSH":
-                bpy.ops.ed.undo_push(message="Hair Anchor Brush")   # i18n: undo history entry, named in English
-                self._prev_pt3d = None
-            context.area.tag_redraw()
-            if event.type == "WINDOW_DEACTIVATE" or not input_policy.over_region(event, context.area, context.region):
-                return {"PASS_THROUGH"}
-            return {"RUNNING_MODAL"}
+            return tmodal.handle_release(self, context, event)
         if input_policy.overlay_passes(event, context.window_manager):
             return {"PASS_THROUGH"}
         if not input_policy.over_region(event, context.area, context.region):
@@ -350,18 +358,51 @@ class ANGELO_OT_stylized_hair_draw(bpy.types.Operator):
         if event.type == "Z" and (event.ctrl or event.oskey) and not self._drawing:
             self._needs_refresh = True
             return {"PASS_THROUGH"}
+        if event.type == "RIGHTMOUSE" and event.value == "PRESS" and not self._drawing and self.tool_mode == "PANEL_MARKER":
+            return tmodal.handle_marker_right_click(self, context, event)
         if event.type in {"ESC", "RIGHTMOUSE"} and event.value == "PRESS":
             if self._drawing:
+                self._rollback_sculpt_tx(context)
                 self._drawing, self._stroke, self._snap_point, self._stroke_hit_panel = False, [], None, False
+                self._marker_uv_stroke, self._marker_mirror_stroke_3d = [], []
+                self._active_panel_islands_cache = None
                 return {"RUNNING_MODAL"}
             self._end(context)
             return {"CANCELLED"}
         if event.value == "PRESS" and not self._drawing:
+            if event.alt and event.type in {"ONE", "TWO", "THREE"} and self.tool_mode == "PANEL_MARKER":
+                self._marker_tier = {"ONE": "TRUNK", "TWO": "BRANCH", "THREE": "TWIG"}[event.type]
+                self._status(context); return {"RUNNING_MODAL"}
+            if event.type == "Q" and self.tool_mode == "PANEL_MARKER":
+                tiers = ("TRUNK", "BRANCH", "TWIG")
+                self._marker_tier = tiers[(tiers.index(self._marker_tier) + 1) % len(tiers)]
+                self._status(context); return {"RUNNING_MODAL"}
             if event.type in PROFILE_KEYS:
                 self.profile = PROFILE_KEYS[event.type]; self._status(context); return {"RUNNING_MODAL"}
-            if event.type in {"D", "V", "G", "K", "U"}:
-                self.tool_mode = {"D": "DRAW", "V": "CURVE_BRUSH", "G": "BRUSH", "K": "SCISSORS", "U": "LOOP_GUIDE"}[event.type]
+            if event.type in {"D", "V", "G", "K", "U", "S", "A", "T"}:
+                self.tool_mode = {
+                    "D": "DRAW", "V": "CURVE_BRUSH", "G": "BRUSH", "K": "SCISSORS", "U": "LOOP_GUIDE",
+                    "S": "PANEL_SCULPT", "A": "PANEL_MARKER", "T": "SKETCH_REF",
+                }[event.type]
+                self._clear_pending_outline()
+                if self.tool_mode in {"PANEL_SCULPT", "PANEL_MARKER"} and not self._visible_panels(context.scene):
+                    self.report({"WARNING"}, rpt_("No Drawing Panels in scene — click Add Drawing Panel on the Stylized Hair card first"))
+                self._refresh_cache(context)
                 self._status(context); return {"RUNNING_MODAL"}
+            if event.type in {"RET", "NUMPAD_ENTER"} and self.tool_mode in {"PANEL_MARKER", "PANEL_SCULPT"}:
+                from . import hair_panel_workflow_ops as hpops
+                panels = self._visible_panels(context.scene)
+                owner_head = (hpops.resolve_panel_owner_head(context, panels[0]) if panels else None) or self._session_scalp(context)
+                try:
+                    _root, _locks, r = hpops.compile_panel_strands(
+                        context, panels, head_obj=owner_head,
+                        profile=self.profile, thickness=self.thickness, clearance_mm=self.clearance_mm,
+                    )
+                    bpy.ops.ed.undo_push(message="Compile Panel Hair Strands")   # i18n: undo history entry, named in English
+                    self.report({"INFO"}, rpt_("Compiled {count} hair locks", count=r["lock_count"]))
+                except RefusalError as err:
+                    self.report({"WARNING"}, str(err))
+                return {"RUNNING_MODAL"}
             if event.type in {"LEFT_BRACKET", "RIGHT_BRACKET"}:
                 step = -8.0 if event.type == "LEFT_BRACKET" else 8.0
                 self.brush_radius_px = max(16.0, min(220.0, self.brush_radius_px + step)); return {"RUNNING_MODAL"}
@@ -381,43 +422,16 @@ class ANGELO_OT_stylized_hair_draw(bpy.types.Operator):
             if event.type == "BACK_SPACE":
                 self._undo_last_stroke(context); return {"RUNNING_MODAL"}
         if event.type == "LEFTMOUSE" and event.value == "PRESS":
-            self._mouse_xy = (float(event.mouse_region_x), float(event.mouse_region_y))
-            if self.tool_mode == "SCISSORS":
-                self._drawing, self._scissors_start, self._scissors_end = True, self._mouse_xy, self._mouse_xy
-                return {"RUNNING_MODAL"}
-            pt = self._sample_pointer(context, event)
-            if self.tool_mode == "LOOP_GUIDE":
-                mhelp.apply_loop_guide_z(context.scene, pt[2])
-                bpy.ops.ed.undo_push(message="Add Hair Loop Guide")   # i18n: undo history entry, named in English
-                return {"RUNNING_MODAL"}
-            self._stroke_hit_panel, self._prev_pt3d = False, pt
-            self._drawing, self._stroke = True, [pt]
-            return {"RUNNING_MODAL"}
+            return tmodal.handle_left_press(self, context, event)
         if event.type in {"MOUSEMOVE", "INBETWEEN_MOUSEMOVE"}:
-            self._mouse_xy = (float(event.mouse_region_x), float(event.mouse_region_y))
-            if self.tool_mode == "SCISSORS":
-                if self._drawing:
-                    self._scissors_end = self._mouse_xy
-                return {"RUNNING_MODAL"}
-            pt = self._sample_pointer(context, event)
-            self._loop_disc_z = pt[2] if self.tool_mode == "LOOP_GUIDE" else None
-            if self._drawing:
-                if self.tool_mode == "BRUSH" and self._prev_pt3d is not None:
-                    delta = tuple(pt[a] - self._prev_pt3d[a] for a in range(3))
-                    bmode = "SMOOTH" if event.shift else ("SHRINK" if event.alt else ("INFLATE" if event.ctrl else "MOVE"))
-                    mhelp.apply_viewport_brush_step(
-                        context, pt, delta, radius_m=max(0.015, self.brush_radius_px * 0.001),
-                        mode=bmode, island_mask=self.island_mask, scalp=self._session_scalp(context),
-                    )
-                    self._prev_pt3d = pt
-                    self._refresh_cache(context)
-                elif not self._stroke or hmath.v_dist(self._stroke[-1], pt) >= MIN_STROKE_STEP:
-                    self._stroke.append(pt)
-            return {"RUNNING_MODAL"}
+            return tmodal.handle_mouse_move(self, context, event)
         return {"RUNNING_MODAL"}
 
     def cancel(self, context):
+        self._rollback_sculpt_tx(context)
         self._drawing, self._stroke = False, []
+        self._marker_mirror_stroke_3d = []
+        self._active_panel_islands_cache = None
         self._end(context)
 
     def _end(self, context):

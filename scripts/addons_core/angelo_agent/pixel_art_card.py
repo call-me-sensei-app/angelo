@@ -198,9 +198,8 @@ class PixelArtCard(kit.BaseCard):
         # caption gives the pixels per metre the set-up uses.
         b.segmented("density", [(value, iface_(PIXEL_STEP, size=pixel_cm(value))) for value in SIZES],
                     spec["density"], width=b.inner)
-        b.gap(4)
-        b.paragraph(iface_(PIXEL_CAPTION, count=spec["density"], size=pixel_cm(spec["density"])), 12, kit.MUTED,
-                    x=b.pad + 2 * b.s)
+        b.caption(iface_(PIXEL_CAPTION, count=spec["density"], size=pixel_cm(spec["density"])), 12,
+                  x=b.pad + 2 * b.s)
         b.gap(10)
         self._label(b, PALETTE)
         options = [("", iface_(AUTOMATIC))] + [(name, name) for name in self.palettes]

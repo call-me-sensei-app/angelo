@@ -195,6 +195,29 @@ def run_image_to_pbr(obj, params, *, stage=None):
     }
 
     pom_grp = ibl.build_pbr_shader_tree(mat, imgs, cfg, uv_map=uv_name, stage=stage)
+    detail_info = None
+    if float(cfg.get("detail_grain_strength", 0.0)) > 1e-4:
+        from .image_to_pbr_detail import attach_detail_grain_overlay
+        detail_info = attach_detail_grain_overlay(
+            mat,
+            surface_type=res["diagnostics"]["detected_surface"],
+            detail_scale=cfg["detail_grain_scale"],
+            detail_strength=cfg["detail_grain_strength"],
+        )
+    toksvig_summary = None
+    if cfg.get("toksvig_mips"):
+        from .image_to_pbr_detail import generate_toksvig_mipmap_pyramid
+        mips = generate_toksvig_mipmap_pyramid(res["base_color"], res["normal"], res["roughness"])
+        toksvig_summary = {
+            "levels": len(mips),
+            "base_rough_mean": round(float(mips[0]["roughness"].mean()), 4),
+            "top_rough_mean": round(float(mips[-1]["roughness"].mean()), 4),
+        }
+    contour_summary = None
+    if cfg.get("trace_contours"):
+        from .image_to_pbr_detail import trace_tile_contours
+        tr = trace_tile_contours(res["base_color"], res["height"])
+        contour_summary = {"stone_count": tr["stone_count"], "rays": tr["rays"], "coverage": tr["coverage"]}
     keep_imgs = [imgs[k] for k in ("BASE_COLOR", "ROUGHNESS", "NORMAL", "HEIGHT", "AO", "METALLIC", "SOURCE") if imgs.get(k) is not None]
     ibl.cleanup_orphaned_resources(old_imgs, old_pom_grps, keep_imgs, keep_pom_grp=pom_grp, stage=stage)
 
@@ -215,7 +238,7 @@ def run_image_to_pbr(obj, params, *, stage=None):
         "maps": map_names,
     }
     _save_recipe(mat, recipe)
-    return {
+    out_receipt = {
         "material": mat.name,
         "slot_index": used_slot,
         "maps": map_names,
@@ -223,6 +246,13 @@ def run_image_to_pbr(obj, params, *, stage=None):
         "displacement_mode": cfg["displacement_mode"],
         "diagnostics": res["diagnostics"],
     }
+    if detail_info is not None:
+        out_receipt["detail_grain"] = detail_info
+    if toksvig_summary is not None:
+        out_receipt["toksvig_mips"] = toksvig_summary
+    if contour_summary is not None:
+        out_receipt["trace_contours"] = contour_summary
+    return out_receipt
 
 
 def _atomic_write_bytes(dest_path, payload, *, overwrite=True):

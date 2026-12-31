@@ -26,17 +26,17 @@ POT = LOCALE_DIR / "angelo.pot"
 
 UI_MODULES = frozenset("""
 headless_busy_card headless_window_busy headless_window_lock headless_window_relay
-learn_card_draw learn_cards learn_chip learn_guide_presets learn_resolver learn_routes learn_routes_angelo_text learn_routes_v300 learn_rows learn_ui
+learn_card_draw learn_cards learn_chip learn_guide_presets learn_lessons_runner learn_lessons_spec learn_resolver learn_routes learn_routes_angelo_text learn_routes_v300 learn_rows learn_ui
 takes_card takes_ui light_mixer_card light_mixer_ui animator_pack_card animator_pack_card_sections animator_pack_card_text animator_pack_ops animator_pack_ui animator_pack_ui_actions animator_pack_ui_tools body_jiggle_region_modal volume_array_card volume_array_ui shelves_migrator_card shelves_migrator_ui
-animator_trails_draw animator_trails_ghost animator_sliders animator_pivot_xform animator_repath_offset animator_path_timing animator_selection_sets char_conform_card char_conform_ops char_conform_overlay char_conform_pin_modal char_conform_ui char_precision_card char_precision_extra_ops char_precision_ui cloth_fabric_ops cloth_multilayer_ops deformable_solver_ops rig_transfer_card rig_transfer_joints_draw rig_transfer_joints_modal rig_transfer_live rig_transfer_ops rig_transfer_refit rig_transfer_ui
+animator_trails_draw animator_trails_ghost animator_sliders animator_pivot_xform animator_repath_offset animator_path_timing animator_selection_sets char_conform_card char_conform_ops char_conform_overlay char_conform_pin_modal char_conform_ui char_precision_card char_precision_extra_ops char_precision_ui cloth_fabric_ops cloth_multilayer_ops deformable_solver_ops deformable_solver_ui_ops rig_transfer_card rig_transfer_joints_draw rig_transfer_joints_modal rig_transfer_live rig_transfer_ops rig_transfer_refit rig_transfer_ui
 garment_draw_panel garment_flat_retopo_ops garment_fold_draw garment_live_drape garment_pattern_ops garment_procedural_ops
 garment_pattern_editor_draw garment_pattern_editor_input garment_pattern_editor_layout garment_pattern_editor_modal garment_pattern_graph_ops
 garment_studio_card garment_studio_ops garment_studio_ui poly_flow_extrude puppet_pose_modal puppet_pose_ops
 ref_board_overlay retopo_surface_draw tactile_hand_feel_modal wrinkle_maps_ops
 blockout_video_card blockout_video_ui pbr_paint_card pbr_paint_ui pbr_brush_tool openpbr_card openpbr_ui image_to_pbr_card image_to_pbr_ui char_studio_card char_studio_ui fracture_damage_card fracture_damage_ui
 hand_motion_card hand_motion_ui face_eye_card face_eye_ui hair_card_studio_card hair_card_studio_ui ref_sandbox_card ref_sandbox_ui
-mograph_fields_card mograph_fields_ui pro_scene_card pro_scene_ui skin_voxel_card skin_voxel_ui
-v27_physics_card v27_physics_ui v27_char_card v27_char_ui v30_fluids_card v30_fluids_ui
+mograph_fields_card mograph_fields_ui pro_scene_card pro_scene_ui skin_voxel_card skin_voxel_transfer_tab skin_voxel_ui weight_inpaint_ops weight_inpaint_blender weight_inpaint_transaction
+v27_physics_card v27_physics_ui jolt_physics_ui_ops v27_char_card v27_char_ui v30_fluids_card v30_fluids_ui
 v30_pipeline_card v30_pipeline_ui game_dev_card game_dev_ui arch_cad_card arch_cad_ui studio_command_palette ui_kit_studio model_import_ui
 rules_ui rules_sheet project_rules_host composer_mention_ui crash_resume_ui context_folder_ui context_folder_host
 context_folder_write attachment_approvals one_file_checkpoint one_file_feedback
@@ -48,7 +48,7 @@ helpers_ui helpers_reports helper_wheel helper_wheel_draw helper_wheel_layout he
 chat_picker_draw chat_reconnect chat_welcome_model composer_chips
 markup_chrome markup_draw markup_edit markup_edit_host markup_layout markup_overlay markup_resize markup_send markup_ui lasso_target_select
 fab_preferences fab_settings fab_ui fab_overlay fab_overlay_footer fab_overlay_notice worker_mirror_events
-camera_preview_setting agent_changes_forget strict_protection project_folder project_folder_ui
+camera_preview_setting node_layout_setting node_editor_layout_ui agent_changes_forget strict_protection project_folder project_folder_ui
 about_card card_tips game_physics game_physics_ui agent_workspace_ui approvals approval_review canvas_controls chat_composer chat_drop clipboard_image chat_popovers chat_settings chat_titles chat_view
 chat_welcome checkpoint_images checkpoint_restore_ui checkpoint_seal connect_hero team_access
 chat_selection chat_replies chat_notices chat_resend chat_pending turn_end call_ended review_again chat_start_states chat_toggle chat_hint chat_launcher asset_shelf_add media_shelf shelf_empty studio_toggle studio_video studio_video_ui studio_3d_price studio_media_tiles flow_video_node flow_open flow_window flow_start flow_menu studio_to_flow flow_text_field flow_setup asset_browser_entry asset_browser_states studio_workspaces chat_destinations
@@ -74,7 +74,7 @@ providers_page_actions
 providers_page_external external_ui external_access app_policy external_setup_text third_party_mcp_ops
 endpoint_check endpoint_connections endpoint_keys endpoint_routes endpoint_sheet endpoint_ui providers_page_endpoints
 personal_endpoints personal_endpoint_ui personal_endpoint_sheet providers_page_personal endpoint_discovery endpoint_check_context endpoint_pin tool_text_notice endpoint_network_reason
-session_rail session_rail_draw rail_minimized live_view_draw worker_approval worker_dispatch document_scene document_identity document_offer
+session_rail session_rail_draw rail_minimized live_view_draw worker_approval worker_dispatch document_scene document_identity document_offer session_inherit session_inherit_ui
 worker_consent_lead worker_mirror_cards worker_mirror_opens
 photo_drop photo_drop_card photo_drop_choices photo_drop_jobs
 render_engines ai_render ai_render_card engine_setup engine_status unreal_render_engine unreal_render_ui
@@ -95,7 +95,7 @@ skeleton_report_card skeleton_check_ui skeleton_menu
 engine_export_ui engine_export_card engine_export_menu
 rigging_ops hand_grab_ops hand_grab_verdict hand_grab_card hand_grab_ui shape_key_ops shape_key_card shape_key_ui cloth_refit_ops cloth_refit_pipeline cloth_refit_card cloth_refit_ui ik_controls rig_edit rig_auto_markers rig_auto_draw rig_auto_receipt rig_auto_hands rig_auto_session
 anime_card anime_card_ops anime_ui
-hair_card hair_card_sections hair_ui hair_sculpt_draw hair_sculpt_ops hair_sculpt_tool hair_texture_tool hair_texture_ui
+hair_card hair_card_sections hair_panel_workflow_ops hair_ui hair_sculpt_draw hair_sculpt_ops hair_sculpt_tool hair_texture_tool hair_texture_ui
 rig_auto_skin rig_twist_ui rig_twist_read
 motion_card motion_card_actions motion_card_checks motion_card_extras motion_card_local motion_text motion_between_card motion_between_text
 motion_combo_card motion_combo_checks_ui motion_combo_ops motion_combo_prompt_ui motion_combo_text motion_combo_preview motion_prompt_ops
@@ -109,6 +109,15 @@ realtime_fur_ui surface_effects_ui vrm_panels vrm_sandbox_ops vrm_ui
 server_offload_ui server_offload_panel providers_page_compute rna_guard_prefs scene_qa_ui chat_rows_v320
 agent_macro_card agent_macro_ui component_packs_ui blend_compact_ui
 animator_pack_card_pivots animator_pivot_ops external_pairing_ui hair_turnaround_ops image_to_pbr_card_tabs
+studios/procedural_motion/card_section studios/cine_camera/card_section
+studios/yarn_tailoring/card_section studios/yarn_tailoring/spec studios/yarn_tailoring/yarn_weave_blender studios/yarn_tailoring/cloth_sweep
+studios/parametric_character/card_section studios/parametric_character/spec studios/parametric_character/ops
+garment_tailor_seam_modal studios/airflow/card_section studios/airflow/spec
+studios/tailor/card_section studios/tailor/spec studios/ipc_refine/spec
+studios/sim_pipeline/spec studios/sim_pipeline/node_tree
+studios/anyhair/card_section studios/anyhair/operators
+animator_limb_hud animator_pivot_bank_modal garment_sewing_section
+hair_sculpt_tool_modal hair_strand_gizmo learn_viewport_guide
 """.split())
 
 # Modules whose text a model reads (tool specs, schemas, guidance, observations, prompts). They never translate:
@@ -129,6 +138,20 @@ hair_card_studio_spec hair_card_studio_presets ref_sandbox_spec
 
 # Modules with UI-looking code that never shows translatable chrome, and why.
 NON_UI_MODULES = {
+    "document_continuity": "cross-platform document continuity matching, Angelo save ledger, and native autosave recovery bridge (no drawing, no UI text)",
+    "action_node_graphs": "typed shader/geometry node-graph construction and preview metadata for scene programs (no drawing, no UI text)",
+    "action_nodes": "private Principled/shader material assignment and Geometry Nodes scene-program kernels (no drawing, no UI text)",
+    "action_pbr_ops": "native Blender 5.3 staged scene-program kernel for material_pbr_preset (no drawing; n_ labels translated by callers)",
+    "action_world": "staged world_configure scene-program kernel on private stage scene World copy (no drawing, no UI text)",
+    "blender_tools": "model-facing main-thread Blender tool dispatcher (MODEL_FACING; no UI chrome)",
+    "feature_guide_v410": "model-facing v4.1.0 feature guide catalog entries (no drawing, no UI text)",
+    "ipc_physics_bridge": "cross-platform ctypes bridge to Angelo's native Exact IPC physics library (no drawing; n_ messages translated by UI callers)",
+    "ipc_physics_materials": "SI textile, volumetric soft-body, pneumatic inflatable and Cosserat hair material presets (no drawing; n_ labels translated by UI callers)",
+    "materialx_io": "pure-Python MaterialX v1.39 OpenPBR Surface XML serializer, parser and BSDF builder (no drawing; n_ messages translated by UI callers)",
+    "matsynth_pbr": "Blender shader graph builders for native infinite-resolution procedural PBR nodes (no drawing; n_ labels translated by UI callers)",
+    "v330_domain_nodes_scene_ops": "scene-program domain execution kernels for nodes, shading, images, physics and scene hygiene (no drawing, no UI text)",
+    "session_inherit_payload": "audience-safe, redacted, priority-budgeted model-facing handoff JSON builder for session_inherit (no drawing, no UI text)",
+    "session_inherit_paths": "strictly O(N) zero-allowlist path/URI scrubbers factored out of session_inherit_payload (no drawing, no UI text)",
     "program_objects": "stages native program kernels (no drawing): its refusals are n_ constants raised as English "
                        "ProgramError text, translated where the chat shows a tool's error (display_text.shown)",
     "component_packs_spec": "optional component pack path/locale/install specification (no drawing, no UI chrome)",
@@ -173,6 +196,8 @@ NON_UI_MODULES = {
     "light_system": "the Lights card's model (no drawing): its refusals are English for the agent, a refusal with an "
                     "n_ template (KEYED_STRENGTH) shown translated by light_card",
     "hand_prop_settle": "finger-to-prop grab's opening room, exact-depth settling and verdict (no interface text)",
+    "hair_panel_workflow_math": "pure-Python math for soft-falloff panel shaping, marker UV strands, sketch plans, head proxy patch matching, and procedural sub-assembly curves (no UI text)",
+    "action_signature_card_data": "model-facing static action signature tables factored out of action_signature_card (no drawing, no UI text)",
     "hand_prop_pose": "finger-to-prop collision solver (no drawing, no interface text); solver.report() returns a "
                       "diagnostic dict",
     "hair_profile_editor": "floating 2D cross-section canvas for Stylized Hair: operator labels are Blender-translated "
@@ -423,6 +448,10 @@ NON_UI_MODULES = {
     "gsplat_edit_ops": "3DGS cropping, relighting, compositing and mesh-to-3DGS backend with lightweight Blender operator wrappers (no drawing): operator reports use rpt_",
     "gsplat_quad_pbr": "3DGS-to-quad-mesh + PBR baking backend with lightweight Blender operator wrapper (no drawing): operator reports use rpt_",
     "node_graph_coauthor": "Geometry Nodes and OpenPBR graph auto-layout backend with lightweight Blender operator wrapper (no drawing): operator reports use rpt_",
+    "node_graph_layout": "pure-Python size-aware left-to-right Blender node tree layout orchestration; no interface text",
+    "node_graph_bounds": "pure-Python Blender 5.3.1 anchor-aware node bounds, allowlist checks, and sweep-line overlap helpers; no interface text",
+    "node_graph_layout_dag": "pure-Python Sugiyama left-to-right DAG layout solver; no interface text",
+    "node_graph_auto_layout": "synchronous post-script, post-program, and post-action node graph layout hooks; no interface text",
     "semantic_asset_agent": "semantic local asset search and scene pull backend with lightweight Blender operator wrapper (no drawing): operator reports use rpt_",
     "semantic_asset_index": "SQLite/float16 visual and text local asset indexer with lightweight Blender operator wrapper (no drawing): operator reports use rpt_",
     "visual_3d_diff": "3D checkpoint vertex/shader/keyframe diff and heatmap backend with lightweight Blender operator wrapper (no drawing): operator reports use rpt_",

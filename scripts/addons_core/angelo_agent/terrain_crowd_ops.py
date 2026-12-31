@@ -26,6 +26,7 @@ from .terrain_erosion_math import (  # noqa: F401
     _sample_mesh_heightfield,
     run_erosion_numpy,
 )
+from .studios.snow_env.drifts import evaluate_aeolian_drifts  # noqa: F401
 
 
 def _resolve_obj(context, scene, ref):

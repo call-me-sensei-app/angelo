@@ -19,6 +19,8 @@ MAX_IMAGE_BYTES = 24 * 1024 * 1024
 MAX_CAMERAS = 32
 MAX_LAST_LOOKS = 4
 MAX_LAST_LOOK_BYTES = 16 * 1024 * 1024
+MAX_BASELINES = 16
+MAX_BASELINE_BYTES = 16 * 1024 * 1024
 
 
 class LastLookStore:
@@ -181,14 +183,101 @@ class ViewCameraStore:
         self._cameras.clear()
 
 
+class ViewBaselineStore:
+    """Bounded lossless raw pre-composite PNG & camera baselines keyed by ``view_id``.
+
+    Survives worker ``discard_observation()`` PNG deletion (headless/background/server) and
+    stores clean pre-strip/pre-annotation scene pixels so multi-turn ``against`` chaining
+    (v1 -> v2 -> v3) never compares against a 3-panel STRIP or annotated image.
+    """
+
+    def __init__(self, limit=MAX_BASELINES, byte_limit=MAX_BASELINE_BYTES):
+        self.limit, self.byte_limit = limit, byte_limit
+        self._entries = OrderedDict()
+        self._bytes = 0
+
+    def __len__(self):
+        return len(self._entries)
+
+    def _drop(self, view_id):
+        entry = self._entries.pop(view_id, None)
+        if entry is not None:
+            self._bytes -= entry["bytes"]
+
+    def put(self, view_id, *, epoch, scene_uid, shading, is_sheet=False, png=None,
+            width=0, height=0, camera=None, tiles=None, isolate=False, targets=()):
+        if is_sheet:
+            tile_list = []
+            size = 0
+            for t in (tiles or ()):
+                raw = t.get("png")
+                if not isinstance(raw, bytes) or not raw:
+                    return False
+                size += len(raw)
+                tile_list.append({
+                    "item": copy.deepcopy(t["item"]),
+                    "item_key": t["item_key"],
+                    "label": t["label"],
+                    "png": raw,
+                    "width": int(t["width"]),
+                    "height": int(t["height"]),
+                    "camera": copy.deepcopy(t["camera"]),
+                })
+            if not tile_list or size <= 0 or size > self.byte_limit:
+                return False
+            entry = {
+                "epoch": epoch, "scene_uid": scene_uid, "shading": shading,
+                "is_sheet": True, "isolate": bool(isolate), "targets": list(targets),
+                "tiles": tile_list, "bytes": size,
+            }
+        else:
+            if not isinstance(png, bytes) or not png or len(png) > self.byte_limit:
+                return False
+            size = len(png)
+            entry = {
+                "epoch": epoch, "scene_uid": scene_uid, "shading": shading,
+                "is_sheet": False, "isolate": bool(isolate), "targets": list(targets),
+                "png": png, "width": int(width), "height": int(height),
+                "camera": copy.deepcopy(camera) if camera is not None else None,
+                "bytes": size,
+            }
+        self._drop(view_id)
+        self._entries[view_id] = entry
+        self._bytes += size
+        while self._entries and (len(self._entries) > self.limit or self._bytes > self.byte_limit):
+            _old, evicted = self._entries.popitem(last=False)
+            self._bytes -= evicted["bytes"]
+        return True
+
+    def resolve(self, view_id, *, epoch, scene_uid):
+        entry = self._entries.get(view_id)
+        if entry is None:
+            return None
+        if entry["epoch"] != epoch or entry["scene_uid"] != scene_uid:
+            raise ValueError("This view_id belongs to another document or scene; capture a fresh baseline view")
+        self._entries.move_to_end(view_id)
+        out = dict(entry)
+        if entry["is_sheet"]:
+            out["tiles"] = [dict(t, camera=copy.deepcopy(t["camera"])) for t in entry["tiles"]]
+        elif entry.get("camera") is not None:
+            out["camera"] = copy.deepcopy(entry["camera"])
+        return out
+
+    def clear(self):
+        self._entries.clear()
+        self._bytes = 0
+
+
 images = ViewImageCache()
 cameras = ViewCameraStore()
+baselines = ViewBaselineStore()
 
 
 def clear():
-    """Document load, Undo/Redo and unregister: release every image, camera and last-look baseline."""
+    """Document load, Undo/Redo and unregister: release every image, camera, baseline and last-look."""
     images.clear()
     cameras.clear()
+    baselines.clear()
     for callback in list(_clear_hooks.values()):
         callback()
 

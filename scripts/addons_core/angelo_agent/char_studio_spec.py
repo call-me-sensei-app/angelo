@@ -23,6 +23,7 @@ from .action_schema_types import (
     obj,
     text,
 )
+from .studios.parametric_character.spec import CROSS_SECTION_ROW_SCHEMA, MAX_CROSS_SECTION_ROWS
 
 TEXTILE_PROP = "angelo_garment_textile_v1"
 FIT_MAP_ATTR_DEFAULT = "Angelo_FitMap"
@@ -93,6 +94,8 @@ CHAR_MEASURE_SCHEMA = obj({
     "camera_lens_mm": number(18.0, 135.0, 50.0),
     "audit_pose_overlap": boolean(False),
     "include_csv": boolean(False),
+    "include_cross_sections": boolean(False),
+    "cross_section_rings": integer(12, 128, 48),
 })
 
 CHAR_PROPORTION_SCULPT_SCHEMA = obj({
@@ -115,6 +118,17 @@ CHAR_PROPORTION_SCULPT_SCHEMA = obj({
     "symmetry_x": boolean(True),
     "write_as_shape_key": boolean(False),
     "shape_key_name": text(63, default="Angelo_Proportions"),
+    "body_fat": number(-1.0, 1.0, 0.0),
+    "cross_section_table_mm": array(CROSS_SECTION_ROW_SCHEMA, 0, MAX_CROSS_SECTION_ROWS, []),
+    "cascade_garments": array(POINTER, 0, 16, []),
+    "cascade_trims": array(POINTER, 0, 32, []),
+    "cascade_hair": NULLABLE_POINTER,
+    "hair_length_scale": number(0.35, 2.0, 1.0),
+    "hair_hue_shift": number(-0.5, 0.5, 0.0),
+    "skirt_length_scale": number(0.5, 1.6, 1.0),
+    "garment_clearance_mm": number(1.0, 25.0, 3.0),
+    "cascade_armature": boolean(False),
+    "save_recipe": nullable(boolean(False)),
 })
 
 CHAR_EXTREMITY_DETAIL_SCHEMA = obj({
@@ -227,11 +241,13 @@ CHAR_STUDIO_MUTATIONS = {
 CHAR_STUDIO_NOTES = {
     "char_measure": (
         "Read-only anthropometric tape survey (convex-hull height, shoulder, bust, waist, hip, limb girths), "
-        "hand/foot extremity metrics, symmetry error, and canonical angelo_view close-up camera presets."
+        "optional millimeter cross-section table (include_cross_sections=True), hand/foot extremity metrics, "
+        "symmetry error, active char_recipe telemetry, and canonical angelo_view close-up camera presets."
     ),
     "char_proportion_sculpt": (
-        "Smooth parametric body proportion sculpting with optional Woodbury/Gauss-Newton measurement pinning "
-        "(hit exact cm height/bust/waist/hip/shoulder/limb targets) and Shape Key output."
+        "Smooth parametric body proportion sculpting with Woodbury/Gauss-Newton cm pinning, unified body_fat (-1..1), "
+        "2D-art millimeter cross_section_table_mm fitting, immutable _Angelo_ParamBase rest key, and lockstep "
+        "cascade_garments/cascade_trims/cascade_hair/skirt_length_scale/cascade_armature updates."
     ),
     "char_extremity_detail": (
         "Anatomical foot/hand detailing: normalized ankle-ball soft padding, arch lift, multi-chamber plantar "
@@ -271,7 +287,26 @@ def char_studio_spec_rules():
             raise ValueError("char_skin_reduce requires candidate_limit >= max_influences")
         return result
 
+    def _check_proportion_sculpt(result, _raw=None):
+        p = result["parameters"]
+        tgt = result.get("target")
+        if str(p.get("shape_key_name") or "").strip() == "_Angelo_ParamBase":
+            raise ValueError("shape_key_name '_Angelo_ParamBase' is reserved for Angelo's immutable coupled baseline")
+        if p.get("cascade_armature") and not p.get("armature"):
+            raise ValueError("char_proportion_sculpt with cascade_armature=True requires an explicit armature reference")
+        if p.get("write_as_shape_key") and (p.get("cascade_garments") or p.get("cascade_trims") or p.get("cascade_hair") or p.get("cascade_armature")):
+            raise ValueError("char_proportion_sculpt write_as_shape_key=True is body-only and cannot combine with destructive cascade_* options")
+        g_set = {r for r in (p.get("cascade_garments") or ()) if isinstance(r, str) and r}
+        t_set = {r for r in (p.get("cascade_trims") or ()) if isinstance(r, str) and r}
+        h_ref = p.get("cascade_hair") if isinstance(p.get("cascade_hair"), str) and p.get("cascade_hair") else None
+        if tgt and (tgt in g_set or tgt in t_set or tgt == h_ref):
+            raise ValueError("char_proportion_sculpt cascade targets must be distinct from the host body target")
+        if (g_set & t_set) or (h_ref and (h_ref in g_set or h_ref in t_set)):
+            raise ValueError("char_proportion_sculpt cascade_garments, cascade_trims, and cascade_hair must be disjoint")
+        return result
+
     return {
+        "char_proportion_sculpt": _check_proportion_sculpt,
         "garment_fit_map": _check_fit_map,
         "char_skin_reduce": _check_skin_reduce,
     }
@@ -280,18 +315,31 @@ def char_studio_spec_rules():
 def char_studio_references(operation):
     p = operation.get("parameters") or {}
     refs = []
-    for key in ("armature", "body_object", "rest_mesh"):
+    for key in ("armature", "body_object", "rest_mesh", "cascade_hair"):
         val = p.get(key)
         if isinstance(val, str) and val:
             refs.append(val)
-    for item in p.get("inner_garments") or ():
-        if isinstance(item, str) and item:
-            refs.append(item)
+    for list_key in ("inner_garments", "cascade_garments", "cascade_trims"):
+        for item in p.get(list_key) or ():
+            if isinstance(item, str) and item:
+                refs.append(item)
     return refs
 
 
-def char_studio_written_extra(_operation):
-    return []
+def char_studio_written_extra(operation):
+    if operation.get("kind") != "char_proportion_sculpt":
+        return []
+    p = operation.get("parameters") or {}
+    out = []
+    for list_key in ("cascade_garments", "cascade_trims"):
+        for item in p.get(list_key) or ():
+            if isinstance(item, str) and item:
+                out.append(item)
+    if isinstance(p.get("cascade_hair"), str) and p.get("cascade_hair"):
+        out.append(p["cascade_hair"])
+    if p.get("cascade_armature") and isinstance(p.get("armature"), str) and p.get("armature"):
+        out.append(p["armature"])
+    return out
 
 
 def char_studio_work_counts(kind, params, base_counts):
@@ -308,10 +356,12 @@ def char_studio_work_counts(kind, params, base_counts):
         subsets = _m.comb(cand, k)
         scale = max(1, (subsets * poses) // 256)
         return min(v * scale, 50_000_000), e, f
-    if kind == "char_proportion_sculpt" and params.get("target_measures_cm"):
+    if kind == "char_proportion_sculpt":
         n_pins = sum(1 for val in (params.get("target_measures_cm") or {}).values() if val is not None)
-        iters = max(1, min(8, int(params.get("pin_iterations", 4))))
-        return v * max(1, iters * (n_pins + 1)), e, f
+        iters = max(1, min(8, int(params.get("pin_iterations", 4)))) if n_pins else 1
+        n_casc = 1 + len(params.get("cascade_garments") or ()) + len(params.get("cascade_trims") or ()) + (1 if params.get("cascade_hair") else 0)
+        xs_mult = 2 if params.get("cross_section_table_mm") else 1
+        return min(v * max(1, iters * (n_pins + 1)) * n_casc * xs_mult, 50_000_000), e, f
     if kind == "garment_fit_map" and params.get("apply_chord_clearance"):
         passes = max(1, min(5, int(params.get("clearance_passes", 2))))
         layers = 1 + len(params.get("inner_garments") or ())

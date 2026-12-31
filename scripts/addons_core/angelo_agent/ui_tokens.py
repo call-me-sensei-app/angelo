@@ -296,12 +296,23 @@ TYPE_BODY = 13.5     # Body text, buttons, rows.
 TYPE_SMALL = 12      # Secondary lines, chips, captions.
 TYPE_MICRO = 11      # Badges and dense metadata.
 TYPE_MONO = 11.5     # Code, ids and keys.
+TYPE_LABEL = 11.5    # A field's label over its control (card_kit_rhythm: Builder.label).
 LEADING_BODY = 1.5
 LEADING_TITLE = 1.3
 
 # Spacing (a 4 px grid).
 SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_5, SPACE_6, SPACE_8 = 4, 8, 12, 16, 20, 24, 32
 CARD_PADDING = 26    # card_kit.Builder's default.
+# Vertical rhythm: the least space between two things on a card, by what they are (card_kit_rhythm.floor). Grouping
+# is said by distance: a label hugs its control, a group's rows keep one rhythm, the next group stands clear.
+GAP_LABEL = 4        # A label to the control it names (its line box adds about 2 px a side); a caption under one.
+GAP_ROW = 8          # Control to control in one group; text, a notice and a control.
+GAP_GROUP = 12       # A control, row, notice or passage to the next group's label.
+GAP_STRIP = 12       # After a tab bar (segmented) or a strip of status chips.
+GAP_HEADER = 6       # A section header (disclosure) to its first content.
+GAP_SECTION = 16     # Content to the next section header.
+GAP_RULE = 10        # Content to a divider (8 after it; 6 beside a folded header).
+GAP_INLINE = 10      # Across: button to button, pill to pill (chips: 8).
 
 # Radii.
 RADIUS_CARD = 16
@@ -316,6 +327,7 @@ FIELD_HEIGHT = 36
 SEGMENTED_HEIGHT = 34
 ROW_HEIGHT = 44
 CHIP_HEIGHT = 22
+PILL_HEIGHT = 24     # A choice pill in a row of them (Builder.pills).
 TOGGLE_SIZE = (36, 20)
 ICON_SIZE = 16
 FOCUS_RING = 2

@@ -99,6 +99,8 @@ def execute_read_only_program(window, arguments):
                 camera_lens_mm=p.get("camera_lens_mm", 50.0),
                 audit_pose_overlap=bool(p.get("audit_pose_overlap", False)),
                 include_csv=bool(p.get("include_csv", False)),
+                include_cross_sections=bool(p.get("include_cross_sections", False)),
+                cross_section_rings=int(p.get("cross_section_rings", 48)),
                 view_layer=ro_ctx.view_layer,
             )
         elif kind == "hand_motion_catalog":
@@ -119,6 +121,92 @@ def execute_read_only_program(window, arguments):
         elif kind == "hair_dynamics_sim" and str(p.get("operation", "")).upper() == "INSPECT":
             from .studios.hair_dynamics.ops import apply_hair_dynamics_sim
             res = apply_hair_dynamics_sim(ro_ctx, op)
+        elif kind == "stylized_hair_panel" and str(p.get("operation", "")).upper() == "INSPECT":
+            from .action_hair_ops import apply_stylized_hair_panel
+            res = apply_stylized_hair_panel(ro_ctx, op)
+        elif kind == "deformable_physics_sim" and str(p.get("operation", "")).upper() == "INSPECT_IPC":
+            from .ipc_physics_ops import inspect_ipc_physics
+            raw_t = op.get("target")
+            tgt = ro_ctx.assert_staged(ro_ctx.resolve(raw_t)) if raw_t is not None else None
+            cols = [ro_ctx.assert_staged(ro_ctx.resolve(c)) for c in (p.get("colliders") or ())]
+            res = inspect_ipc_physics(
+                tgt, scene=scene, colliders=cols,
+                fabric_preset=p.get("fabric_preset") or "COTTON_POPLIN",
+                role=p.get("role") or "CLOTH",
+            )
+        elif kind == "deformable_physics_sim" and str(p.get("operation", "")).upper() == "INSPECT_SWEEP":
+            from .studios.yarn_tailoring.cloth_sweep import inspect_cloth_sweep
+            raw_t = op.get("target")
+            tgt = ro_ctx.assert_staged(ro_ctx.resolve(raw_t)) if raw_t is not None else None
+            res = inspect_cloth_sweep(tgt, scene=scene)
+        elif kind == "deformable_physics_sim" and str(p.get("operation", "")).upper() == "CHECK_FIT_SLIDE":
+            from .studios.tailor.ops import apply_tailor_deformable_op
+            tgt = ro_ctx.assert_staged(ro_ctx.resolve(op.get("target")))
+            cols = [ro_ctx.assert_staged(ro_ctx.resolve(c)) for c in (p.get("colliders") or ())]
+            if p.get("body_object"):
+                bo = ro_ctx.assert_staged(ro_ctx.resolve(p.get("body_object")))
+                if bo not in cols:
+                    cols.insert(0, bo)
+            res = apply_tailor_deformable_op(ro_ctx, tgt, op, colliders=cols)
+        elif kind == "garment_procedural_shell" and str(p.get("operation", "")).upper() == "YARN_WEAVE_INSPECT":
+            from .studios.yarn_tailoring.yarn_weave_blender import inspect_yarn_weave
+            tgt = ro_ctx.assert_staged(ro_ctx.resolve(op.get("target")))
+            res = inspect_yarn_weave(tgt, scene=scene)
+        elif kind == "garment_procedural_shell" and str(p.get("operation", "")).upper() == "COSTUME_TRIM_INSPECT":
+            from .studios.parametric_character.costume_trims import inspect_costume_trims
+            tgt = ro_ctx.assert_staged(ro_ctx.resolve(op.get("target")))
+            res = inspect_costume_trims(tgt, scene=scene)
+        elif kind == "garment_procedural_shell" and str(p.get("operation", "")).upper() == "FINISHED_VIEW_INSPECT":
+            from .studios.tailor.finished_view import inspect_finished_view
+            tgt = ro_ctx.assert_staged(ro_ctx.resolve(op.get("target")))
+            res = inspect_finished_view(tgt)
+        elif kind == "garment_procedural_shell" and str(p.get("operation", "")).upper() == "TAILOR_INSPECT":
+            from .studios.tailor.seam_service import inspect_tailor_state
+            tgt = ro_ctx.assert_staged(ro_ctx.resolve(op.get("target")))
+            res = inspect_tailor_state(tgt)
+        elif kind == "garment_pattern_graph" and str(p.get("operation", "")).upper() == "SUGGEST_SEAMS":
+            from .studios.tailor.ops import run_suggest_seams
+            tgt = ro_ctx.assert_staged(ro_ctx.resolve(p.get("garment_object")))
+            res = run_suggest_seams(tgt, max_ease_pct=p.get("max_ease_pct", 35.0), max_gap_m=p.get("max_gap_m", 0.45))
+        elif kind == "garment_pattern_graph" and str(p.get("operation", "")).upper() == "TAILOR_INSPECT":
+            from .studios.tailor.seam_service import inspect_tailor_state
+            tgt = ro_ctx.assert_staged(ro_ctx.resolve(p.get("garment_object")))
+            res = inspect_tailor_state(tgt)
+        elif kind == "garment_pattern_graph" and (
+            str(p.get("operation", "")).upper() == "INSPECT"
+            or (str(p.get("operation", "")).upper() == "SNAPSHOT" and str(p.get("snapshot_mode", "")).upper() == "LIST")
+        ):
+            from .garment_pattern_graph_ops import execute_pattern_graph_op
+            g_obj = ro_ctx.assert_staged(ro_ctx.resolve(p.get("garment_object"))) if p.get("garment_object") is not None else None
+            b_obj = ro_ctx.resolve(p.get("body_object")) if p.get("body_object") is not None else None
+            _obj, res = execute_pattern_graph_op(
+                scene, operation=str(p["operation"]).upper(), garment_obj=g_obj, body_obj=b_obj,
+                snapshot_mode=p.get("snapshot_mode", "LIST"), snapshot_name=p.get("snapshot_name", ""),
+                detail=p.get("detail", "SUMMARY"), track_id=None, view_layer=ro_ctx.view_layer,
+            )
+        elif kind == "garment_pattern_tools" and (
+            str(p.get("operation", "")).upper() in {"MEASURE_EASE", "MEASURE_TAPE"}
+            or (str(p.get("operation", "")).upper() == "DIAGNOSE_CLOTH" and not p.get("install_overlay"))
+        ):
+            from .garment_pattern_ops import _dispatch_pattern_op
+            tgt = ro_ctx.assert_staged(ro_ctx.resolve(op.get("target")))
+            b_obj = ro_ctx.resolve(p.get("body_object")) if p.get("body_object") is not None else None
+            res = _dispatch_pattern_op(
+                tgt, b_obj, str(p["operation"]).upper(), p, scene=scene, staged=False,
+                live_name=tgt.name, body_live_name=(b_obj.name if b_obj is not None else ""),
+            )
+        elif kind == "multiphysics_coupled_sim" and str(p.get("operation", "")).upper() in {
+            "DOMAIN_PREVIEW", "INSPECT_FLOW", "INSPECT_RECIPE",
+            "INSPECT_PIPELINE", "VALIDATE_PIPELINE", "PLAN_SIMULATION", "INSPECT_RESULT", "COMPARE_RESULTS",
+        }:
+            from .studios.airflow.ops import handle_multiphysics_airflow_op
+            res = handle_multiphysics_airflow_op(ro_ctx, op)
+        elif kind == "fluid_liquid_sim" and str(p.get("operation", "")).upper() == "INSPECT_APIC":
+            from .fluid_sim_ops import apply_fluid_liquid_sim
+            res = apply_fluid_liquid_sim(ro_ctx, op)
+        elif kind == "multiphysics_coupled_sim" and str(p.get("operation", "")).upper() == "INSPECT_JOLT":
+            from .multiphysics_ops import apply_multiphysics_coupled_sim
+            res = apply_multiphysics_coupled_sim(ro_ctx, op)
         else:
             from .action_kernels import apply_operation
             res = apply_operation(ro_ctx, op)

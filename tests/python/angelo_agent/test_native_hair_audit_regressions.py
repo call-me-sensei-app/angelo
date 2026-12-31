@@ -323,12 +323,15 @@ class CardAndIntegrationRegressionTests(unittest.TestCase):
                         kw_names = {kw.arg for kw in node.keywords}
                         self.assertIn("depsgraph", kw_names, f"{fname}:{node.lineno} missing depsgraph=")
 
-        # L1-07: action_hair_ops calls _update_stage in panel, wall, and braid kernels
+        # L1-07: action_hair_ops (and delegated action_hair_spec_ops) calls _update_stage in panel, wall, braid & spec
         ah_tree = ast.parse((ADDON / "action_hair_ops.py").read_text(encoding="utf-8"))
+        spec_tree = ast.parse((ADDON / "action_hair_spec_ops.py").read_text(encoding="utf-8"))
         funcs = {n.name: n for n in ah_tree.body if isinstance(n, ast.FunctionDef)}
+        spec_funcs = {n.name: n for n in spec_tree.body if isinstance(n, ast.FunctionDef)}
         for fn_name in ("apply_stylized_hair_panel", "apply_stylized_hair_wall", "apply_stylized_hair_braid",
                         "apply_stylized_hair_spec"):
-            calls = {n.func.id for n in ast.walk(funcs[fn_name])
+            target_fn = spec_funcs.get(fn_name) if fn_name in spec_funcs else funcs[fn_name]
+            calls = {n.func.id for n in ast.walk(target_fn)
                      if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
             self.assertIn("_update_stage", calls, f"{fn_name} missing _update_stage")
 
@@ -482,6 +485,7 @@ class RuntimeStubAuditRegressionTests(unittest.TestCase):
             props=SimpleNamespace(
                 EnumProperty=lambda **kw: None, IntProperty=lambda **kw: None,
                 FloatProperty=lambda **kw: None, BoolProperty=lambda **kw: None,
+                StringProperty=lambda **kw: None,
             ),
         )
         fake_lw = SimpleNamespace(
@@ -491,8 +495,11 @@ class RuntimeStubAuditRegressionTests(unittest.TestCase):
         )
         with mock.patch.dict(sys.modules, {
             "bpy": fake_bpy,
+            "bmesh": SimpleNamespace(),
             "mathutils": SimpleNamespace(Matrix=object, Vector=object),
             "angelo_agent.anime_card_ops": SimpleNamespace(CLASSES=(), last_result=lambda: {}),
+            "angelo_agent.studios.painterly_foliage.card_bridge": SimpleNamespace(),
+            "angelo_agent.studios.painterly_foliage.ui_ops": SimpleNamespace(CLASSES=()),
         }):
             sys.modules.pop("angelo_agent.anime_ui", None)
             from angelo_agent import anime_ui

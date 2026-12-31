@@ -25,6 +25,8 @@
 #define cudaMemcpyDeviceToHost hipMemcpyDeviceToHost
 #define cudaDeviceSynchronize hipDeviceSynchronize
 #define cudaGetLastError hipGetLastError
+#define cudaFuncAttributes hipFuncAttributes
+#define cudaFuncGetAttributes hipFuncGetAttributes
 
 /* Redirect exported backend ID and internal function symbols for the HIP translation unit. */
 #include "angelo_gpu_sim_api.h"
@@ -47,10 +49,16 @@
 #define angelo_gpu_sim_cuda_proc_dag angelo_gpu_sim_hip_proc_dag_impl
 #define angelo_gpu_sim_cuda_whitewater angelo_gpu_sim_hip_whitewater_impl
 #define angelo_gpu_sim_cuda_pbr_dirty_tiles angelo_gpu_sim_hip_pbr_dirty_tiles_impl
+#define angelo_gpu_sim_cuda_snow_tracks angelo_gpu_sim_hip_snow_tracks_impl
+#define angelo_gpu_sim_cuda_apic_vtable angelo_gpu_sim_hip_apic_vtable_impl
+#define angelo_gpu_sim_cuda_airflow_vtable angelo_gpu_sim_hip_airflow_vtable_impl
+#define cudaMemcpyDeviceToDevice hipMemcpyDeviceToDevice
 
 /* Guard out <cuda_runtime.h> inclusion inside gpu_sim_cuda.cu when building under HIP. */
 #define ANGELO_GPUSIM_HIP_BUILD 1
 #include "gpu_sim_cuda.cu"
+#include "gpu_sim_apic_fluid_cuda.cu"
+#include "gpu_sim_airflow_cuda.cu"
 
 extern "C" {
 
@@ -73,17 +81,36 @@ static const AngeloGpuSimBackendVTable kHipVTable = {
     angelo_gpu_sim_hip_proc_dag_impl,
     angelo_gpu_sim_hip_whitewater_impl,
     angelo_gpu_sim_hip_pbr_dirty_tiles_impl,
+    angelo_gpu_sim_hip_snow_tracks_impl,
 };
 
-ANGELO_GPUSIM_API const AngeloGpuSimBackendVTable *angelo_gpu_sim_hip_get_vtable_v2(void)
+ANGELO_GPUSIM_API const AngeloGpuSimBackendVTable *angelo_gpu_sim_hip_get_vtable_v3(void)
 {
   return &kHipVTable;
+}
+
+ANGELO_GPUSIM_API const AngeloApicBackendVTable *angelo_gpu_sim_hip_get_apic_vtable_v1(void)
+{
+  return angelo_gpu_sim_hip_apic_vtable_impl();
+}
+
+ANGELO_GPUSIM_API const AngeloAirflowBackendVTable *angelo_gpu_sim_hip_get_airflow_vtable_v3(void)
+{
+  return angelo_gpu_sim_hip_airflow_vtable_impl();
 }
 
 #ifdef ANGELO_GPUSIM_HAS_HIP_STATIC
 const AngeloGpuSimBackendVTable *angelo_gpu_sim_hip_get_vtable_static(void)
 {
   return &kHipVTable;
+}
+const AngeloApicBackendVTable *angelo_gpu_sim_hip_get_apic_vtable_static(void)
+{
+  return angelo_gpu_sim_hip_apic_vtable_impl();
+}
+const AngeloAirflowBackendVTable *angelo_gpu_sim_hip_get_airflow_vtable_static(void)
+{
+  return angelo_gpu_sim_hip_airflow_vtable_impl();
 }
 #endif
 

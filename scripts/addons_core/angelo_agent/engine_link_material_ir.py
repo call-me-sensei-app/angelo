@@ -12,12 +12,15 @@ recompilation or overwrite linked shader sockets.
 import hashlib
 import json
 
+from .engine_link_material_npr import extract_npr_ir, inline_group_node, is_opaque_group
 from .engine_link_material_spec import (  # noqa: F401
     BAKE_ONLY_NODE_TYPES,
     BSDF_SOCKETS,
     COMPILED_NODE_TYPES,
     GRAPH_SOCKETS,
+    LIGHT_DEPENDENT_NODE_TYPES,
     MAX_GRAPH_DEPTH,
+    NPR_SHADER_NODE_TYPES,
     VIEW_DEPENDENT_NODE_TYPES,
     clean_float as _clean_float,
     clean_vec as _clean_vec,
@@ -152,6 +155,10 @@ def _node_props(node):
     elif ntype == "RGB":
         outs = getattr(node, "outputs", ())
         props["color"] = _clean_vec(outs[0].default_value, 4, 1.0) if outs else [1.0, 1.0, 1.0, 1.0]
+    elif ntype == "BSDF_TOON":
+        props["component"] = str(getattr(node, "component", "DIFFUSE")).upper()
+    elif ntype == "LIGHT_EVALUATION":
+        props["mode"] = str(getattr(node, "mode", getattr(node, "component", "DIFFUSE"))).upper()
     elif ntype == "GROUP":
         ng = getattr(node, "node_tree", None)
         props["group_name"] = str(getattr(ng, "name", "") or "")
@@ -285,40 +292,59 @@ def extract_material_ir(mat):
     id_counter = [0]
     node_to_id = {}
 
-    def _walk(node, depth=0):
+    def _walk_scoped(node, out_sock="", depth=0, scope_stack=()):
         if node is None:
-            return None
-        key = id(node)
-        if key in node_to_id:
-            return node_to_id[key]
+            return None, out_sock
         if depth > MAX_GRAPH_DEPTH:
             diagnostics.append({"severity": "warn", "code": "depth_limit",
                                 "message": f"Shader graph depth exceeded {MAX_GRAPH_DEPTH} at '{getattr(node, 'name', '')}'"})
-            return None
+            return None, out_sock
         ntype = getattr(node, "type", "UNKNOWN")
         if ntype == "REROUTE" and getattr(node, "inputs", None) and node.inputs[0].is_linked:
-            return _walk(node.inputs[0].links[0].from_node, depth + 1)
+            lnk = node.inputs[0].links[0]
+            return _walk_scoped(lnk.from_node, str(getattr(lnk.from_socket, "name", "") or out_sock), depth + 1, scope_stack)
+        if ntype == "GROUP_INPUT" and scope_stack:
+            outer_sock = scope_stack[-1][1].get(out_sock)
+            if outer_sock is not None and getattr(outer_sock, "is_linked", False) and getattr(outer_sock, "links", ()):
+                lnk = outer_sock.links[0]
+                return _walk_scoped(lnk.from_node, str(getattr(lnk.from_socket, "name", "") or "0"), depth + 1, scope_stack[:-1])
+            val = _socket_value(outer_sock) if outer_sock is not None else 0.0
+            id_counter[0] += 1
+            cid = f"n{id_counter[0]}"
+            is_col = isinstance(val, list) and len(val) >= 3
+            nodes_map[cid] = {
+                "id": cid, "name": str(out_sock or cid), "type": "RGB" if is_col else "VALUE",
+                "props": {"color": _clean_vec(val, 4, 1.0)} if is_col else {"value": _clean_float(val, 0.0)},
+                "inputs": {},
+            }
+            return cid, ("Color" if is_col else "Value")
+        if ntype == "GROUP" and not is_opaque_group(node):
+            inlined = inline_group_node(node, out_sock, _walk_scoped, depth, scope_stack, diagnostics)
+            if inlined is not None and inlined[0] is not None:
+                return inlined
+        key = (id(node), tuple(t for t, _ in scope_stack))
+        if key in node_to_id:
+            return node_to_id[key], out_sock
         id_counter[0] += 1
         nid = f"n{id_counter[0]}"
         node_to_id[key] = nid
         inps = {}
         for idx, inp in enumerate(getattr(node, "inputs", ()) or ()):
             iname = str(getattr(inp, "name", "") or f"in{idx}")
-            # Disambiguate duplicate socket names (e.g. Math Value/Value, Mix A/B).
             slot_key = iname if iname not in inps else f"{iname}_{idx}"
             entry = {"index": idx, "value": _socket_value(inp), "link": None}
             if getattr(inp, "is_linked", False) and getattr(inp, "links", ()):
                 lnk = inp.links[0]
-                src_id = _walk(lnk.from_node, depth + 1)
+                src_sock_raw = str(getattr(lnk.from_socket, "name", "") or "0")
+                src_id, resolved_sock = _walk_scoped(lnk.from_node, src_sock_raw, depth + 1, scope_stack)
                 if src_id is not None:
-                    src_sock = str(getattr(lnk.from_socket, "name", "") or "0")
-                    entry["link"] = [src_id, src_sock]
+                    entry["link"] = [src_id, resolved_sock]
             inps[slot_key] = entry
         nodes_map[nid] = {
             "id": nid, "name": str(getattr(node, "name", nid)), "type": ntype,
             "props": _node_props(node), "inputs": inps,
         }
-        return nid
+        return nid, out_sock
 
     if bsdf is not None:
         for port_key, sock_name, port_type in GRAPH_SOCKETS:
@@ -326,11 +352,12 @@ def extract_material_ir(mat):
             if sock is None or not getattr(sock, "is_linked", False) or not getattr(sock, "links", ()):
                 continue
             lnk = sock.links[0]
-            root_id = _walk(lnk.from_node, 0)
+            raw_out = str(getattr(lnk.from_socket, "name", "") or "")
+            root_id, resolved_out = _walk_scoped(lnk.from_node, raw_out, 0, ())
             if root_id is not None:
                 bindings[port_key] = {
                     "node": root_id,
-                    "output": str(getattr(lnk.from_socket, "name", "") or ""),
+                    "output": resolved_out,
                     "type": port_type,
                 }
 
@@ -348,10 +375,16 @@ def extract_material_ir(mat):
             socket_fidelity[port_key] = "native"
             continue
         types_used = _collect_subgraph_types(nodes_map, bind["node"])
+        has_light_dep = bool(types_used & LIGHT_DEPENDENT_NODE_TYPES)
         has_bake_only = bool(types_used & BAKE_ONLY_NODE_TYPES)
         unsupported = sorted(t for t in types_used if t not in COMPILED_NODE_TYPES and t not in BAKE_ONLY_NODE_TYPES)
         has_view_dep = bool(types_used & VIEW_DEPENDENT_NODE_TYPES)
-        if not has_bake_only and not unsupported:
+        if has_light_dep:
+            npr_unsup = sorted(t for t in types_used if t not in (COMPILED_NODE_TYPES | LIGHT_DEPENDENT_NODE_TYPES | NPR_SHADER_NODE_TYPES))
+            socket_fidelity[port_key] = "compiled_light" if not npr_unsup else "light_dependent"
+            if not npr_unsup:
+                compile_channels.append(port_key)
+        elif not has_bake_only and not unsupported:
             socket_fidelity[port_key] = "compiled"
             compile_channels.append(port_key)
         elif has_view_dep and (has_bake_only or unsupported):
@@ -386,9 +419,18 @@ def extract_material_ir(mat):
     if pom is not None:
         advanced_lobes.append("pom")
 
+    npr_ir, surface_mode, surface_node_type = extract_npr_ir(
+        nt, bsdf, lambda n, osock="", d=0: _walk_scoped(n, osock, d, ()),
+        nodes_map, bindings, params, socket_fidelity, diagnostics,
+    )
+    if npr_ir is not None and npr_ir.get("compilable") and "surface" not in compile_channels:
+        compile_channels.append("surface")
+
     # Topology hash: excludes scalar/color leaf default values so slider drags keep the same hash.
     topo_payload = {
         "has_bsdf": bsdf is not None,
+        "surface_mode": surface_mode,
+        "npr_kind": npr_ir["kind"] if npr_ir else "",
         "linked": sorted(linked_sockets),
         "bindings": {k: (v["node"], v["output"], v["type"]) for k, v in sorted(bindings.items())},
         "nodes": {
@@ -411,7 +453,7 @@ def extract_material_ir(mat):
     overall_fidelity = "exact"
     if any(v == "dropped" for v in socket_fidelity.values()):
         overall_fidelity = "dropped"
-    elif any(v == "approx" for v in socket_fidelity.values()):
+    elif any(v in {"approx", "light_dependent"} for v in socket_fidelity.values()):
         overall_fidelity = "approx"
     elif bake_channels:
         overall_fidelity = "baked"
@@ -422,6 +464,10 @@ def extract_material_ir(mat):
         "topology_hash": topology_hash,
         "color_space": "linear",
         "has_bsdf": bsdf is not None,
+        "has_surface": bsdf is not None or npr_ir is not None,
+        "surface_mode": surface_mode,
+        "surface_node_type": surface_node_type,
+        "npr": npr_ir,
         "parameters": params,
         "linked_sockets": sorted(linked_sockets),
         "nodes": nodes_map,
@@ -440,6 +486,8 @@ def extract_material_ir(mat):
 def needs_custom_shader(ir, engine="godot"):
     """True when ``ir`` benefits from a generated spatial/template shader on ``engine``."""
     eng = str(engine or "godot").lower()
+    if ir.get("npr") is not None:
+        return True
     if ir.get("compile_channels"):
         return True
     lobes = set(ir.get("advanced_lobes") or ())

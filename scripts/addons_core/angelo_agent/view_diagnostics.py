@@ -20,6 +20,7 @@ SUPPORTED_ANNOTATIONS = frozenset({
     "grid",
 })
 _GRID_CELL_RE = re.compile(r"^([A-D])([1-4])$", re.IGNORECASE)
+_HOTSPOT_RE = re.compile(r"^HOTSPOT(?::([1-3]))?$", re.IGNORECASE)
 
 # Minimal crisp 5x7 uppercase/digit/symbol bitmap font (each row is a 5-bit mask).
 _FONT_5X7 = {
@@ -43,7 +44,9 @@ _FONT_5X7 = {
     "Y": (17, 17, 10, 4, 4, 4, 4),     "Z": (31, 1, 2, 4, 8, 16, 31),
     ".": (0, 0, 0, 0, 0, 12, 12),      "-": (0, 0, 0, 31, 0, 0, 0),
     "_": (0, 0, 0, 0, 0, 0, 31),       ":": (0, 4, 0, 0, 0, 4, 0),
-    "$": (4, 15, 20, 14, 5, 30, 4),    " ": (0, 0, 0, 0, 0, 0, 0),
+    "#": (10, 31, 10, 10, 31, 10, 0),  "%": (25, 26, 4, 4, 11, 19, 0),
+    "/": (1, 2, 4, 4, 8, 16, 0),       "$": (4, 15, 20, 14, 5, 30, 4),
+    " ": (0, 0, 0, 0, 0, 0, 0),
 }
 
 
@@ -66,12 +69,19 @@ def validate_crop(raw):
     if raw is None:
         return None
     if isinstance(raw, str):
-        m = _GRID_CELL_RE.fullmatch(raw.strip())
-        if not m:
-            raise ValueError("crop string must be a 4x4 grid cell like 'A1'-'D4'")
-        return {"grid": raw.strip().upper()}
+        text = raw.strip()
+        m = _GRID_CELL_RE.fullmatch(text)
+        if m:
+            return {"grid": text.upper()}
+        mh = _HOTSPOT_RE.fullmatch(text)
+        if mh:
+            return {"hotspot": int(mh.group(1) or 1)}
+        raise ValueError("crop string must be a 4x4 grid cell ('A1'-'D4') or 'HOTSPOT' ('HOTSPOT:1'-'HOTSPOT:3')")
     if not isinstance(raw, dict):
-        raise ValueError("crop must be a grid cell ('B2') or object {target?, grid?, pad?}")
+        raise ValueError("crop must be a grid cell ('B2'), 'HOTSPOT', or object {target?, grid?, hotspot?, pad?}")
+    extra = sorted(set(raw) - {"grid", "target", "hotspot", "pad"})
+    if extra:
+        raise ValueError(f"crop contains unsupported field(s): {extra}")
     out = {}
     if "grid" in raw and raw["grid"] is not None:
         m = _GRID_CELL_RE.fullmatch(str(raw["grid"]).strip())
@@ -80,13 +90,20 @@ def validate_crop(raw):
         out["grid"] = str(raw["grid"]).strip().upper()
     if "target" in raw and raw["target"] is not None:
         out["target"] = str(raw["target"]).strip()
+    if "hotspot" in raw and raw["hotspot"] is not None:
+        rank = raw["hotspot"]
+        if type(rank) is not int or not (1 <= rank <= 3):
+            raise ValueError("crop.hotspot must be an integer from 1 to 3")
+        out["hotspot"] = rank
+    if "hotspot" in out and ("grid" in out or "target" in out):
+        raise ValueError("crop.hotspot cannot be combined with crop.grid or crop.target")
     if "pad" in raw and raw["pad"] is not None:
-        pad = float(raw["pad"])
-        if not (0.0 <= pad <= 0.45):
-            raise ValueError("crop.pad must be between 0.0 and 0.45")
-        out["pad"] = pad
-    if not out or ("grid" not in out and "target" not in out):
-        raise ValueError("crop requires 'grid' ('A1'-'D4') or 'target'")
+        raw_pad = raw["pad"]
+        if type(raw_pad) not in (int, float) or not (0.0 <= raw_pad <= 0.45) or (type(raw_pad) is float and not math.isfinite(raw_pad)):
+            raise ValueError("crop.pad must be a finite number between 0.0 and 0.45")
+        out["pad"] = float(raw_pad)
+    if not out or not any(k in out for k in ("grid", "target", "hotspot")):
+        raise ValueError("crop requires 'grid' ('A1'-'D4'), 'target', or 'hotspot' (1-3)")
     return out
 
 

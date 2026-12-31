@@ -734,6 +734,7 @@ void ObjectManager::device_update_object_transform(UpdateObjectTransformState *s
     kobject.mesh_volume.normal_offset = ATTR_STD_NOT_FOUND;
   }
   kobject.attribute_map_offset = 0;
+  kobject.generated_transform_offset = ATTR_STD_NOT_FOUND;
 
   if (ob->asset_name_is_modified() || update_all) {
     const uint32_t hash_name = util_murmur_hash3(ob->name.c_str(), ob->name.length(), 0);
@@ -1142,16 +1143,28 @@ void ObjectManager::device_update_flags(Device * /*unused*/,
   for (Object *object : scene->objects) {
     if (object->geometry->has_volume) {
       object_flag[object->index] |= SD_OBJECT_HAS_VOLUME;
-      object_flag[object->index] &= ~SD_OBJECT_HAS_VOLUME_ATTRIBUTES;
+      object_flag[object->index] &= ~(SD_OBJECT_HAS_VOLUME_ATTRIBUTES |
+                                      SD_OBJECT_HAS_VOLUME_SHADER_ATTRS);
+
+      if (!object->attributes.empty()) {
+        object_flag[object->index] |= SD_OBJECT_HAS_VOLUME_SHADER_ATTRS;
+      }
 
       for (const Attribute &attr : object->geometry->attributes.attributes) {
         if (attr.element == ATTR_ELEMENT_VOXEL) {
-          object_flag[object->index] |= SD_OBJECT_HAS_VOLUME_ATTRIBUTES;
+          object_flag[object->index] |= SD_OBJECT_HAS_VOLUME_ATTRIBUTES |
+                                        SD_OBJECT_HAS_VOLUME_SHADER_ATTRS;
+        }
+        else if ((attr.element & (ATTR_ELEMENT_OBJECT | ATTR_ELEMENT_MESH)) &&
+                 attr.std != ATTR_STD_GENERATED_TRANSFORM)
+        {
+          object_flag[object->index] |= SD_OBJECT_HAS_VOLUME_SHADER_ATTRS;
         }
       }
     }
     else {
-      object_flag[object->index] &= ~(SD_OBJECT_HAS_VOLUME | SD_OBJECT_HAS_VOLUME_ATTRIBUTES);
+      object_flag[object->index] &= ~(SD_OBJECT_HAS_VOLUME | SD_OBJECT_HAS_VOLUME_ATTRIBUTES |
+                                      SD_OBJECT_HAS_VOLUME_SHADER_ATTRS);
     }
 
     if (object->is_shadow_catcher) {
@@ -1340,6 +1353,19 @@ void ObjectManager::device_update_geom_offsets(Device * /*unused*/,
     }
     if (kobject.position_offset != position_offset) {
       kobject.position_offset = position_offset;
+      update = true;
+    }
+
+    const int generated_transform_offset =
+        (dscene->attributes_map.size() > 0) ?
+            find_attribute(dscene->attributes_map.data(),
+                           attr_map_offset,
+                           PRIM_NONE,
+                           ATTR_STD_GENERATED_TRANSFORM)
+                .offset :
+            ATTR_STD_NOT_FOUND;
+    if (kobject.generated_transform_offset != generated_transform_offset) {
+      kobject.generated_transform_offset = generated_transform_offset;
       update = true;
     }
 

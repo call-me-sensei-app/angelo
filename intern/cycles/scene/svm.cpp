@@ -101,6 +101,7 @@ void SVMShaderManager::device_update_specific(Device *device,
         !shader->cached_svm_nodes.empty() && shader->cached_svm_background == is_bg)
     {
       shader_svm_nodes[i] = shader->cached_svm_nodes;
+      shader->surface_exec_signature = shader->cached_svm_surface_exec_signature;
       continue;
     }
     task_pool.push([this, scene, &progress, &shader_svm_nodes, i, is_bg] {
@@ -109,9 +110,11 @@ void SVMShaderManager::device_update_specific(Device *device,
       if (!progress.get_cancel() && !s->has_aov_output_node) {
         s->cached_svm_nodes = shader_svm_nodes[i];
         s->cached_svm_background = is_bg;
+        s->cached_svm_surface_exec_signature = s->surface_exec_signature;
       }
       else {
         s->cached_svm_nodes.clear();
+        s->cached_svm_surface_exec_signature = 0;
       }
     });
   }
@@ -1072,6 +1075,13 @@ static void mark_nodes_requiring_derivatives(const SVMCompiler &compiler,
   }
 }
 
+/* Node may look up a texture tile that is not loaded yet, and abort shading. */
+static bool node_may_cache_miss(const ShaderNode *node)
+{
+  return node->special_type == SHADER_SPECIAL_TYPE_IMAGE_SLOT ||
+         node->type == SkyTextureNode::get_node_type();
+}
+
 void SVMCompiler::compile_type(Shader *shader, ShaderGraph *graph, ShaderType type)
 {
   /* Converting a shader graph into svm_nodes that can be executed
@@ -1188,6 +1198,24 @@ void SVMCompiler::compile_type(Shader *shader, ShaderGraph *graph, ShaderType ty
        * generated which tells the kernel that it can stop evaluation
        * early if AOVs will not be written. */
       add_node(NODE_AOV_START);
+
+      /* Generate image lookups for AOVs before any AOV output, so that a texture
+       * cache miss is detected before AOVs are written. Otherwise AOVs written
+       * before the miss would be written again when shading is retried. Other
+       * nodes are generated together with their AOV output, to keep their
+       * results from occupying stack space until all AOVs are written. */
+      ShaderNodeSet image_dependencies;
+      for (ShaderNode *node : state.aov_nodes) {
+        if (node_may_cache_miss(node)) {
+          for (ShaderInput *in : node->inputs) {
+            find_dependencies(image_dependencies, state.nodes_done, in);
+          }
+          image_dependencies.insert(node);
+        }
+      }
+      if (!image_dependencies.empty()) {
+        generate_svm_nodes(image_dependencies, &state);
+      }
       generate_svm_nodes(state.aov_nodes, &state);
     }
   }
@@ -1274,6 +1302,107 @@ void SVMCompiler::compile(Shader *shader, array<int> &svm_nodes, const int index
 
   /* Estimate emission for MIS. */
   shader->estimate_emission();
+
+  /* Compute surface execution signature for shader sorting elision. Two surface shaders share a
+   * signature only if they execute the exact same GPU control-flow path and texture access
+   * pattern (either identical compiled surface+bump SVM bytecode, or single unlinked constant
+   * closure nodes with identical active BSDF lobes). */
+  auto fnv_mix = [](uint64_t &h, const uint64_t v) {
+    h ^= v;
+    h *= 1099511628211ull;
+  };
+  uint64_t sig = 14695981039346656037ull;
+  const uint64_t flags = (uint64_t(shader->has_surface) << 0) |
+                         (uint64_t(shader->has_surface_transparent) << 1) |
+                         (uint64_t(shader->has_surface_raytrace) << 2) |
+                         (uint64_t(shader->has_surface_bssrdf) << 3) |
+                         (uint64_t(shader->has_bump_from_surface) << 4) |
+                         (uint64_t(shader->has_bump_from_displacement) << 5) |
+                         (uint64_t(shader->has_dispersion) << 6) |
+                         (uint64_t(shader->has_aov_output_node) << 7) |
+                         (uint64_t(shader->get_use_transparent_shadow()) << 8) |
+                         (uint64_t(shader->emission_sampling) << 9) |
+                         (uint64_t(shader->get_displacement_method()) << 13);
+  fnv_mix(sig, flags);
+
+  bool hashed_simple_closure = false;
+  if (shader->graph && !shader->has_bump_from_displacement && !shader->has_aov_output_node) {
+    ShaderNode *output = shader->graph->output();
+    ShaderInput *surf_in = output ? output->input("Surface") : nullptr;
+    ShaderNode *root = (surf_in && surf_in->link) ? surf_in->link->parent : nullptr;
+    if (root != nullptr) {
+      bool any_linked = false;
+      for (const ShaderInput *in : root->inputs) {
+        if (in->link != nullptr) {
+          /* Default shader-graph expansion links Geometry.Normal/Position/Tangent directly. */
+          ShaderNode *src = in->link->parent;
+          if (src != nullptr && src->type == GeometryNode::get_node_type()) {
+            fnv_mix(sig, uint64_t(in->name().hash()));
+            fnv_mix(sig, uint64_t(in->link->name().hash()));
+            continue;
+          }
+          any_linked = true;
+          break;
+        }
+      }
+      if (!any_linked) {
+        if (root->type == PrincipledBsdfNode::get_node_type()) {
+          auto *p = static_cast<PrincipledBsdfNode *>(root);
+          fnv_mix(sig, 0x5052494e4349504cull); /* "PRINCIPL" */
+          fnv_mix(sig, uint64_t(p->get_distribution()));
+          fnv_mix(sig, uint64_t(p->get_subsurface_method()));
+          const uint64_t active_mask =
+              (uint64_t(p->get_metallic() > 0.0f) << 0) |
+              (uint64_t(p->get_transmission_weight() > 0.0f) << 1) |
+              (uint64_t(p->get_coat_weight() > 0.0f) << 2) |
+              (uint64_t(p->get_sheen_weight() > 0.0f) << 3) |
+              (uint64_t(p->get_subsurface_weight() > 0.0f) << 4) |
+              (uint64_t(p->get_anisotropic() > 0.0f) << 5) |
+              (uint64_t(p->get_emission_strength() > 0.0f) << 6) |
+              (uint64_t(p->get_thin_film_thickness() > 0.0f) << 7) |
+              (uint64_t(p->get_transmission_dispersion_scale() > 0.0f) << 8) |
+              (uint64_t(p->get_alpha() < 1.0f) << 9) |
+              (uint64_t(p->get_thin_wall() != 0) << 10) |
+              (uint64_t(p->get_diffuse_roughness() > 0.0f) << 11) |
+              (uint64_t(p->get_roughness() > 0.0f) << 12) |
+              (uint64_t(p->get_specular_ior_level() > 0.0f) << 13);
+          fnv_mix(sig, active_mask);
+          hashed_simple_closure = true;
+        }
+        else if (root->type == DiffuseBsdfNode::get_node_type()) {
+          auto *d = static_cast<DiffuseBsdfNode *>(root);
+          fnv_mix(sig, 0x4449464655534530ull); /* "DIFFUSE0" */
+          fnv_mix(sig, uint64_t(d->get_roughness() > 0.0f));
+          hashed_simple_closure = true;
+        }
+        else if (root->type == GlossyBsdfNode::get_node_type()) {
+          auto *g = static_cast<GlossyBsdfNode *>(root);
+          fnv_mix(sig, 0x474c4f5353593030ull); /* "GLOSSY00" */
+          fnv_mix(sig, uint64_t(g->get_distribution()));
+          fnv_mix(sig, uint64_t(g->get_roughness() > 0.0f));
+          hashed_simple_closure = true;
+        }
+        else if (root->type == TransparentBsdfNode::get_node_type() ||
+                 root->type == EmissionNode::get_node_type())
+        {
+          fnv_mix(sig, uint64_t(reinterpret_cast<uintptr_t>(root->type)));
+          hashed_simple_closure = true;
+        }
+      }
+    }
+  }
+
+  if (!hashed_simple_closure) {
+    const int surf_start = svm_nodes[index + 1];
+    const int surf_end = svm_nodes[index + 2];
+    fnv_mix(sig, 0x53564d4259544553ull); /* "SVMBYTES" */
+    fnv_mix(sig, uint64_t(max(0, surf_end - surf_start)));
+    for (int k = surf_start; k < surf_end && k < int(svm_nodes.size()); ++k) {
+      fnv_mix(sig, uint32_t(svm_nodes[k]));
+    }
+  }
+
+  shader->surface_exec_signature = (sig != 0) ? sig : 1ull;
 }
 
 /* Compiler summary implementation. */

@@ -5,6 +5,12 @@
 from __future__ import annotations
 
 from ...action_schema_types import array, boolean, enum, integer, nullable, number, obj, text
+from .scratches_math import (
+    SCRATCHES_SCHEMA,
+    SCRATCH_PRESET_NAMES,
+    WEATHERING_EFFECT_TARGETS,
+    validate_scratches_param,
+)
 
 WEATHERING_OPS = (
     "INSPECT",
@@ -29,6 +35,7 @@ WEATHERING_PRESETS = (
     "PEELING_PAINT",
     "SOOT_SCORCH",
     "POST_APOC_SHACK",
+    "WINTER_SNOWFALL",
 )
 
 EVALUATE_MODES = ("AUTO", "REST", "DEFORMED")
@@ -66,12 +73,18 @@ REFUSAL_CODES = (
     "WT_TOPOLOGY_LOCKED",
     "WT_NO_SCATTER_ASSETS",
     "WT_NOT_APPLIED",
+    "WT_COAT_ANISOTROPY_UNSUPPORTED",
+    "WT_MISSING_UV_TANGENT",
+    "WT_MISSING_SCRATCH_IMAGE",
+    "WT_INVALID_SCRATCH_IMAGE",
 )
 
 WEATHERING_SCHEMA = obj(
     {
         "operation": enum(WEATHERING_OPS, "INSPECT"),
         "target_objects": array(text(64), 0, 64, []),
+        "scratches": nullable(SCRATCHES_SCHEMA),
+        "effect": enum(WEATHERING_EFFECT_TARGETS, "ALL"),
         "preset": enum(WEATHERING_PRESETS, "RUSTED_CORRUGATED"),
         "ground_object": nullable(text(64)),
         "contact_objects": array(text(64), 0, 64, []),
@@ -90,6 +103,8 @@ WEATHERING_SCHEMA = obj(
         "damp": nullable(number(0.0, 1.0)),
         "peel": nullable(number(0.0, 1.0)),
         "dust": nullable(number(0.0, 1.0)),
+        "snow": nullable(number(0.0, 1.0)),
+        "frost": nullable(number(0.0, 1.0)),
         "scatter_assets": array(text(64), 0, 16, []),
         "scatter_on": enum(SCATTER_ON_MODES, "GROUND"),
         "scatter_density": nullable(number(0.0, 100.0)),
@@ -117,10 +132,9 @@ WEATHERING_MUTATIONS = {
 WEATHERING_GEOMETRY_KEEPS = frozenset()
 WEATHERING_NOTES = {
     "weathering_ops": (
-        "Use for live procedural weathering masks (ground damp, proximity contact, crevice, drip, edge wear), "
-        "reversible shader aging, scatter-around debris/moss, masked climbing ivy, and thin-shell dents/rust holes · "
-        "Not for solid manifold fracture -> fracture_edge_damage, painted UV masks -> pbr_paint_layer, "
-        "curved stickers -> decal_place(projection='CONFORM'), atmospheric sky weather -> sky."
+        "Live UV-free weathering (rust/moss/grime/damp/peel/dust/snow/scratches), reversible anisotropic "
+        "micro-scratches (scratches={preset,source,surface,amount,width_m,length_m}), shell decay, scatter & ivy · "
+        "Not solid fracture -> fracture_edge_damage, UV paint -> pbr_paint_layer, stickers -> decal_place."
     ),
 }
 
@@ -188,6 +202,12 @@ def validate_weathering_params(params: dict) -> None:
         raise ValueError("WT_NO_SCATTER_ASSETS: SCATTER_AROUND requires at least one object handle (o<n> or $alias) in scatter_assets")
     if op == "GROW_AROUND" and str(params.get("growth_mode") or "NONE").upper() == "NONE":
         raise ValueError("GROW_AROUND requires growth_mode in (IVY, VINE, ROOTS)")
+    if "effect" in params and params["effect"] is not None:
+        eff = str(params["effect"]).upper()
+        if eff not in WEATHERING_EFFECT_TARGETS:
+            raise ValueError(f"VALIDATION: unknown effect '{eff}' (expected one of {WEATHERING_EFFECT_TARGETS})")
+    if params.get("scratches") is not None:
+        validate_scratches_param(params.get("scratches"))
 
 
 __all__ = (

@@ -11,7 +11,7 @@ from .studios.painterly_foliage import gn_policy as _pf_gn_policy
 
 MANIFEST_KEY, MANIFEST_VERSION = "_angelo_gn_manifest", 1
 KIT_GENERATORS = frozenset({"STAIRS", "FENCE", "PIPE", "GEAR", "ROCK", "SCATTER"})
-VALID_SOURCES = frozenset({"generate_kit", "node_graph_patch", "gsplat_rig", "painterly_foliage", "body_jiggle", "crowd_studio", "painterly_studio", "weathering_studio"})
+VALID_SOURCES = frozenset({"generate_kit", "node_graph_patch", "gsplat_rig", "painterly_foliage", "body_jiggle", "crowd_studio", "painterly_studio", "weathering_studio", "camera_flatten", "through_bangs", "bone_radial_normals", "yarn_weave"})
 _MODE_PROPS = ("mode", "count_mode", "distribute_method", "transform_space", "data_type", "input_type", "operation",
                "noise_dimensions", "component", "domain", "use_clamp", "clamp_result", "mute", "blend_type",
                "fill_type", "offset_type", "curve_type", "length_mode", "resolution_mode",
@@ -29,9 +29,7 @@ _VEC_SOCKS = frozenset({"VECTOR", "RGBA", "ROTATION", "MATRIX"})
 def _short_hash(payload): return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()[:24]
 def _canon_num(val):
     if val is None or isinstance(val, (bool, int, str)): return val
-    if isinstance(val, float): return "nonfinite" if not math.isfinite(val) else ("0" if abs(val) < 1e-12 else f"{val:.5g}")
-    return None
-
+    return ("nonfinite" if not math.isfinite(val) else ("0" if abs(val) < 1e-12 else f"{val:.5g}")) if isinstance(val, float) else None
 def _canon_default(sock, *, ignore_obj_ref=False):
     st, dv = str(getattr(sock, "type", "") or ""), getattr(sock, "default_value", None)
     if st in {"CUSTOM", "GEOMETRY", "SHADER"}: return None
@@ -42,7 +40,6 @@ def _canon_default(sock, *, ignore_obj_ref=False):
         try: return [_canon_num(float(x)) for x in dv]
         except TypeError: return _canon_num(dv)
     return None
-
 def _ptr(obj): return obj.as_pointer() if hasattr(obj, "as_pointer") else id(obj)
 def _sock_id(sock): return str(getattr(sock, "identifier", None) or getattr(sock, "name", "") or "")
 def _iface_sockets(tree):
@@ -151,6 +148,7 @@ def _is_denied_node(node, manifest, tree):
         sock_name = getattr(lks[0].from_socket, "name", "") if ok_gi else ""
         if src == "generate_kit" and manifest.get("generator") == "SCATTER": return not (ok_gi and sock_name in _SCATTER_OBJ_SOCKETS)
         if src == "gsplat_rig": return False if not lks else not (ok_gi and sock_name == "Source Mesh")
+        if src == "yarn_weave": return False if not lks else not (ok_gi and sock_name == "Host Mesh")
         if src == "body_jiggle": return not (ok_gi and sock_name in _JIGGLE_OBJ_SOCKETS)
         if src == "painterly_foliage":
             return _pf_gn_policy.is_denied_painterly_object_info(node, tree, ok_gi, sock_name, _ptr)
@@ -165,18 +163,29 @@ def verify_tree_manifest(tree):
     if manifest is None: return False, None, "missing_manifest"
     actual_fp = compute_tree_fingerprint(tree)
     if actual_fp != manifest["fingerprint"]: return False, manifest, "fingerprint_mismatch"
-    if manifest.get("source") == "crowd_studio":
-        c_ok, c_det = _crowd_gn.verify_crowd_tree_policy(tree, manifest)
-        return (True, manifest, actual_fp) if c_ok else (False, manifest, c_det)
+    src = manifest.get("source")
+    if src == "crowd_studio":
+        p_ok, p_det = _crowd_gn.verify_crowd_tree_policy(tree, manifest)
+        return (True, manifest, actual_fp) if p_ok else (False, manifest, p_det)
+    if src == "camera_flatten":
+        from .studios.puppet_25d import camera_flatten_nodes as _cf_gn_policy
+        p_ok, p_det = _cf_gn_policy.verify_camera_flatten_tree_policy(tree, manifest)
+        return (True, manifest, actual_fp) if p_ok else (False, manifest, p_det)
+    if src == "through_bangs":
+        from .studios.puppet_25d import through_bangs_nodes as _tb_gn_policy
+        p_ok, p_det = _tb_gn_policy.verify_through_bangs_tree_policy(tree, manifest)
+        return (True, manifest, actual_fp) if p_ok else (False, manifest, p_det)
+    if src == "bone_radial_normals":
+        from . import anime_bone_normals as _bn_gn_policy
+        p_ok, p_det = _bn_gn_policy.verify_bone_radial_tree_policy(tree, manifest)
+        return (True, manifest, actual_fp) if p_ok else (False, manifest, p_det)
     obj_info_count = 0
     for node in getattr(tree, "nodes", ()) or ():
         kind = str(getattr(node, "bl_idname", "") or "")
         obj_info_count += int(kind == "GeometryNodeObjectInfo")
         if _is_denied_node(node, manifest, tree): return False, manifest, f"denied_node:{kind}"
-    src = manifest.get("source") if manifest else ""
-    max_oi = 66 if src == "weathering_studio" else (8 if src == "body_jiggle" else (1 if src == "painterly_foliage" else 2))
+    max_oi = 66 if src == "weathering_studio" else (8 if src == "body_jiggle" else (1 if src in ("painterly_foliage", "yarn_weave") else 2))
     return (False, manifest, "denied_node:GeometryNodeObjectInfo") if obj_info_count > max_oi else (True, manifest, actual_fp)
-
 def _mod_input_entry(modifier, sid):
     inputs = getattr(getattr(modifier, "properties", None), "inputs", None)
     if inputs is None: return None
@@ -184,26 +193,22 @@ def _mod_input_entry(modifier, sid):
     if ent is not None: return ent
     try: return inputs[sid] if sid in inputs else None
     except Exception: return None
-
 def is_modifier_input_attribute_driven(modifier, sid):
     """True when modifier input ``sid`` reads a mesh attribute rather than a concrete scalar."""
     ent = _mod_input_entry(modifier, sid)
     if ent is not None and (ent.get("type") if isinstance(ent, dict) else getattr(ent, "type", None)) in (2, "ATTRIBUTE"): return True
     try: return bool(modifier.get(sid + "_use_attribute", False))
     except Exception: return False
-
 def read_modifier_input_value(modifier, sid, default=None):
     """Read concrete value for GN modifier input ``sid`` across Blender 5.3 and legacy builds."""
     ent = _mod_input_entry(modifier, sid)
     if ent is not None:
         if isinstance(ent, dict) and "value" in ent: return ent["value"]
-        if hasattr(ent, "value"): return ent.value
-        if hasattr(ent, "get"): return ent.get("value", default)
+        return ent.value if hasattr(ent, "value") else (ent.get("value", default) if hasattr(ent, "get") else default)
     try:
         if sid in modifier: return modifier[sid]
     except Exception: pass
     return default
-
 def coerce_socket_value(socket_type, value):
     """Coerce JSON-validated numeric values (e.g. ``18.0`` -> ``18``) for typed Blender sockets."""
     st = str(socket_type or "")
@@ -218,14 +223,12 @@ def coerce_socket_value(socket_type, value):
     elif st in ("NodeSocketVector", "VECTOR", "NodeSocketColor", "RGBA") and isinstance(value, (list, tuple)):
         return tuple(float(v) for v in value)
     return value
-
 def _group_input_value(modifier, tree, src_sock):
     sid = _sock_id(src_sock)
     if is_modifier_input_attribute_driven(modifier, sid): return None
     default = next((getattr(it, "default_value", None) for it in _iface_sockets(tree)
                     if getattr(it, "in_out", "") == "INPUT" and (_sock_id(it) == sid or getattr(it, "name", "") == getattr(src_sock, "name", ""))), None)
     return read_modifier_input_value(modifier, sid, default)
-
 def resolve_modifier_linked_scalar(socket, modifier, tree=None, *, _depth=0):
     """Resolve a linked scalar driven ONLY by ``NodeGroupInput``/constants/clamp/basic math."""
     if socket is None or _depth > 8 or modifier is None: return None
@@ -425,6 +428,9 @@ def verify_and_bound_live_gn(context, obj, modifier, input_count, input_area=Non
     """Verify structural manifest & compute concrete modifier-aware static bound, or return None."""
     tree = getattr(modifier, "node_group", None)
     if tree is None: return None
+    if tree.get("angelo_flex_folds_gn_v1") == 1:
+        from .studios.flex_folds.geonodes import verify_flex_folds_gn_tree
+        if verify_flex_folds_gn_tree(tree): return int(input_count)
     manifest = read_manifest(tree)
     if manifest is None:
         if not allow_transform_only_bypass(context, obj, modifier): return None
@@ -434,6 +440,18 @@ def verify_and_bound_live_gn(context, obj, modifier, input_count, input_area=Non
     ok, _, detail = verify_tree_manifest(tree)
     if not ok: raise RefusalError(f"LIVE_GN_VERIFICATION_FAILED ({detail}): Geometry Nodes tree failed structural verification", code="UNSUPPORTED")
     if manifest["source"] in ("gsplat_rig", "body_jiggle"): return int(input_count)
+    if manifest["source"] == "camera_flatten":
+        from .studios.puppet_25d import camera_flatten_nodes as _cf_gn_policy
+        _cf_gn_policy.verify_camera_flatten_modifier_inputs(tree, modifier, _iface_sockets, _sock_id, is_modifier_input_attribute_driven, read_modifier_input_value)
+        return int(input_count)
+    if manifest["source"] == "through_bangs":
+        from .studios.puppet_25d import through_bangs_nodes as _tb_gn_policy
+        _tb_gn_policy.verify_through_bangs_modifier_inputs(tree, modifier, _iface_sockets, _sock_id, is_modifier_input_attribute_driven, read_modifier_input_value)
+        return int(input_count)
+    if manifest["source"] == "bone_radial_normals":
+        from . import anime_bone_normals as _bn_gn_policy
+        _bn_gn_policy.verify_bone_radial_modifier_inputs(tree, modifier, _iface_sockets, _sock_id, is_modifier_input_attribute_driven, read_modifier_input_value)
+        return int(input_count)
     if manifest["source"] == "painterly_foliage":
         _pf_gn_policy.verify_painterly_camera_socket(tree, modifier, _iface_sockets, _sock_id, is_modifier_input_attribute_driven, read_modifier_input_value)
         card_b = max(int(input_count), int(node_generic.tree_bound(tree, input_count, input_area, modifier=modifier, scatter_object_bounds={"View Camera": (0, 0.0)})))
@@ -450,6 +468,11 @@ def verify_and_bound_live_gn(context, obj, modifier, input_count, input_area=Non
         sub = max(0, min(3, int(tree.get("angelo_weathering_subdiv", 0)))) if hasattr(tree, "get") else 0
         bound = int(input_count) * (4 ** sub)
         if bound > MAX_EVALUATED_VERTICES: raise RefusalError(f"Live GN weathering bound ({bound}) exceeds {MAX_EVALUATED_VERTICES}", code="LIMIT_EXCEEDED")
+        return bound
+    if manifest["source"] == "yarn_weave":
+        mult = max(1, min(12, int(tree.get("angelo_yarn_bound_mult", 1)))) if hasattr(tree, "get") else 1
+        bound = int(input_count) * mult
+        if bound > MAX_EVALUATED_VERTICES: raise RefusalError(f"Live GN yarn_weave bound ({bound}) exceeds {MAX_EVALUATED_VERTICES}", code="LIMIT_EXCEEDED")
         return bound
     if manifest["source"] == "generate_kit":
         gen = manifest.get("generator")

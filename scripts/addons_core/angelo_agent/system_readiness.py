@@ -132,6 +132,184 @@ def _crowd_rvo_native_info():
         return False, "NUMPY"
 
 
+def _exact_ipc_physics_info():
+    try:
+        from .ipc_physics_bridge import ipc_backend_info
+        info = ipc_backend_info() or {}
+        avail = bool(info.get("available"))
+        hair_avail = bool(info.get("hair_available"))
+        dev = str(info.get("recommended_device") or ("cpu" if avail else "unavailable"))
+        hair_dev = str(info.get("recommended_hair_device") or ("cpu" if hair_avail else "unavailable"))
+        devs_raw = info.get("devices") or {}
+        device_names = dict(devs_raw) if isinstance(devs_raw, dict) else {}
+        return {
+            "available": avail,
+            "hair_available": hair_avail,
+            "recommended_device": dev,
+            "recommended_hair_device": hair_dev,
+            "has_gpu": bool(info.get("has_gpu")),
+            "has_metal": bool(info.get("has_metal")),
+            "has_cuda": bool(info.get("has_cuda")),
+            "gpu_name": str(info.get("gpu_name") or ""),
+            "devices": list(devs_raw),
+            "device_names": device_names,
+            "hair_devices": list(info.get("hair_devices") or ()),
+            "preparing": bool(info.get("preparing")),
+            "capabilities": {
+                "gpu_fabric_viscosity": False,
+                "gpu_weighted_filling": False,
+                "hair_gpu_cuda_only": True,
+            },
+            "version": str(info.get("version") or ""),
+            "detail": (
+                "Native C++20/Metal/CUDA Exact IPC Cloth, Volumetric Finite-Cell Soft-Body, Ideal-Gas Inflatable "
+                "& Direct Banded O(N) Cosserat Hair (CUDA on Windows/Linux, multi-threaded CPU SIMD on all OSes) "
+                "compiled inside bf_intern_angelo_deformable."
+                if avail
+                else str(
+                    info.get("trouble")
+                    or info.get("error")
+                    or "Exact IPC cloth/hair symbols not loaded in bf_intern_angelo_deformable"
+                )
+            ),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "available": False, "hair_available": False,
+            "recommended_device": "unavailable", "recommended_hair_device": "unavailable",
+            "has_gpu": False, "has_metal": False, "has_cuda": False, "gpu_name": "",
+            "devices": [], "device_names": {}, "hair_devices": [], "preparing": False,
+            "capabilities": {"gpu_fabric_viscosity": False, "gpu_weighted_filling": False, "hair_gpu_cuda_only": True},
+            "version": "", "detail": str(exc),
+        }
+
+
+def _jolt_rigid_body_info():
+    try:
+        from .jolt_physics_bridge import jolt_backend_public_info
+        info = jolt_backend_public_info() or {}
+        avail = bool(info.get("available"))
+        ver = str(info.get("version") or "")
+        dbl = bool(info.get("double_precision"))
+        det = bool(info.get("deterministic"))
+        threads = int(info.get("cpu_threads") or 0)
+        abi = int(info.get("abi_version") or 0)
+        prec_s = "double-precision" if dbl else "single-precision"
+        det_s = "deterministic" if det else "non-deterministic"
+        return {
+            "available": avail,
+            "abi_version": abi,
+            "version": ver,
+            "double_precision": dbl,
+            "deterministic": det,
+            "cpu_threads": threads,
+            "max_bodies_supported": int(info.get("max_bodies_supported") or 0),
+            "detail": (
+                f"Native multi-threaded {prec_s} {det_s} Jolt {ver} (ABI v{abi}, {threads}T) rigid-body, "
+                "constraint & bonded structural destruction solver compiled inside bf_intern_angelo_jolt "
+                "(macOS/Windows/Linux)."
+                if avail
+                else str(info.get("error") or "bf_intern_angelo_jolt shared library not loaded")
+            ),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "available": False, "abi_version": 0, "version": "", "double_precision": False,
+            "deterministic": False, "cpu_threads": 0, "max_bodies_supported": 0,
+            "detail": str(exc),
+        }
+
+
+def _sparse_apic_fluid_info():
+    try:
+        from .gpu_sim_apic_fluid_bridge import apic_backend_summary
+        info = apic_backend_summary() or {}
+        avail = bool(info.get("available"))
+        return {
+            **info,
+            "detail": (
+                "Native C++17 + Apple Metal / NVIDIA CUDA / AMD HIP Sparse 8x8x8-Tiled APIC Liquid (up to 5M particles, "
+                "GPU SSOR-PCG / CPU MGPCG pressure + free-surface capillary tension, continuous pour inflow, animated .usdc "
+                "Marching Cubes with native velocities, 3-part Fresnel surface bubbles) & BFECC/MacCormack Steam compiled "
+                "inside bf_intern_angelo_gpu_sim (Intel oneAPI uses parallel CPU in AUTO / refuses explicit ONEAPI)."
+                if avail
+                else "Sparse-Tiled APIC / BFECC Steam symbols not loaded in bf_intern_angelo_gpu_sim"
+            ),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "available": False,
+            "recommended_backend": "NUMPY",
+            "apic_backends": ["CPU"],
+            "steam_backends": ["CPU"],
+            "pressure_solver": "MGPCG",
+            "max_particles": 5000000,
+            "detail": str(exc),
+        }
+
+
+def _robust_weight_inpaint_info():
+    try:
+        from .weight_inpaint_solver import (
+            weight_inpaint_graph_native_available,
+            weight_inpaint_native_available,
+        )
+        avail = bool(weight_inpaint_native_available())
+        graph_avail = bool(weight_inpaint_graph_native_available())
+        return {
+            "available": True,
+            "native_accelerated": avail,
+            "native_graph_available": graph_avail,
+            "backend": "NATIVE_EIGEN_LDLT" if avail else "NUMPY",
+            "fallback_backend": "NUMPY",
+            "degraded": not avail,
+            "detail": (
+                "Native C++17 Eigen SimplicialLDLT harmonic skin weight inpainting solver compiled inside "
+                "bf_intern_angelo_gpu_sim (cross-platform macOS/Windows/Linux, Cross-Shell double-wall "
+                "coupling, Transfer/Inpaint masks & 3-stage Anatomy Guard)."
+                if avail
+                else "Native Eigen symbol unavailable; equilibrated pure-NumPy PCG fallback active."
+            ),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "native_accelerated": False, "backend": "NUMPY", "degraded": True, "detail": str(exc)}
+
+
+def _coupled_airflow_native_info():
+    try:
+        from .studios.airflow.bridge import airflow_backend_summary
+        info = airflow_backend_summary() or {}
+        avail = bool(info.get("available"))
+        return {
+            **info,
+            "detail": (
+                "Native C++17 + Apple Metal / NVIDIA CUDA / AMD HIP / Intel oneAPI staggered-MAC Two-Way Coupled Airflow solver "
+                "(BFECC/RK2 advection, Fedkiw vorticity, RBGS-SOR pressure with thin-sheet permeability, exact "
+                "equal-and-opposite cloth/hair momentum exchange, CONE/DISK/SLOT/MESH nozzles & AGAF cache) "
+                "compiled inside bf_intern_angelo_gpu_sim."
+                if avail
+                else "Coupled Airflow symbols not loaded in bf_intern_angelo_gpu_sim"
+            ),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "available": False,
+            "recommended_backend": "CPU",
+            "supports_two_way": False,
+            "detail": str(exc),
+        }
+
+
+def _anyhair_volumetric_info():
+    try:
+        from .studios.anyhair.ctypes_abi import anyhair_backend_public_info
+        info = anyhair_backend_public_info() or {}
+        avail = bool(info.get("available"))
+        return {**info, "detail": "Native C++20 volumetric hair/beard & Hair Cards v2 (bf_intern_angelo_anyhair, deterministic CPU BVH4 across macOS/Windows/Linux)." if avail else str(info.get("diagnostic") or "native_library_unavailable")}
+    except Exception:  # noqa: BLE001
+        return {"available": False, "groom_abi": 0, "cards_v2_abi": 0, "cpu_threads": 0, "detail": "native_library_probe_error"}
+
+
 def _mars_acceleration_readiness(environ=None):
     """Read-only Mars-Shot (MARS-01..MARS-15) flags & native backend availability (NO_NUMPY_OK)."""
     import importlib
@@ -237,6 +415,12 @@ def components_readiness(*, environ=None, base=None, platform=None, platform_key
                 "backend": _r[1],
                 "detail": "Native Metal/CUDA/HIP/oneAPI/C++17 RVO2 crowd collision solver (bf_intern_angelo_gpu_sim); deterministic NumPy avoidance fallback always built-in.",
             })(_crowd_rvo_native_info()),
+            "exact_ipc_physics": _exact_ipc_physics_info(),
+            "jolt_rigid_body": _jolt_rigid_body_info(),
+            "sparse_apic_fluid": _sparse_apic_fluid_info(),
+            "robust_weight_inpaint": _robust_weight_inpaint_info(),
+            "coupled_airflow_native": _coupled_airflow_native_info(),
+            "anyhair_volumetric": _anyhair_volumetric_info(),
         },
         "memory_pressure": _memory_pressure_summary(),
         "mars": _mars_acceleration_readiness(environ=environ),
@@ -392,6 +576,13 @@ def mocap_readiness(*, platform=None, environ=None, fast=False):
         vid_probe = probe_video_backends(environ=environ, fast=fast)
     except Exception:  # noqa: BLE001
         vid_probe = {}
+    gnm_head_ready = bool(vid_probe.get("gnm_head_ready", False))
+    if not gnm_head_ready:
+        try:
+            from .studios.gnm_head.model import resolve_gnm_pack_status
+            gnm_head_ready = bool(resolve_gnm_pack_status(verify_hash=False).get("installed"))
+        except Exception:  # noqa: BLE001
+            gnm_head_ready = False
     return {
         "platform": str(sys.platform if platform is None else platform).lower(),
         "webcam_ready": webcam_ready,
@@ -403,6 +594,7 @@ def mocap_readiness(*, platform=None, environ=None, fast=False):
         "video_capture_pack_ready": bool(vid_probe.get("video_capture_pack_installed")),
         "video_capture_runtime_ready": bool(vid_probe.get("video_capture_runtime_installed")),
         "video_capture_ready": bool(vid_probe.get("video_capture_ready")),
+        "gnm_head_ready": gnm_head_ready,
         "gnm_body_ready": bool(vid_probe.get("gnm_body_ready")),
         "glr_small_ready": bool(vid_probe.get("glr_small_ready")),
         "protocols_ready": [
@@ -503,7 +695,37 @@ def compact_capabilities_summary():
         "mars_enabled_count": int((comp.get("mars") or {}).get("enabled_count", 0)),
         "mars_silicon_backend": str(((comp.get("mars") or {}).get("mars_silicon") or {}).get("backend_name") or "UNAVAILABLE"),
         "jupiter_silicon_backend": str(((comp.get("jupiter") or {}).get("jupiter_silicon") or {}).get("backend_name") or "UNAVAILABLE"),
+        "matsynth_native_shaders_ready": _matsynth_shaders_ready(),
+        "snow_tracks_gpu_ready": _snow_tracks_native_ready(),
+        "exact_ipc_physics_ready": bool((comp.get("optional_backends") or {}).get("exact_ipc_physics", {}).get("available")),
+        "exact_ipc_device": str((comp.get("optional_backends") or {}).get("exact_ipc_physics", {}).get("recommended_device") or "unavailable"),
+        "jolt_rigid_body_ready": bool((comp.get("optional_backends") or {}).get("jolt_rigid_body", {}).get("available")),
+        "jolt_cpu_threads": int((comp.get("optional_backends") or {}).get("jolt_rigid_body", {}).get("cpu_threads") or 0),
+        "sparse_apic_fluid_ready": bool((comp.get("optional_backends") or {}).get("sparse_apic_fluid", {}).get("available")),
+        "sparse_apic_backend": str((comp.get("optional_backends") or {}).get("sparse_apic_fluid", {}).get("recommended_backend") or "NUMPY"),
+        "robust_weight_inpaint_ready": bool((comp.get("optional_backends") or {}).get("robust_weight_inpaint", {}).get("available")),
+        "robust_weight_inpaint_backend": str((comp.get("optional_backends") or {}).get("robust_weight_inpaint", {}).get("backend") or "NUMPY"),
+        "coupled_airflow_ready": bool((comp.get("optional_backends") or {}).get("coupled_airflow_native", {}).get("available")),
+        "coupled_airflow_backend": str((comp.get("optional_backends") or {}).get("coupled_airflow_native", {}).get("recommended_backend") or "CPU"),
+        "anyhair_volumetric_ready": bool((comp.get("optional_backends") or {}).get("anyhair_volumetric", {}).get("available")),
+        "anyhair_cpu_threads": int((comp.get("optional_backends") or {}).get("anyhair_volumetric", {}).get("cpu_threads") or 0),
         "memory_pressure": _memory_pressure_summary().get("pressure", "UNKNOWN"),
         "workspace_focus": {"primary": wf["primary"], "secondary": wf["secondary"], "configured": wf["configured"]},
-        "inspect_with": "angelo_query(kind='SYSTEM_READINESS')",
+        "inspect_with": 'angelo_query(queries=[{"kind": "SYSTEM_READINESS"}])',
     }
+
+
+def _matsynth_shaders_ready():
+    try:
+        from .matsynth_pbr import native_matsynth_nodes_available
+        return bool(native_matsynth_nodes_available().get("available"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _snow_tracks_native_ready():
+    try:
+        from .gpu_sim_v41_bridge import snow_tracks_native_available
+        return bool(snow_tracks_native_available())
+    except Exception:  # noqa: BLE001
+        return False

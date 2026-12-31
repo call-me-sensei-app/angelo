@@ -9,7 +9,7 @@ macOS, Windows, and Linux. Gated behind ``perf_flags.p1_zero_lifecycle()`` and `
 import json, os, secrets, shutil, sys, tempfile, time  # noqa: E401
 from pathlib import Path
 
-from . import external_direct, identifiers, perf_flags
+from . import identifiers, perf_flags
 
 AUTO_OPEN_TOOLS = frozenset({"angelo_scene_program", "angelo_query", "angelo_measure", "angelo_view",
                              "angelo_job_start", "angelo_export_file", "angelo_import_file"})
@@ -168,10 +168,14 @@ def cleanup_default_blank_dir(server):
 def maybe_auto_open_default_blank_session(server, tool_name, arguments, *, environ=None):
     """Auto-open an empty default headless session when a scene/file tool runs before ``angelo_open_file``."""
     if (not perf_flags.p1_zero_lifecycle(environ=environ) or getattr(server, "_active_mode", lambda: "compact")() != "headless"
-            or tool_name not in AUTO_OPEN_TOOLS or (isinstance(arguments, dict) and arguments.get("part") is not None)
+            or tool_name in ("angelo_open_file", "angelo_file_status", "angelo_close_file", "angelo_action_catalog_search", "angelo_call_tool")
+            or (isinstance(arguments, dict) and arguments.get("part") is not None)
             or getattr(server, "_background_expired", False)):
         return None
     if (server._get_background() if hasattr(server, "_get_background") else getattr(server, "_background_session", None)) is not None:
+        return None
+    from . import mcp_tool_routing
+    if tool_name not in AUTO_OPEN_TOOLS and tool_name not in mcp_tool_routing.headless_background_direct_tools():
         return None
     t0, blank_path = time.perf_counter(), default_blank_session_path(server, tool_name, arguments, environ=environ)
     open_args = {"file": str(blank_path), "mode": "background", "include_signatures": False,
@@ -186,10 +190,13 @@ def maybe_auto_open_default_blank_session(server, tool_name, arguments, *, envir
     if (sess := (server._get_background() if hasattr(server, "_get_background") else getattr(server, "_background_session", None))) is not None:
         sess._auto_default = True
     sc = open_res.get("structuredContent") if isinstance(open_res.get("structuredContent"), dict) else {}
-    return {"ok": True, "auto_opened": True, "default_blank": True, "reused": False,
+    meta = {"ok": True, "auto_opened": True, "default_blank": True, "reused": False,
             "file": sc.get("file") or str(blank_path), "working_file": sc.get("working_file"),
             "created_new": bool(sc.get("created_new", True)), "read_only": bool(sc.get("read_only")),
             **{k: sc[k] for k in _SESSION_META_EXTRA_KEYS if k in sc}}
+    if "action_signatures" not in meta:
+        meta["discovery"] = mcp_tool_routing.auto_open_discovery_summary()
+    return meta
 
 
 def attach_auto_open_meta(mcp_result, auto_open_meta):
@@ -371,7 +378,7 @@ def _run_batch_rpc(session, shots, batch_fn, merged_imgs, img_budget):
 
 
 def _run_sequential_renders(session, shots, merged_imgs, img_budget):
-    from . import headless_worker_helpers as hwh
+    from . import external_direct, headless_worker_helpers as hwh
     any_cam = any(s.get("camera") for s in shots)
     orig_cam = active_cam = _current_active_camera(session) if any_cam else None
     receipts, last_jid, failed_msg = [], None, None
@@ -401,7 +408,7 @@ def _run_sequential_renders(session, shots, merged_imgs, img_budget):
 
 def run_post_render_batch(session, result, shots, *, was_list=False, environ=None):
     """Execute 1-8 ``post.render`` shots (single-sync Cycles GPU batch RPC when available, else sequential fallback)."""
-    from . import headless_worker_helpers as hwh
+    from . import external_direct, headless_worker_helpers as hwh
     shots = [shots] if isinstance(shots, dict) else list(shots or ())
     if not shots: return result
     if len(shots) == 1 and not shots[0].get("camera"):

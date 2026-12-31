@@ -230,6 +230,8 @@ def make_group(state, edit):
             ops.link(state, next(s for s in group_node.outputs if s.identifier == entry[1]), entry[2])
         else:
             ops.link(state, entry[0], next(s for s in group_node.inputs if s.identifier == entry[2]))
+    from . import node_graph_auto_layout as _ng_auto
+    _ng_auto.auto_layout_after_edit(group, before_snapshot=None)
     state.removed.extend(edit["nodes"])
     state.added.append(name)
 

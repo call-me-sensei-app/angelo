@@ -151,35 +151,36 @@ def _draw():
         return None   # Another view of a split (Quad View) whose region is not above the shelf's left end.
     import gpu
     try:
-        from . import chat_view, studio_toggle
-        scale = chat_view.ui_scale()
-        labels = {action: iface_(LABELS[action]) for action in PILLS}
-        actions = ((FOLD,) if folds(area, bpy.context.mode) else ()) + PILLS
-        placed = layout(_rect(header), _rect(region), obstacle_rects(area, win_ptr),
-                        {action: label_width(labels[action], scale) for action in PILLS}, scale, actions)
-        # No room for a pill: the view stays known with none, so ``shelf_empty`` keeps working in a narrow view.
-        rects, labelled = placed if placed is not None else ((), False)
-        places[pointer] = (win_ptr, rects, labelled, studio_toggle.kind_for(area.type, bpy.context.mode))
-        _drawn_in[pointer], _drawn_header[pointer] = _rect(area), _rect(header)
-        rows = shelf_rows(area)
-        folded = rows is None
-        shelf_empty.sync_view(pointer, win_ptr, rows)
-        if folded:
-            _pressed.pop((pointer, "empty"), None)
-            if _hover.pop((pointer, "empty"), None) == win_ptr and win_ptr not in _hover.values():
-                _cursor(window)
-        for action, rect in rects:
-            _paint(rect, region, labels[action] if labelled and action != FOLD else None, action, scale,
-                   (pointer, action) in _hover, (pointer, action) in _pressed, folded)
-        hovered = next(((a, r) for a, r in rects if (pointer, a) in _hover), None)
-        if hovered is not None:
-            from . import canvas_controls, card_host
-            _view = _view or card_host._View()
-            action, rect = hovered
-            canvas_controls.tip(_view, (rect[0] - region.x, rect[1] - region.y, rect[2], rect[3]),
-                                iface_(FOLD_TIPS[folded] if action == FOLD else TIPS[action]), scale, region.width, region.height)
-        draws += 1
-        _ensure_input(window)
+        from . import chat_view, studio_toggle, ui_tokens
+        with ui_tokens.themed():
+            scale = chat_view.ui_scale()
+            labels = {action: iface_(LABELS[action]) for action in PILLS}
+            actions = ((FOLD,) if folds(area, bpy.context.mode) else ()) + PILLS
+            placed = layout(_rect(header), _rect(region), obstacle_rects(area, win_ptr),
+                            {action: label_width(labels[action], scale) for action in PILLS}, scale, actions)
+            # No room for a pill: the view stays known with none, so ``shelf_empty`` keeps working in a narrow view.
+            rects, labelled = placed if placed is not None else ((), False)
+            places[pointer] = (win_ptr, rects, labelled, studio_toggle.kind_for(area.type, bpy.context.mode))
+            _drawn_in[pointer], _drawn_header[pointer] = _rect(area), _rect(header)
+            rows = shelf_rows(area)
+            folded = rows is None
+            shelf_empty.sync_view(pointer, win_ptr, rows)
+            if folded:
+                _pressed.pop((pointer, "empty"), None)
+                if _hover.pop((pointer, "empty"), None) == win_ptr and win_ptr not in _hover.values():
+                    _cursor(window)
+            for action, rect in rects:
+                _paint(rect, region, labels[action] if labelled and action != FOLD else None, action, scale,
+                       (pointer, action) in _hover, (pointer, action) in _pressed, folded)
+            hovered = next(((a, r) for a, r in rects if (pointer, a) in _hover), None)
+            if hovered is not None:
+                from . import canvas_controls, card_host
+                _view = _view or card_host._View()
+                action, rect = hovered
+                canvas_controls.tip(_view, (rect[0] - region.x, rect[1] - region.y, rect[2], rect[3]),
+                                    iface_(FOLD_TIPS[folded] if action == FOLD else TIPS[action]), scale, region.width, region.height)
+            draws += 1
+            _ensure_input(window)
     except Exception as error:   # A failed pill never breaks the editor's own draw.
         last_error = str(error)
         print("Angelo: asset shelf pills draw:", error)
@@ -202,7 +203,6 @@ def _texture(action):
 
 def _paint(rect, region, label, action, scale, hover, pressed, folded=False):
     import blf, gpu
-    from gpu_extras.presets import draw_texture_2d
     from . import canvas_rtl, chat_view as canvas
     x, y, w, h = rect[0] - region.x, rect[1] - region.y, rect[2], rect[3]
     radius, edge = h / 2, max(1.0, scale)
@@ -219,9 +219,7 @@ def _paint(rect, region, label, action, scale, hover, pressed, folded=False):
         return
     mirrored, icon, cy = canvas_rtl.mirrored(), ICON * scale, y + h / 2
     icon_x = x + (w - icon) / 2 if label is None else (x + w - PAD * scale - icon if mirrored else x + PAD * scale)
-    gpu.state.blend_set('ALPHA_PREMULT')
-    draw_texture_2d(_texture(action), (icon_x, cy - icon / 2), icon, icon)
-    gpu.state.blend_set('ALPHA')
+    shelf_empty.draw_icon(_texture(action), icon_x, cy - icon / 2, icon, kit.TEXT)
     if label is None:
         return
     font = canvas._font

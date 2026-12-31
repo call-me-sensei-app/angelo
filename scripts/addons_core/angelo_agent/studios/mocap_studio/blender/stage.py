@@ -711,6 +711,23 @@ class LivePerformanceStage:
         if face_obj is not None and self.record_face:
             face_rows = [pf.face for pf in recorded]
             if any(face_rows):
+                smooth_preset = str(getattr(self, "face_smoothing", "ADAPTIVE") or "ADAPTIVE").upper()
+                if smooth_preset != "NONE" and len(face_rows) >= 3:
+                    from ..solve.face_smooth import stabilize_face_curves
+                    all_names = sorted({k for row in face_rows for k in (row or {}).keys()})
+                    if all_names:
+                        raw_map = {
+                            nm: np.array([float((row or {}).get(nm, 0.0)) for row in face_rows], dtype=np.float64)
+                            for nm in all_names
+                        }
+                        dt_med = float(np.median(np.diff(frame_times))) if len(frame_times) > 1 else 1.0
+                        scene_fps = float(scene.render.fps) / max(1e-6, float(scene.render.fps_base))
+                        eff_fps = scene_fps / max(0.05, dt_med)
+                        clean_map, _fstats = stabilize_face_curves(raw_map, fps=eff_fps, preset=smooth_preset, strength=1.0)
+                        face_rows = [
+                            {nm: float(clean_map[nm][i]) for nm in all_names}
+                            for i in range(len(face_rows))
+                        ]
                 shapes_written = write_face_shape_keys_clip(face_obj, frame_times, face_rows, action_name=f"{action_name}_Face")
 
         return {

@@ -235,7 +235,7 @@ class RefSandboxHostTests(unittest.TestCase):
                 for subj in ("TOPS", "BOTTOMS", "HANDS"):
                     card.act("subject", subj, host)
                     lay = card.layout(VIEW, 1280, 800, 1.0, kit.UiState())
-                    self.assertLessEqual(lay.card[3], 535.0, f"{subj} default card too tall: {lay.card[3]}")
+                    self.assertLessEqual(lay.card[3], 625.0, f"{subj} default card too tall: {lay.card[3]}")   # Kit rhythm (4.1.0).
                     self.assertGreater(lay.card[2], 200.0)
                     self.assertIn("stage", lay.hit_actions())
 
@@ -249,7 +249,7 @@ class RefSandboxHostTests(unittest.TestCase):
         self.assertGreater(card.stiffness, 0.5)
         card.act("stage", None, host)
         # Re-layout with active status notice (regression check: notice kind must be valid in NOTICE_KINDS).
-        lay_after = card.layout(VIEW, 1280, 800, 1.0, kit.UiState())
+        lay_after = card.layout(VIEW, 1280, 1200, 1.0, kit.UiState())   # Both drawers + notice open (scrolls at 800).
         self.assertIn("upload_garment", lay_after.hit_actions())
         self.assertIn("use_selected", lay_after.hit_actions())
         card.act("save_fold", None, host)

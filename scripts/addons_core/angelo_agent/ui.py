@@ -13,8 +13,8 @@ from bpy.types import AddonPreferences, Menu, Operator
 from . import grant_guard  # noqa: E402  (only the person grants: grant_guard.grant)
 from . import console, docking, preferences_ui, chat_popovers, chat_titles, chat_view, saved_keys_ui, state_paths, native_suggestions, team_account_ui
 from . import antigravity_signin, gemini_subscription, mcp_sessions, script_access, shared_keys_ui
-from . import acp_harness_ui, agent_runtime, camera_preview_setting, runtime_bindings, document_identity, document_scene, external_ui, fab_preferences, job_desktop_prefs, live_windows, parallel_setting, pending_delivery, preference_definitions, rna_guard_prefs, script_errors, strict_protection, text_layout, worker_consent_lead, worker_dispatch, worker_mirror_reader, worker_resume
-from . import agent_changes_forget, approval_wait, changes_popup, chat_changes, chat_guard, chat_pending, chat_start_states, chat_workspace_notice, conversations_ui, edit_tool_hold, goal_loop, main_wake, model_picker_ui, layout_hold, new_chat_model, project_folder_ui, timer_jobs
+from . import acp_harness_ui, agent_runtime, camera_preview_setting, node_layout_setting, runtime_bindings, document_identity, document_scene, external_ui, fab_preferences, job_desktop_prefs, live_windows, parallel_setting, pending_delivery, preference_definitions, rna_guard_prefs, script_errors, strict_protection, text_layout, worker_consent_lead, worker_dispatch, worker_mirror_reader, worker_resume
+from . import agent_changes_forget, approval_wait, changes_popup, chat_changes, chat_guard, chat_pending, chat_start_states, chat_workspace_notice, conversations_ui, edit_tool_hold, goal_loop, main_wake, model_picker_ui, layout_hold, new_chat_model, project_folder_ui, session_inherit, timer_jobs
 from .ui_kit import paragraph   # Dialog sentences wrap, so a longer translation is never clipped.
 from .pump_guard import keep_alive
 from .connection_access import (collaborators_allowed, connection_records, find_connection, gemini_text_binding, gemini_text_ready, generation_binding, generation_health, mode_key_usable, remember_preferred_mode, report_refusal)  # noqa: F401
@@ -198,6 +198,7 @@ def get_controller():
             from .external_host import external_label
             _controller.external_client = external_label(state_directory(), _sessions.active)
             document_identity.restore(_controller, sys.modules[__name__])   # Waits for its own file, if not open.
+            session_inherit.arm_barrier(_controller)   # Persisted inherited chat waits for a live scene read.
             from .memory_project_ui import schedule
             schedule(sys.modules[__name__], _controller)
             from .crash_resume_ui import offer
@@ -482,8 +483,8 @@ def draw_native_suggestions(layout, store):
 
 
 class ANGELO_Preferences(fab_preferences.FabPreferences, job_desktop_prefs.JobDesktopPreferences, parallel_setting.ParallelPreferences,
-                         camera_preview_setting.CameraPreviewPreferences, strict_protection.StrictProtectionPreferences,
-                         rna_guard_prefs.RnaGuardPreferences, AddonPreferences):
+                         camera_preview_setting.CameraPreviewPreferences, node_layout_setting.NodeLayoutPreferences,
+                         strict_protection.StrictProtectionPreferences, rna_guard_prefs.RnaGuardPreferences, AddonPreferences):
     bl_idname = __package__
     provider: EnumProperty(name="Connection", items=PROVIDERS, default="codex_subscription")
     codex_model: StringProperty(name="Codex model", default="")
@@ -512,6 +513,7 @@ class ANGELO_Preferences(fab_preferences.FabPreferences, job_desktop_prefs.JobDe
     def draw(self, context):
         self.layout.label(text="Connections are in Preferences > AI Providers.")
         self.layout.prop(self, "helper_standing_consent")
+        self.layout.prop(self, "auto_arrange_nodes")
         draw_always_allow(self.layout, self)
         rna_guard_prefs.draw_preferences(self.layout, self)
         agent_changes_forget.draw_preferences(self.layout)
@@ -1085,7 +1087,7 @@ def setup_chat_area(window, area):
             chat_view.ensure_input(window, area)
 
 
-def request_chat_dock(window, side, *, draft_override=None, on_complete=None, on_error=None):
+def request_chat_dock(window, side, *, draft_override=None, on_complete=None, on_error=None, _fallback=None):
     """Defer layout changes so a menu handler never holds a deleted region."""
     global _main_window_uid, _layout_timer
     from .input_policy import layout_blocking
@@ -1104,6 +1106,11 @@ def request_chat_dock(window, side, *, draft_override=None, on_complete=None, on
     font = space.font_size if space else 18
     controller = get_controller()
     session_id = controller.state["id"]
+    fallback = _fallback if _fallback is not None else {}
+    fallback.setdefault("origin", window.workspace.name if window.workspace is not None else "")
+    fallback.setdefault("side", side)
+    if window.workspace is not None:
+        fallback.setdefault("tried", set()).add((window.workspace.session_uid, side))
     if existing:
         rects = docking.rectangles(window)
         if not any(docking.is_edge_dock(rects, pointer, edge, docking.gap()) for edge in ("LEFT", "RIGHT")):
@@ -1115,10 +1122,16 @@ def request_chat_dock(window, side, *, draft_override=None, on_complete=None, on
             _dock_widened.pop(pointer, None)
             pointer = None
 
-    def failed(error):
+    def failed(error, retry=True):
         global _layout_timer
         job.close()
         _layout_timer = None
+        from . import chat_dock_fallback
+        if retry and chat_dock_fallback.retry(error, window_pointer, side, fallback,
+                                              draft_override if draft_override is not None else ((draft, cursor, font) if existing is not None else None),
+                                              on_complete, on_error, failed):
+            return
+        error = chat_dock_fallback.final_error(fallback, error, retry)
         from . import chat_launcher
         chat_launcher.settled(window_pointer)   # The chat stays hidden: corner Angelo comes back now.
         if on_error:
@@ -1338,6 +1351,8 @@ class ANGELO_MT_sessions(Menu):
     def draw(self, context):
         current = get_controller()
         self.layout.operator("angelo.new_chat", text="New Chat", icon='ADD')   # Chats only: tools are in Chat Settings.
+        if session_inherit.can_inherit(current):
+            self.layout.operator("angelo.inherit_chat", text="Continue in New Chat", icon='DUPLICATE')
         self.layout.separator()
         for record in _sessions.ordered():
             controller = _controllers.get(record["id"])
@@ -1640,6 +1655,8 @@ class ANGELO_MT_chat(Menu):
     def draw(self, context):
         layout = self.layout
         layout.operator("angelo.settings", text="AI Providers…", icon='PREFERENCES')
+        if session_inherit.can_inherit(get_controller()):
+            layout.operator("angelo.inherit_chat", text="Continue in New Chat", icon='DUPLICATE')
         layout.separator()
         layout.operator("angelo.project_brief", text="Project Brief", icon='TEXT')
         layout.operator("angelo.performance_summary", text="Performance Summary", icon='TIME')

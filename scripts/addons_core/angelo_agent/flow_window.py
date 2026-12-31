@@ -264,45 +264,45 @@ def paint(state, region, s, tree, line="", problem=False, running=False):
     with ``width`` and ``height``) and record its hits in ``state``. Reads no Blender context, so a check can draw it
     offscreen."""
     import gpu
-    from . import canvas_rtl, card_draw, card_kit as kit, chat_view
-    saved = chat_view._scale
-    chat_view._scale = 1.0   # Region pixels: sizes below are already scaled.
+    from . import canvas_rtl, card_draw, card_kit as kit, chat_view, ui_tokens as tk
+    saved, chat_view._scale = chat_view._scale, 1.0   # Region pixels: sizes below are already scaled.
     canvas_rtl.begin(region.width)   # Mirrored in a right-to-left language, as the chat and the cards; hits are not.
     try:
-        hits = []
-        if tree is None:
-            from . import flow_start
-            hits += flow_start.draw(region, s, state)
-        title = flow_label(tree.name) if tree else iface_("Generation Flows")
-        plan = layout(region.width, region.height, s, lambda text, size: chat_view.measure(text, size, scale=1.0),
-                      title, running, steps=tree is not None, line=line)
-        x, y, w, h = plan["bar"]
-        chat_view.shape(x, y, w, h, kit.CARD)
-        chat_view.shape(x, y, w, max(1, s), kit.LINE)
-        title = chat_view.elide(plan["title_text"], plan["title_width"], TITLE * s)
-        chat_view.text(title, plan["title"][0], plan["title"][1] if line else
-                       y + (HEIGHT - TITLE * 0.72) / 2 * s, TITLE * s, kit.TEXT)
-        line = chat_view.elide(line, plan["title_width"], STATUS * s)
-        if line:
-            chat_view.text(line, plan["status"][0], plan["status"][1], STATUS * s, kit.AMBER if problem else kit.MUTED)
-        buttons, stop = plan["buttons"], (blocking(tree) if tree is not None else None)   # No buttons without a flow.
-        for rect, action, label, style in buttons:
-            enabled = not (action == "run" and stop)   # Teal only once a step can run; until then it says why.
-            card_draw._button(chat_view_view(), rect, label, style if enabled else "secondary",
-                              (state["hover"] == (action, None), state["pressed"] == action, False, enabled), SIZE * s)
-            hits.append((rect, action if enabled else "run_blocked", None))
-            if not enabled and state["hover"] == ("run_blocked", None):
-                from . import canvas_controls
-                canvas_controls.tip(chat_view_view(), rect, iface_(BLOCKED_STEP, step=stop[0], gate=stop[1]), s,
-                                    region.width, region.height)
-        if plan["link"]:
-            rect, action, label = plan["link"]
-            _pill(rect, label, s, state["hover"] == (action, None), state["pressed"] == action)
-            hits.append((rect, action, None))
-        state["hits"] = hits
-        state["drawn"] = {"title": title, "status": line, "labels": [b[2] for b in buttons], "text_x": plan["title"][0],
-                          "rects": {b[1]: list(b[0]) for b in buttons}, "link": plan["link"] and list(plan["link"][0]),
-                          "start_rows": [value for _, action, value in hits if action == "row"]}
+        with tk.themed():
+            hits = []
+            if tree is None:
+                from . import flow_start
+                hits += flow_start.draw(region, s, state)
+            title = flow_label(tree.name) if tree else iface_("Generation Flows")
+            plan = layout(region.width, region.height, s, lambda text, size: chat_view.measure(text, size, scale=1.0),
+                          title, running, steps=tree is not None, line=line)
+            x, y, w, h = plan["bar"]
+            chat_view.shape(x, y, w, h, kit.CARD)
+            chat_view.shape(x, y, w, max(1, s), kit.LINE)
+            title = chat_view.elide(plan["title_text"], plan["title_width"], TITLE * s)
+            chat_view.text(title, plan["title"][0], plan["title"][1] if line else
+                           y + (HEIGHT - TITLE * 0.72) / 2 * s, TITLE * s, kit.TEXT)
+            line = chat_view.elide(line, plan["title_width"], STATUS * s)
+            if line:
+                chat_view.text(line, plan["status"][0], plan["status"][1], STATUS * s, kit.AMBER if problem else kit.MUTED)
+            buttons, stop = plan["buttons"], (blocking(tree) if tree is not None else None)   # No buttons without a flow.
+            for rect, action, label, style in buttons:
+                enabled = not (action == "run" and stop)   # Teal only once a step can run; until then it says why.
+                card_draw._button(chat_view_view(), rect, label, style if enabled else "secondary",
+                                  (state["hover"] == (action, None), state["pressed"] == action, False, enabled), SIZE * s)
+                hits.append((rect, action if enabled else "run_blocked", None))
+                if not enabled and state["hover"] == ("run_blocked", None):
+                    from . import canvas_controls
+                    canvas_controls.tip(chat_view_view(), rect, iface_(BLOCKED_STEP, step=stop[0], gate=stop[1]), s,
+                                        region.width, region.height)
+            if plan["link"]:
+                rect, action, label = plan["link"]
+                _pill(rect, label, s, state["hover"] == (action, None), state["pressed"] == action)
+                hits.append((rect, action, None))
+            state["hits"] = hits
+            state["drawn"] = {"title": title, "status": line, "labels": [b[2] for b in buttons], "text_x": plan["title"][0],
+                              "rects": {b[1]: list(b[0]) for b in buttons}, "link": plan["link"] and list(plan["link"][0]),
+                              "start_rows": [value for _, action, value in hits if action == "row"]}
     finally:
         canvas_rtl.end()
         chat_view._scale = saved
@@ -315,7 +315,7 @@ def _pill(rect, label, s, hover, pressed):
     from . import card_kit as kit, chat_view, ui_tokens as tk
     x, y, w, h = rect
     chat_view.shape(x, y, w, h, kit.LINE, h / 2)
-    chat_view.shape(x + s, y + s, w - 2 * s, h - 2 * s, tk.TEAL_SOFT if pressed else kit.PANEL_HOVER if hover
+    chat_view.shape(x + s, y + s, w - 2 * s, h - 2 * s, tk.over(tk.TEAL_SOFT, kit.PANEL) if pressed else kit.PANEL_HOVER if hover
                     else kit.PANEL, h / 2 - s)
     from . import canvas_rtl
     ix, iy, unit = x + PILL_PAD * s, y + (h - PILL_ICON * s) / 2, PILL_ICON * s / 16

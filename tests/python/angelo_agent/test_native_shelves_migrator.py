@@ -160,7 +160,7 @@ class ShelvesMigratorCardTests(unittest.TestCase):
         card.act("open_pie", None, host)
         card.act("create_shelf", None, host)
         card.act("toggle_edit", None, host)
-        edit_plan = card.layout(VIEW, 1280, 800, 1.0, kit.UiState())
+        edit_plan = card.layout(VIEW, 1280, 1000, 1.0, kit.UiState())   # The open editor whole (it scrolls at 800).
         self.assertIn("edit_index", edit_plan.hit_actions())
         edit_vals = [val for _rect, act, val in edit_plan.hits if act == "edit_index"]
         self.assertIn(1, edit_vals)

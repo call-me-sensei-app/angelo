@@ -31,6 +31,7 @@ struct MikkMeshWrapper {
                   const packed_normal *vertex_normal,
                   const packed_normal *corner_normal,
                   const float2 *uv,
+                  const bool uv_is_vertex,
                   packed_float3 *tangent,
                   float *tangent_sign)
       : mesh(mesh),
@@ -38,6 +39,7 @@ struct MikkMeshWrapper {
         vertex_normal(vertex_normal),
         corner_normal(corner_normal),
         uv(uv),
+        uv_is_vertex(uv_is_vertex),
         tangent(tangent),
         tangent_sign(tangent_sign)
   {
@@ -75,8 +77,9 @@ struct MikkMeshWrapper {
     /* TODO: Check whether introducing a template boolean in order to
      * turn this into a constexpr is worth it. */
     if (has_uv()) {
-      const int corner_index = CornerIndex(face_num, vert_num);
-      const float2 tfuv = uv[corner_index];
+      const int uv_index = uv_is_vertex ? VertexIndex(face_num, vert_num) :
+                                          CornerIndex(face_num, vert_num);
+      const float2 tfuv = uv[uv_index];
       return mikk::float3(tfuv.x, tfuv.y, 1.0f);
     }
     /* revert to vertex position */
@@ -120,6 +123,7 @@ struct MikkMeshWrapper {
   const packed_normal *vertex_normal;
   const packed_normal *corner_normal;
   const float2 *uv;
+  bool uv_is_vertex;
 
   packed_float3 *tangent;
   float *tangent_sign;
@@ -172,7 +176,9 @@ static void mikk_compute_tangents(Attribute *attr_uv,
     tangent_sign = attr_sign->data_for_write<float>();
   }
 
-  MikkMeshWrapper userdata(mesh, vertex_normal, corner_normal, uv, tangent, tangent_sign);
+  const bool uv_is_vertex = (attr_uv != nullptr && attr_uv->element == ATTR_ELEMENT_VERTEX);
+  MikkMeshWrapper userdata(
+      mesh, vertex_normal, corner_normal, uv, uv_is_vertex, tangent, tangent_sign);
   /* Compute tangents. */
   mikk::Mikktspace(userdata).genTangSpace();
 }
@@ -849,7 +855,9 @@ void Mesh::update_tangents(Scene *scene, bool undisplaced)
 
   /* now generate for any other UVs requested */
   for (Attribute &attr : attributes.attributes) {
-    if (!(attr.type == TypeFloat2 && attr.element == ATTR_ELEMENT_CORNER)) {
+    if (!(attr.type == TypeFloat2 &&
+          (attr.element == ATTR_ELEMENT_CORNER || attr.element == ATTR_ELEMENT_VERTEX)))
+    {
       continue;
     }
 

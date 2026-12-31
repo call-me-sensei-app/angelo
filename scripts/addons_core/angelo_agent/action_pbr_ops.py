@@ -358,6 +358,10 @@ def build_pbr_preset_graph(context, material, params):
     """Build a verified Blender 5.3 procedural PBR Principled BSDF graph on ``material``."""
     if material.node_tree is None:
         raise RefusalError('Material has no shader node tree', code='INTERNAL_ERROR')
+    from .matsynth_pbr import build_matsynth_preset_graph
+    native_res = build_matsynth_preset_graph(context, material, params)
+    if native_res is not None:
+        return native_res
     if context is not None:  # An Undoable garment operator owns its new material directly.
         context.owned_ids.add(material.node_tree)
     tree = material.node_tree
@@ -401,6 +405,8 @@ def build_pbr_preset_graph(context, material, params):
     if cfg['transmissive'] and hasattr(material, 'surface_render_method'):
         material.surface_render_method = 'DITHERED'
 
+    from . import node_graph_auto_layout
+    node_graph_auto_layout.finalize_generated_tree(tree)
     return len(tree.nodes), len(tree.links), cfg
 
 

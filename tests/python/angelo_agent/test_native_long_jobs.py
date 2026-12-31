@@ -433,6 +433,37 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(crashed["reason"], "Angelo couldn't start the job (KeyError)")
         self.assertEqual(last["status"], "running")
 
+    def test_confined_start_refusals_preserve_reason_and_point_to_project_folder(self):
+        from angelo_agent import script_confinement
+        write_err = script_confinement._PythonConfined(
+            "Angelo writes only where it made something, where you chose, or in its own folders", "render")
+        job_write = self.submit(FakeRunner(fail_start=write_err))
+        self.assertEqual(job_write["status"], "failed")
+        self.assertEqual(job_write["receipt"]["error_code"], "READ_ONLY")
+        self.assertTrue(job_write["receipt"]["partial_changes_possible"])
+        self.assertIn("Angelo writes only where it made something", job_write["reason"])
+        self.assertIn("Choose Project Folder", job_write["reason"])
+        self.assertNotIn("ScriptConfined", job_write["reason"])
+
+        op_err = script_confinement._PythonConfined("This script cannot run that operator", "operator")
+        job_op = self.submit(FakeRunner(fail_start=op_err))
+        self.assertEqual(job_op["status"], "failed")
+        self.assertEqual(job_op["receipt"]["error_code"], "READ_ONLY")
+        self.assertIn("This script cannot run that operator", job_op["reason"])
+        self.assertNotIn("Choose Project Folder", job_op["reason"])
+
+        ro_err = PermissionError("Angelo cannot write outside the project folder")
+        ro_err.refusal_code = "READ_ONLY"
+        job_ro = self.submit(FakeRunner(fail_start=ro_err))
+        self.assertEqual(job_ro["status"], "failed")
+        self.assertEqual(job_ro["receipt"]["error_code"], "READ_ONLY")
+        self.assertIn("Angelo cannot write outside the project folder", job_ro["reason"])
+        self.assertIn("Choose Project Folder", job_ro["reason"])
+
+        plain_perm = self.submit(FakeRunner(fail_start=PermissionError("/secret/local/path")))
+        self.assertEqual(plain_perm["reason"], "Angelo couldn't start the job (PermissionError)")
+        self.assertNotIn("/secret/local/path", plain_perm["reason"])
+
     def test_a_failed_finish_never_leaves_staging(self):
         runner = FakeRunner(fail_finish=FileExistsError("taken"))
         job = self.submit(runner)

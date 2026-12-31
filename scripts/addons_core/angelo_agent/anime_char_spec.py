@@ -30,6 +30,12 @@ from .action_schema_types import (
     vector,
 )
 
+from .studios.parametric_character.spec import (
+    FACE_CURVE_ITEM_SCHEMA,
+    FACE_CURVE_PRESETS,
+    PUPIL_SHAPES,
+)
+
 RGBA = lambda default: array(number(0, 1), 4, 4, default)  # noqa: E731
 NULLABLE_RGBA = nullable(array(number(0, 1), 4, 4))
 
@@ -100,6 +106,9 @@ ANIME_EYE_KIT_SCHEMA = obj({
     'eye_scale': number(0.6, 1.5, 1.0),
     'brow_angle_deg': number(-25.0, 25.0, -4.0),
     'include_mouth_interior': boolean(True),
+    'face_curve_preset': enum(FACE_CURVE_PRESETS, 'NONE'),
+    'face_curves_mm': array(FACE_CURVE_ITEM_SCHEMA, 0, 24, []),
+    'pupil_shape': enum(PUPIL_SHAPES, 'CIRCLE'),
     'name_prefix': text(48, default='AnimeEyeKit'),
     'alias': ALIAS,
 })
@@ -147,6 +156,8 @@ ANIME_FACE_SDF_SHADER_SCHEMA = obj({
     'light_azimuth_deg': number(-180.0, 180.0, 35.0),
     'light_elevation_deg': number(-90.0, 90.0, 25.0),
     'sdf_resolution': integer(128, 1024, 256),
+    'multi_elevation': boolean(True),
+    'look_preset': enum(('CEL', 'TOUMEIKAN'), 'CEL'),
     'light_target': NULLABLE_POINTER,
 })
 
@@ -217,8 +228,9 @@ ANIME_CHAR_NOTES = {
     ),
     'anime_eye_kit': (
         "anime_eye_kit: snaps curved recessed sclera, parallax procedural anime iris (ROUND/ALMOND/CAT/STAR/DROOPY, "
-        "highlights ROUND/STAR/HEART/DUAL), sculpted 3D lashes/eyelid crease, expressive brows, and optional mouth "
-        "interior onto target via angelo_anime_landmarks with zero skin clipping."
+        "highlights ROUND/STAR/HEART/DUAL, pupil_shape CIRCLE/STAR/HEART/DIAMOND), sculpted 3D lashes/eyelid crease, "
+        "expressive brows, optional art-traced 2D mm face_curve_preset/face_curves_mm (barycentric Darboux anchored), "
+        "and mouth interior onto target via angelo_anime_landmarks with zero skin clipping."
     ),
     'anime_hair_style': (
         "anime_hair_style: choose back_style BUZZ/CROP/SPIKY_SHONEN/CURLY_TOP for short cuts, SHORT_BOB for "
@@ -228,9 +240,10 @@ ANIME_CHAR_NOTES = {
         "Optional physics bones, ombre and scalp clearance."
     ),
     'anime_face_sdf_shader': (
-        "anime_face_sdf_shader: generates a smooth bilaterally symmetric 2D anime Face Shadow SDF threshold map "
-        "(mirrored across U=0.5 for left/right light) packed into a Blender Image and wired into an EEVEE+Cycles "
-        "Shader Node Group with cheek blush, Fresnel rim, and optional light_target tracking."
+        "anime_face_sdf_shader: generates a smooth bilaterally symmetric 3-elevation RGB-packed 2D anime Face Shadow "
+        "SDF map (R=eye-level, G=overhead, B=under-lit; mirrored across U=0.5 for left/right light) packed into a "
+        "single Blender Image and wired into an EEVEE+Cycles Shader Node Group with cheek/nose-bridge blush, "
+        "ridge-safe Fresnel rim, CEL/TOUMEIKAN look presets, and optional live light_target tracking."
     ),
     'anime_garment_fit': (
         "anime_garment_fit: fits either a garment_preset (PLEATED_SKIRT/TUNIC_TOP/JACKET_COAT/FITTED_PANTS/"
@@ -254,11 +267,16 @@ ANIME_CHAR_ERGONOMIC_ENUMS = {
     'anime_eye_kit': {
         'eye_shape': frozenset(EYE_SHAPES),
         'highlight_style': frozenset(HIGHLIGHT_STYLES),
+        'face_curve_preset': frozenset(FACE_CURVE_PRESETS),
+        'pupil_shape': frozenset(PUPIL_SHAPES),
     },
     'anime_hair_style': {
         'bangs': frozenset((*BANGS_STYLES, 'AUTO')),
         'back_style': frozenset(BACK_HAIR_STYLES),
         'side_locks': frozenset((*SIDE_LOCK_STYLES, 'AUTO')),
+    },
+    'anime_face_sdf_shader': {
+        'look_preset': frozenset(('CEL', 'TOUMEIKAN')),
     },
     'anime_garment_fit': {
         'garment_preset': frozenset(GARMENT_PRESETS),
@@ -362,6 +380,14 @@ def anime_char_work_counts(kind, params, base_counts):
         return faces + 16, faces * 2, faces
     if kind == 'anime_eye_kit':
         faces = 720 if params['include_mouth_interior'] else 520
+        if str(params.get('face_curve_preset') or 'NONE').upper() != 'NONE':
+            faces += 640
+        for c in params.get('face_curves_mm') or ():
+            n_pts = max(2, len(c.get('points_mm') or ()))
+            sides = 2 if c.get('mirror_x', True) else 1
+            faces += sides * (4 * (4 * (n_pts - 1)) + 2)
+        if str(params.get('pupil_shape') or 'CIRCLE').upper() != 'CIRCLE':
+            faces += 64
         return v + faces + 32, e + faces * 2, f + faces
     if kind == 'anime_hair_style':
         strands = int(params['strand_count'])

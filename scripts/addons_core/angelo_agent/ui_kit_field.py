@@ -176,7 +176,7 @@ def draw_field(view, rect, scale, ui=None, fs=None, placeholder="", action="fiel
     shown = masked(fs)
     size = tk.TYPE_BODY * s
     if not shown and not fs.editing:
-        text_middle(view, placeholder, x + pad, y, h, size, dim(tk.MUTED, 0.8 if enabled else 0.4))
+        text_middle(view, placeholder, x + pad, y, h, size, tk.MUTED if enabled else tk.DISABLED_TEXT)
     else:
         mono = fs.secret and not fs.revealed
         caret_x = ui_kit.measure(view, shown[:fs.caret()], size)
@@ -186,7 +186,7 @@ def draw_field(view, rect, scale, ui=None, fs=None, placeholder="", action="fiel
             with canvas_rtl.unmirrored():
                 with ui_kit.clip(tx - 1, y + 2, visible + 2, h - 4):
                     text_middle(view, shown, tx - offset, y + (1 * s if mono else 0), h, size,
-                                tk.TEXT if enabled else dim(tk.TEXT), shaped=False)
+                                tk.TEXT if enabled else tk.DISABLED_TEXT, shaped=False)
                     if fs.editing and math.sin(time * 6.0) > -0.35:   # A blinking caret, on more than off.
                         view.shape(tx - offset + caret_x, y + 9 * s, max(1.0, 1.5 * s), h - 18 * s, tk.TEAL, 0)
     if fs.error:

@@ -14,7 +14,7 @@ from . import (
     v260_card_ctx as card_ctx,
 )
 from .refusal_codes import RefusalError
-from .ui_text import iface_, n_, rpt_
+from .ui_text import iface_, n_, plural_, rpt_
 
 TITLE = n_("Geodesic Skinning & Playback")
 WHY = n_("Solid geodesic voxel skin binding, skin weight layers & cached playback")
@@ -42,6 +42,12 @@ _MSG_TC_BAKE_WARN = n_("Baked {frames} frames with fidelity drift")
 _MSG_TC_BAKE_BODY = n_("Max drift: {trans} m / {rot}\u00b0")
 _MSG_TC_REMOVE_OK = n_("Removed {bones} tagged bones")
 _MSG_TC_REMOVE_BODY = n_("Cleaned {meshes} meshes, restored {groups} weight groups")
+_MSG_WT_NO_PAIR = n_("Select a weighted source mesh and at least one target mesh.")
+_MSG_WT_LOW_COV = n_("Transferred with low direct coverage ({pct}%) — check orientation or Max Distance")
+_MSG_WT_EMPTY_MASK = n_("No vertices selected by Transfer Mask; weights left unchanged.")
+_MSG_WT_BODY = n_("{direct} direct · {inpainted} inpainted · {ties} lining ties · {bridges} bridges")
+_MSG_WT_PAINT = n_("Ready to paint '{group}' in Weight Paint mode.")
+_MSG_WT_INSPECT = n_("Inspecting '{group}' in Weight Paint mode.")
 
 
 def _find_mesh_and_arm(scope):
@@ -61,21 +67,36 @@ class _SkinVoxelSource:
     def __init__(self, scope=None):
         self.scope = scope
         self.card = None
+        self._wt_swapped = False
+        self._wt_pair_key = None
+
+    def swap_transfer(self):
+        self._wt_swapped = not self._wt_swapped
+
+    def _resolve_wt_pair(self):
+        from .weight_inpaint_transaction import resolve_mode_aware_pair
+        sel = [o for o in card_ctx.scope_selected(self.scope) if o.type == "MESH" and o.library is None]
+        active = self.scope.active() if self.scope else bpy.context.active_object
+        if active is not None and active.type == "MESH" and active.library is None and active not in sel:
+            sel.append(active)
+        key = frozenset(int(o.session_uid) for o in sel) if sel else None
+        if key != self._wt_pair_key:
+            self._wt_pair_key = key
+            self._wt_swapped = False
+        return resolve_mode_aware_pair(self.scope, swapped=self._wt_swapped)
 
     def snapshot(self):
         _w, scn, _l = card_scene.scene_and_layer(self.card, self.scope)
         mesh, arm = _find_mesh_and_arm(self.scope)
         cnt = len(sv._load_skin_layers(mesh)["layers"]) if mesh else 0
-        kc = card_keep_clear.view_screen([o for o in (mesh, arm) if o is not None])
+        wt_src, wt_tgts = self._resolve_wt_pair()
+        tracked = [o for o in (mesh, arm, wt_src, *(wt_tgts[:1])) if o is not None]
+        kc = card_keep_clear.view_screen(tracked)
         from .playback_cache_live import playback_cache_status
         st = playback_cache_status()
         span = max(1, int(st["frame_end"]) - int(st["frame_start"]) + 1)
         frac = min(1.0, float(st["cached_count"]) / float(span)) if st["cached_count"] > 0 else 0.0
-        t_cnt = 0
-        c_cnt = 0
-        chain_cnt = 0
-        has_act = False
-        mesh_cnt = 0
+        t_cnt, c_cnt, chain_cnt, has_act, mesh_cnt = 0, 0, 0, False, 0
         if arm is not None:
             t_cnt = sum(1 for b in arm.data.bones if b.get("angelo_tc_role") == "twist")
             c_cnt = sum(1 for b in arm.data.bones if b.get("angelo_tc_role") == "corrective")
@@ -88,9 +109,19 @@ class _SkinVoxelSource:
                     mesh_cnt = len(find_skinned_meshes(scn, arm))
             except Exception:
                 mesh_cnt = 1 if mesh is not None else 0
+        from .weight_inpaint_transaction import has_usable_source_weights, list_eligible_mask_groups
+        wt_vgs = list_eligible_mask_groups(wt_tgts, wt_src) if wt_tgts else ()
+        wt_src_ok = has_usable_source_weights(wt_src) if wt_src is not None else False
+        try:
+            from .weight_inpaint_solver import weight_inpaint_native_available
+            wt_eigen = bool(weight_inpaint_native_available())
+        except Exception:
+            wt_eigen = False
         return card_mod.Snapshot(
             mesh.name if mesh else "", arm.name if arm else "", cnt, kc, frac,
             t_cnt, c_cnt, chain_cnt, has_act, mesh_cnt,
+            wt_src.name if wt_src else "", wt_tgts[0].name if wt_tgts else "",
+            len(wt_tgts), wt_vgs, wt_eigen, wt_src_ok,
         )
 
     def apply(self, action, voxel_res, host=None, params=None):
@@ -101,10 +132,88 @@ class _SkinVoxelSource:
         p = params or {}
         falloff = float(p.get("falloff", 4.0))
         bind_mode = str(p.get("bind_mode") or "GEODESIC_VOXEL")
-        max_inf = max(1, min(8, int(p.get("max_influences", 4))))
+        max_inf = max(0, min(8, int(p.get("max_influences", 4))))
         cache_step = max(1, min(16, int(p.get("cache_step", 1))))
         bg_cache = bool(p.get("bg_cache", True))
         try:
+            if action in ("wt_paint_mask", "wt_inspect_wp"):
+                _ws, wt_tgts = self._resolve_wt_pair()
+                tgt = wt_tgts[0] if wt_tgts else mesh
+                if tgt is None:
+                    return (False, "warn", rpt_(_MSG_WT_NO_PAIR), "")
+                from .weight_inpaint_transaction import DIAG_INPAINTED_VGROUP
+                gname = DIAG_INPAINTED_VGROUP if action == "wt_inspect_wp" else (str(p.get("wt_inpaint_mask") or "").strip() or "InpaintMask")
+                vg = tgt.vertex_groups.get(gname) or tgt.vertex_groups.new(name=gname)
+                tgt.vertex_groups.active_index = vg.index
+                if self.card is not None and action == "wt_paint_mask":
+                    self.card.wt_inpaint_mask = gname
+                layer = self.scope.view_layer() if self.scope else bpy.context.view_layer
+                if layer is not None:
+                    layer.objects.active = tgt
+                try:
+                    bpy.ops.object.mode_set(mode="WEIGHT_PAINT")
+                except Exception:
+                    pass
+                msg = _MSG_WT_INSPECT if action == "wt_inspect_wp" else _MSG_WT_PAINT
+                return (True, "info", rpt_(msg, group=gname), "")
+            if action == "wt_transfer":
+                wt_src, wt_tgts = self._resolve_wt_pair()
+                if wt_src is None or not wt_tgts:
+                    return (False, "warn", rpt_(_MSG_WT_NO_PAIR), "")
+                from .weight_inpaint_blender import run_weight_transfer_blender
+                from .weight_inpaint_spec import normalize_transfer_options
+                from .weight_inpaint_transaction import record_last_transfer_receipt
+                try:
+                    use_auto_d = bool(p.get("wt_use_auto_dist", True))
+                    md_m = None if use_auto_d else (float(p.get("wt_max_dist_mm", 60.0)) / 1000.0)
+                    opts = normalize_transfer_options(
+                        inpaint_mode=p.get("wt_inpaint_mode", "POINT"),
+                        anatomy_guard=p.get("wt_anatomy_guard", "AUTO"),
+                        max_distance=md_m,
+                        max_normal_angle=float(p.get("wt_max_angle", 60.0)),
+                        transfer_mask=str(p.get("wt_transfer_mask") or ""),
+                        invert_transfer_mask=bool(p.get("wt_invert_tmask", False)),
+                        inpaint_mask=str(p.get("wt_inpaint_mask") or ""),
+                        invert_inpaint_mask=bool(p.get("wt_invert_imask", False)),
+                        inpaint_threshold=float(p.get("wt_inpaint_thresh", 0.5)),
+                        smooth_strength=float(p.get("wt_smooth", 0.25)),
+                        max_influences=max_inf,
+                        preserve_rigid_islands=bool(p.get("wt_rigid_islands", True)),
+                        bind_armature=str(p.get("wt_bind_armature") or "AUTO"),
+                    )
+                    res = run_weight_transfer_blender(
+                        wt_src, wt_tgts, options=opts,
+                        write_diagnostic_vgroup=bool(p.get("wt_write_diag", False)),
+                    )
+                except (ValueError, OverflowError, RuntimeError) as err:
+                    record_last_transfer_receipt({"ok": False, "error": str(err)})
+                    return (False, "warn", rpt_(_MSG_ERR, reason=str(err)), "")
+                if res.get("all_noop_empty_mask"):
+                    return (True, "info", rpt_(_MSG_WT_EMPTY_MASK), "")
+                card_ctx.push_undo(iface_("Robust Weight Transfer"))
+                tlist = res.get("targets") or ()
+                direct = sum(int(t.get("direct_samples", 0)) for t in tlist)
+                inpainted = sum(int(t.get("inpainted_verts", 0)) for t in tlist)
+                ties = sum(int(t.get("shell_hard_ties", 0)) for t in tlist)
+                bridges = sum(int(t.get("shell_soft_bridges", 0)) for t in tlist)
+                low_cov = any("low_direct_coverage" in (t.get("warnings") or ()) for t in tlist)
+                tot_v = max(1, direct + inpainted)
+                if low_cov:
+                    return (
+                        True, "warn",
+                        rpt_(_MSG_WT_LOW_COV, pct=int(round(100.0 * direct / tot_v))),
+                        rpt_(_MSG_WT_BODY, direct=direct, inpainted=inpainted, ties=ties, bridges=bridges),
+                    )
+                return (
+                    True, "success",
+                    plural_(
+                        len(wt_tgts),
+                        "Transferred weights from {src} to {count} target",
+                        "Transferred weights from {src} to {count} targets",
+                        src=wt_src.name, count=len(wt_tgts),
+                    ),
+                    rpt_(_MSG_WT_BODY, direct=direct, inpainted=inpainted, ties=ties, bridges=bridges),
+                )
             if action == "warm_cache":
                 sv.apply_playback_cache_manage(ctx, {
                     "kind": "playback_cache_manage", "target": None,
@@ -310,6 +419,7 @@ def register():
     chat_destinations.register(chat_destinations.Feature(
         "skin_voxel", TITLE, WHY, glyph=GLYPH, order=64,
         operator="angelo.skin_voxel_card", owner="skin_voxel_ui", opens="card",
+        keywords=("skin", "voxel", "weights", "weight transfer", "copy weights", "inpaint", "harmonic", "twist", "corrective", "cache", "ウェイト転送", "权重传递", "웨이트 전송"),  # i18n: search keywords
     ))
 
 

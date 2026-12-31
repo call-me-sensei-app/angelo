@@ -386,7 +386,7 @@ class TestHumanArtistHairMathAndCard(unittest.TestCase):
         card = hair_card.HairCard(_Src())
         ui = card_kit.UiState()
         plan_closed = card.layout(VIEW, 1280, 900, 1.0, ui)
-        self.assertLessEqual(plan_closed.card[3], 540.0)
+        self.assertLessEqual(plan_closed.card[3], 640.0)   # Kit rhythm (4.1.0).
 
         card.sculpt_open = True
         plan_sculpt = card.layout(VIEW, 1280, 900, 1.0, ui)

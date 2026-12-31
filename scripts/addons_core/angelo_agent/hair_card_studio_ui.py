@@ -20,6 +20,7 @@ from . import (
 )
 from .hair_card_studio_presets import build_preset_recipe
 from .hair_card_studio_spec import (
+    CARD_STYLES,
     COLOR_PRESETS,
     DISPLAY_MODES,
     HAIR_CARD_MODE_PROP,
@@ -39,6 +40,7 @@ _MSG_NO_SCENE = n_("No active scene available.")
 _MSG_LAYER_MISSING = n_("Layer '{layer_id}' not found.")
 _MSG_NO_HAIR = n_("Generate or select a Hair Card Studio object first.")
 _MSG_CREATED = n_("Created {name} ({tris} tris, {cards} cards, {cov}% cov).")
+_MSG_CREATED_CONV = n_("Created {name} ({tris} tris, {cards} cards).")
 _MSG_EDITED = n_("Updated {name} rev {rev} ({tris} tris, {pen} clip).")
 _MSG_VIEW = n_("Switched {name} to {mode} view.")
 _MSG_TRIP = n_("Saved Curves | Solid | Textured triptych to {path}.")
@@ -47,6 +49,29 @@ _MSG_EXPORT = n_("Exported glTF 2.0 hair cards to {path}.")
 
 def _is_hair_card_obj(obj):
     return obj is not None and obj.type == "MESH" and bool(obj.get(HAIR_CARD_STUDIO_PROP))
+
+
+def _is_guide_cage_obj(obj):
+    return obj is not None and obj.type == "EMPTY" and bool(obj.get("angelo_hair_guide_cage_v1"))
+
+
+def _cage_head_in_scene(scene, cage_obj):
+    if scene is None or not _is_guide_cage_obj(cage_obj):
+        return None
+    try:
+        hn = str(json.loads(str(cage_obj.get("angelo_hair_guide_cage_v1") or "{}")).get("head_object") or "").strip()
+    except Exception:
+        return None
+    cand = scene.objects.get(hn) if hn else None
+    return cand if (cand is not None and cand.type == "MESH") else None
+
+
+def _ordered_selection(active, selected):
+    """Prefer the selected active object. A deselected active object is only an empty-selection fallback."""
+    objects = list(selected or ())
+    if active is not None and (not objects or active in objects):
+        return [active, *(obj for obj in objects if obj != active)]
+    return objects
 
 
 def _resolve_hair_parent(obj):
@@ -63,34 +88,66 @@ def _safe_filename(name):
     return cleaned.strip("._") or "hair_cards"
 
 
+def _resolve_hair_card_selection(scene, active, selected, source_mode="PRESET"):
+    """Shared selection resolver for both HairCardStudioCard and F3 Generate Hair Cards."""
+    sel = _ordered_selection(active, selected)
+    mode = str(source_mode or "PRESET").upper()
+    hair_obj = next((_resolve_hair_parent(o) for o in sel if _resolve_hair_parent(o) is not None), None)
+    head_obj = src_obj = None
+    non_hc = [o for o in sel if _resolve_hair_parent(o) is None]
+    if mode == "FROM_MESH":
+        meshes = [o for o in non_hc if o.type == "MESH"]
+        if len(meshes) >= 2:
+            src_obj, head_obj = meshes[0], meshes[1]
+        elif len(meshes) == 1:
+            src_obj, head_obj = meshes[0], None
+        return head_obj, hair_obj, src_obj
+    if mode == "FROM_CURVES":
+        src_obj = next((o for o in non_hc if _is_guide_cage_obj(o) or o.type in ("CURVES", "CURVE")), None)
+        head_obj = next((o for o in non_hc if o != src_obj and o.type == "MESH"), None)
+        if head_obj is None and _is_guide_cage_obj(src_obj):
+            head_obj = _cage_head_in_scene(scene, src_obj)
+        elif head_obj is None and src_obj is not None and getattr(src_obj, "parent", None) and src_obj.parent.type == "MESH":
+            head_obj = src_obj.parent
+        return head_obj, hair_obj, src_obj
+    if hair_obj is not None:
+        try:
+            hn = json.loads(str(hair_obj.get(HAIR_CARD_STUDIO_PROP) or "{}")).get("head_object")
+            if hn and scene is not None:
+                head_obj = scene.objects.get(str(hn))
+        except Exception:
+            pass
+    if head_obj is None:
+        head_obj = next((o for o in non_hc if o.type == "MESH"), None)
+    src_obj = next((o for o in non_hc if o != head_obj and (_is_guide_cage_obj(o) or o.type in ("MESH", "CURVE", "CURVES"))), None)
+    if head_obj is None and _is_guide_cage_obj(src_obj):
+        head_obj = _cage_head_in_scene(scene, src_obj)
+    return head_obj, hair_obj, src_obj
+
+
+def _format_created_msg(hc):
+    aud = hc.get("audit") or {}
+    cov_d = aud.get("coverage") or {}
+    if cov_d.get("measured") is False or cov_d.get("with_cap") is None:
+        return rpt_(_MSG_CREATED_CONV, name=hc.get("object", ""), tris=aud.get("tris", 0), cards=aud.get("cards", 0))
+    cov = int(round(float(cov_d.get("with_cap") or 0.0) * 100.0))
+    return rpt_(_MSG_CREATED, name=hc.get("object", ""), tris=aud.get("tris", 0), cards=aud.get("cards", 0), cov=cov)
+
+
 class _HairCardSource:
     def __init__(self, scope=None):
         self.scope = scope
         self.card = None
 
-    def _resolve_selection(self):
+    def _resolve_selection(self, source_mode=None):
         active = self.scope.active() if self.scope else bpy.context.active_object
-        sel = list(card_ctx.scope_selected(self.scope))
-        if active is not None and active not in sel:
-            sel.insert(0, active)
-        hair_obj = next((_resolve_hair_parent(o) for o in sel if _resolve_hair_parent(o) is not None), None)
-        head_obj = None
-        src_obj = None
-        if hair_obj is not None:
-            try:
-                m = json.loads(str(hair_obj.get(HAIR_CARD_STUDIO_PROP) or "{}"))
-                hn = m.get("head_object")
-                if hn:
-                    head_obj = bpy.data.objects.get(str(hn))
-            except Exception:
-                pass
-        if head_obj is None:
-            head_obj = next((o for o in sel if o.type == "MESH" and _resolve_hair_parent(o) is None), None)
-        src_obj = next((o for o in sel if o != head_obj and _resolve_hair_parent(o) is None and o.type in ("MESH", "CURVE", "CURVES")), None)
-        return head_obj, hair_obj, src_obj
+        scene = self.scope.scene if self.scope else bpy.context.scene
+        mode = str(source_mode or (getattr(self.card, "source_mode", "PRESET") if self.card else "PRESET")).upper()
+        return _resolve_hair_card_selection(scene, active, card_ctx.scope_selected(self.scope), mode)
 
     def snapshot(self):
-        head_obj, hair_obj, src_obj = self._resolve_selection()
+        src_mode = getattr(self.card, "source_mode", "PRESET") if self.card else "PRESET"
+        head_obj, hair_obj, src_obj = self._resolve_selection(src_mode)
         tris = budget = cards = rev = pens = 0
         cov_pct = 0.0
         mode = "TEXTURED"
@@ -109,8 +166,10 @@ class _HairCardSource:
                 tris = int(aud.get("tris", 0))
                 budget = int(aud.get("budget", rec.get("tri_budget", 25000)))
                 cards = int(aud.get("cards", 0))
-                cov_pct = float((aud.get("coverage") or {}).get("with_cap", 0.0)) * 100.0
-                pens = int((aud.get("penetration") or {}).get("verts", 0))
+                cov_d = aud.get("coverage") or {}
+                cov_pct = -1.0 if (cov_d.get("measured") is False or cov_d.get("with_cap") is None) else float(cov_d.get("with_cap", 0.0)) * 100.0
+                pen_d = aud.get("penetration") or {}
+                pens = -1 if (pen_d.get("measured") is False or pen_d.get("verts") is None) else int(pen_d.get("verts", 0))
                 l_tris = {ls["id"]: int(ls.get("tris", 0)) for ls in (aud.get("layers") or ())}
                 layers_tup = tuple(
                     (l["id"], l.get("name", l["id"]), l.get("color_hex", "#F7D982"),
@@ -144,10 +203,11 @@ class _HairCardSource:
         ctx = card_ctx.make_live_context(self.card, self.scope, host)
         if ctx is None:
             return (False, "needs_you", rpt_(_MSG_NO_SCENE), "")
-        head_obj, hair_obj, src_obj = self._resolve_selection()
+        req_mode = str(params.get("source_mode") or "PRESET").upper() if action == "create" else None
+        head_obj, hair_obj, src_obj = self._resolve_selection(req_mode)
         try:
             if action == "create":
-                src_mode = str(params.get("source_mode") or "PRESET").upper()
+                src_mode = req_mode or "PRESET"
                 rec_json = None
                 if src_mode == "PRESET":
                     rec = build_preset_recipe(
@@ -164,10 +224,12 @@ class _HairCardSource:
                     for ck, cv in (params.get("color_overrides") or {}).items():
                         rec["color"][ck] = float(cv)
                     rec_json = json.dumps(rec, separators=(",", ":"))
+                base_name = f"{src_obj.name[:32]}_Cards" if (src_mode != "PRESET" and src_obj is not None) else f"HairCards_{params.get('preset', 'Style')}"
                 op_params = {
                     "head_object": head_obj.name if head_obj else None,
                     "source_object": None if src_mode == "PRESET" else (src_obj.name if src_obj else None),
                     "source_mode": src_mode,
+                    "card_style": str(params.get("card_style") or "STANDARD").upper(),
                     "preset": params.get("preset", "LAYERED_BOB"),
                     "recipe_json": rec_json,
                     "color_preset": params.get("color_preset", "CHESTNUT"),
@@ -176,7 +238,7 @@ class _HairCardSource:
                     "atlas_resolution": int(params.get("atlas_resolution", 1024)),
                     "shader_profile": params.get("shader_profile", "PORTABLE"),
                     "include_accessories": bool(params.get("include_accessories", True)),
-                    "facing_axis": "AUTO", "hide_source": True, "name": f"HairCards_{params.get('preset', 'Style')}",
+                    "facing_axis": "AUTO", "hide_source": True, "name": base_name,
                 }
                 res = hc_ops.apply_create_hair_cards(ctx, head_obj, {"kind": "create_hair_cards", "target": None, "parameters": op_params})
                 hc = res.get("hair_cards") or {}
@@ -185,9 +247,7 @@ class _HairCardSource:
                     new_obj.select_set(True)
                     ctx.view_layer.objects.active = new_obj
                 card_ctx.push_undo(iface_(TITLE))
-                aud = hc.get("audit") or {}
-                cov = int(round(float((aud.get("coverage") or {}).get("with_cap", 0.0)) * 100.0))
-                return (True, "done", rpt_(_MSG_CREATED, name=hc.get("object", ""), tris=aud.get("tris", 0), cards=aud.get("cards", 0), cov=cov), "")
+                return (True, "done", _format_created_msg(hc), "")
 
             if hair_obj is None:
                 return (False, "needs_you", rpt_(_MSG_NO_HAIR), "")
@@ -238,7 +298,7 @@ class _HairCardSource:
                         o.select_set(o == hair_obj or (o.parent == hair_obj and bool(o.get("angelo_hc_accessory"))))
                     if ctx.view_layer:
                         ctx.view_layer.objects.active = hair_obj
-                    bpy.ops.export_scene.gltf(
+                    exp_res = bpy.ops.export_scene.gltf(
                         filepath=out_p, export_format="GLB", use_selection=True,
                         export_normals=True, export_attributes=True,
                     )
@@ -248,6 +308,8 @@ class _HairCardSource:
                         o.select_set(o in prev_sel)
                     if ctx.view_layer:
                         ctx.view_layer.objects.active = prev_act
+                if "FINISHED" not in exp_res:
+                    return (False, "error", rpt_(n_("glTF 2.0 export did not finish cleanly.")), "")
                 return (True, "done", rpt_(_MSG_EXPORT, path=out_p), "")
 
             if action in ("toggle_layer_vis", "toggle_layer_lock", "move_layer_up", "move_layer_down", "remove_layer"):
@@ -308,12 +370,13 @@ class ANGELO_OT_hair_card_studio_card(bpy.types.Operator):
 class ANGELO_OT_hair_card_create(bpy.types.Operator):
     bl_idname = "angelo.hair_card_create"
     bl_label = "Generate Hair Cards"
-    bl_description = "Generate procedural real-time hair cards with baked strand atlas on the active head mesh"
+    bl_description = "Generate procedural hair cards on the active head mesh, or convert the active hair mesh/curves (with optional secondary head mesh)"
     bl_options = {"REGISTER", "UNDO"}
 
     preset: EnumProperty(name="Preset", items=[(k, k.replace("_", " ").title(), "") for k in STYLE_PRESETS], default="LAYERED_BOB")
     color_preset: EnumProperty(name="Color", items=[(k, k.title(), "") for k in COLOR_PRESETS], default="CHESTNUT")
     source_mode: EnumProperty(name="Source", items=[(k, k.replace("_", " ").title(), "") for k in SOURCE_MODES], default="PRESET")
+    card_style: EnumProperty(name="Card Style", items=[(k, k.replace("_", " ").title(), "") for k in CARD_STYLES], default="STANDARD")
     tri_budget: IntProperty(name="Triangle Budget", default=26000, min=2000, max=100000)
     atlas_resolution: IntProperty(name="Atlas Resolution", default=1024, min=256, max=4096)
     shader_profile: EnumProperty(name="Shader", items=[(k, k.title(), "") for k in SHADER_PROFILES], default="PORTABLE")
@@ -321,36 +384,29 @@ class ANGELO_OT_hair_card_create(bpy.types.Operator):
     include_accessories: BoolProperty(name="Accessories", default=True)
 
     def execute(self, context):
-        obj = context.active_object
-        sel = list(getattr(context, "selected_objects", ()) or ())
-        src_obj = None
-        head_obj = obj if (obj and obj.type == "MESH") else next((o for o in sel if o.type == "MESH"), None)
-        if self.source_mode != "PRESET":
-            src_types = ("CURVE", "CURVES") if self.source_mode == "FROM_CURVES" else ("MESH",)
-            src_obj = next((o for o in sel if o != head_obj and o.type in src_types), None) or (obj if obj and obj.type in src_types else None)
-            if src_obj == head_obj:
-                head_obj = next((o for o in sel if o != src_obj and o.type == "MESH"), None)
+        head_obj, _hair_obj, src_obj = _resolve_hair_card_selection(
+            context.scene, context.active_object, getattr(context, "selected_objects", ()), self.source_mode,
+        )
+        base_name = f"{src_obj.name[:32]}_Cards" if (self.source_mode != "PRESET" and src_obj is not None) else f"HairCards_{self.preset}"
         try:
             ctx = card_ctx.LiveCardContext(context.scene, context.view_layer)
             res = hc_ops.apply_create_hair_cards(ctx, head_obj, {
                 "kind": "create_hair_cards", "target": None,
                 "parameters": {
                     "head_object": head_obj.name if head_obj else None,
-                    "source_object": src_obj.name if src_obj else None,
-                    "source_mode": self.source_mode, "preset": self.preset,
+                    "source_object": None if self.source_mode == "PRESET" else (src_obj.name if src_obj else None),
+                    "source_mode": self.source_mode, "card_style": self.card_style, "preset": self.preset,
                     "color_preset": self.color_preset, "tri_budget": self.tri_budget,
                     "atlas_resolution": self.atlas_resolution, "shader_profile": self.shader_profile,
                     "seed": self.seed, "include_accessories": self.include_accessories,
-                    "facing_axis": "AUTO", "hide_source": True, "name": f"HairCards_{self.preset}",
+                    "facing_axis": "AUTO", "hide_source": True, "name": base_name,
                 },
             })
         except RefusalError as exc:
             self.report({"WARNING"}, str(exc))
             return {"CANCELLED"}
         hc = res.get("hair_cards") or {}
-        aud = hc.get("audit") or {}
-        cov = int(round(float((aud.get("coverage") or {}).get("with_cap", 0.0)) * 100.0))
-        self.report({"INFO"}, rpt_(_MSG_CREATED, name=hc.get("object", ""), tris=aud.get("tris", 0), cards=aud.get("cards", 0), cov=cov))
+        self.report({"INFO"}, _format_created_msg(hc))
         return {"FINISHED"}
 
 

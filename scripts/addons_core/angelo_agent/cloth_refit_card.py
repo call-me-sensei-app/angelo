@@ -34,14 +34,17 @@ FIT_LABEL = n_("Fit Clearance")
 FIT_CAPTION = n_("Clearance: {mm:.1f} mm")
 FABRIC_LABEL = n_("Fabric Material")
 WEIGHT_MODE_LABEL = n_("Weight Transfer")
+INPAINT_MODE_LABEL = n_("Inpaint Mode")
+ANATOMY_GUARD_LABEL = n_("Anatomy Guard")
 POSE_BATTERY_LABEL = n_("Pose Battery")
 REFIT_OPTIONS = n_("Refit Options")
 MATCH_POSE_LABEL = n_("Match A/T rest pose")
-TRANSFER_WEIGHTS_LABEL = n_("Transfer weights (geodesic 4-bone)")
+TRANSFER_WEIGHTS_LABEL = n_("Transfer skin weights (4-bone)")
 REQUIRES_ARMATURE = n_("Requires an armature on the body")
 RIGID_TRIM_LABEL = n_("Keep buttons & trim rigid")
 SPRING_HEM_LABEL = n_("Tag loose hems for spring physics")
 REFIT_GARMENT = n_("Refit Garment")
+TRANSFER_WEIGHTS_ONLY = n_("Transfer Weights")
 REFIT_MULTILAYER = n_("Fit Stacked Layers ({count})")
 
 CLIPPING_SECTION = n_("Movement Clipping")
@@ -68,8 +71,18 @@ FIT_CHOICES = (
 )
 FABRIC_CHOICES = (("AUTO", n_("Auto (Saved Fabric or Fit)")),) + FABRIC_UI_CHOICES
 WEIGHT_MODE_CHOICES = (
+    ("ROBUST_INPAINT", n_("Robust Inpaint (Recommended)")),
     ("GEODESIC", n_("Geodesic (Anti-Leak)")),
     ("SURFACE", n_("Surface Proximity")),
+)
+INPAINT_MODE_CHOICES = (
+    ("POINT", n_("Cross-Shell / Double-Wall")),
+    ("SURFACE", n_("Surface Only")),
+)
+ANATOMY_GUARD_CHOICES = (
+    ("AUTO", n_("Auto (Humanoid)")),
+    ("ON", n_("On (Strict)")),
+    ("OFF", n_("Off (All Meshes)")),
 )
 POSE_CHOICES = (
     ("STANDARD", n_("Standard (5 Poses)")),
@@ -126,14 +139,19 @@ class Snapshot:
 class ClothRefitCard(kit.BaseCard):
     kind, modal, priority, cancel_action, outside_dismisses = KIND, False, 30, "done", False
     drag_action = "move"
-    scene_actions = frozenset({"refit", "refit_multilayer", "restore_original", "fix_clipping", "export", "fabric_physics"})
+    scene_actions = frozenset({
+        "refit", "refit_multilayer", "transfer_weights_only", "restore_original",
+        "fix_clipping", "export", "fabric_physics",
+    })
 
     def __init__(self, source):
         self.source = source
         self.align_mode = "AUTO"
         self.fit_preset = "STANDARD"
         self.fabric_preset = "AUTO"
-        self.weight_transfer_mode = "GEODESIC"
+        self.weight_transfer_mode = "ROBUST_INPAINT"
+        self.inpaint_mode = "POINT"
+        self.anatomy_guard = "AUTO"
         self.pose_profile = "STANDARD"
         self.match_rest_pose = True
         self.transfer_weights = True
@@ -167,7 +185,8 @@ class ClothRefitCard(kit.BaseCard):
         return (
             state.body_name, state.garment_name, state.armature_name, state.garment_verts,
             state.selected_count, state.single_name, state.clipping_summary, state.keep_clear, state.has_original,
-            self.align_mode, self.fit_preset, self.fabric_preset, self.weight_transfer_mode, self.pose_profile,
+            self.align_mode, self.fit_preset, self.fabric_preset, self.weight_transfer_mode,
+            self.inpaint_mode, self.anatomy_guard, self.pose_profile,
             self.match_rest_pose, self.transfer_weights, self.preserve_rigid_islands, self.tag_spring_chains,
             self.fix_mode, self.export_mode, self.sync_body_shape_keys, self.mask_covered_body,
             self.refit_opts_open, self.export_open, self.open_choice,
@@ -280,6 +299,13 @@ class ClothRefitCard(kit.BaseCard):
             b.gap(4)
             _picker_label(b, WEIGHT_MODE_LABEL)
             self._choice(b, "weight_transfer_mode", WEIGHT_MODE_CHOICES, self.weight_transfer_mode, enabled=rigged)
+            if rigged and self.weight_transfer_mode == "ROBUST_INPAINT":
+                b.gap(3)
+                _picker_label(b, INPAINT_MODE_LABEL)
+                self._choice(b, "inpaint_mode", INPAINT_MODE_CHOICES, self.inpaint_mode)
+                b.gap(3)
+                _picker_label(b, ANATOMY_GUARD_LABEL)
+                self._choice(b, "anatomy_guard", ANATOMY_GUARD_CHOICES, self.anatomy_guard)
             if rigged:
                 b.gap(4)
                 _picker_label(b, POSE_BATTERY_LABEL)
@@ -297,6 +323,9 @@ class ClothRefitCard(kit.BaseCard):
             b.toggle("preserve_rigid_islands", None, iface_(RIGID_TRIM_LABEL), self.preserve_rigid_islands)
             b.gap(3)
             b.toggle("tag_spring_chains", None, iface_(SPRING_HEM_LABEL), self.tag_spring_chains)
+            if state.selected_count >= 3 and rigged:
+                b.gap(4)
+                b.buttons([("transfer_weights_only", None, iface_(TRANSFER_WEIGHTS_ONLY), "secondary", state.ready)], height=28)
         b.gap(4)
         fit_btns = [("refit", None, iface_(REFIT_GARMENT), "primary", state.ready)]
         if state.selected_count >= 3:
@@ -304,6 +333,8 @@ class ClothRefitCard(kit.BaseCard):
                 "refit_multilayer", None, iface_(REFIT_MULTILAYER, count=state.selected_count - 1),
                 "secondary", state.ready,
             ))
+        elif rigged:
+            fit_btns.append(("transfer_weights_only", None, iface_(TRANSFER_WEIGHTS_ONLY), "secondary", state.ready))
         b.buttons(fit_btns, align="left", height=32)
         b.gap(4)
         b.rule()
@@ -349,6 +380,8 @@ class ClothRefitCard(kit.BaseCard):
             "fit_preset": self.fit_preset,
             "fabric_preset": self.fabric_preset,
             "weight_transfer_mode": self.weight_transfer_mode,
+            "inpaint_mode": self.inpaint_mode,
+            "anatomy_guard": self.anatomy_guard,
             "pose_profile": self.pose_profile,
             "match_rest_pose": self.match_rest_pose,
             "transfer_weights": self.transfer_weights,
@@ -406,6 +439,10 @@ class ClothRefitCard(kit.BaseCard):
             self.fabric_preset, self.open_choice = value, None
         elif action == "weight_transfer_mode":
             self.weight_transfer_mode, self.open_choice = value, None
+        elif action == "inpaint_mode":
+            self.inpaint_mode, self.open_choice = value, None
+        elif action == "anatomy_guard":
+            self.anatomy_guard, self.open_choice = value, None
         elif action == "pose_profile":
             self.pose_profile, self.open_choice = value, None
         elif action == "fix_mode":

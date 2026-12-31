@@ -10,7 +10,7 @@ import stat
 import sys
 import threading
 
-from . import headless_preferences, owned_paths, protocol, v300_path_guard
+from . import external_cli_protocol, headless_preferences, owned_paths, protocol, v300_path_guard
 from .server_worker_ops import (
     ensure_cycles_enabled as _ensure_cycles_enabled,
     export_scene_file as _export_scene_file,
@@ -392,7 +392,7 @@ class ServerWorkerHost:
             resp.setdefault("cleanup_error", self.unhealthy_reason)
         try:
             self.endpoint.send({"seq": seq, "response": resp})
-        except protocol.FrameError as exc:
+        except external_cli_protocol.FrameError as exc:
             self.endpoint.send({
                 "seq": seq,
                 "response": {"ok": False, "error": str(exc), "error_code": "LIMIT_EXCEEDED"},

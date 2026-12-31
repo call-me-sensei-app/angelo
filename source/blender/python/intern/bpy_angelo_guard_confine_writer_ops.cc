@@ -51,7 +51,7 @@ static bool angelo_may_write(const char *value)
   if (!document.empty() && BLI_path_cmp(document.c_str(), path.c_str()) == 0) {
     return true; /* Saving the open document to its own path. */
   }
-  return may_write(path);
+  return may_write_for(path, nullptr, true);
 }
 
 /** A writer operator Angelo's own (unconfined) Python called: every file or folder it is given must be one C says
@@ -133,11 +133,11 @@ const char *render_writer_refusal(bContext *C, wmOperatorType *ot, PointerRNA *p
     /* Template values (the scene's or camera's name) are data a script changes without setting this path: what it
      * expands to now is judged, never the text the person typed (the re-read of 9dcfb883ebb, SHOULD-3). */
     const std::string now = render_output_now(CTX_data_main(C), scene);
-    return !now.empty() && may_write(now) ? nullptr : WRITE;
+    return !now.empty() && may_write_for(now, nullptr, true) ? nullptr : WRITE;
   }
   /* The person's own output path counts here, for this property only (the re-review of piece 10, SHOULD 2). */
   const std::string tag = typed_tag(&scene->id, &scene->r, "filepath");
-  return may_write_for(operator_absolute_path(scene->r.pic), &tag) ? nullptr : WRITE;
+  return may_write_for(operator_absolute_path(scene->r.pic), &tag, true) ? nullptr : WRITE;
 }
 
 const char *writer_refusal(PointerRNA *ptr)

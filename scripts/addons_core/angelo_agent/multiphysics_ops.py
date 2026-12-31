@@ -24,12 +24,26 @@ from .v27_physics_spec import MULTIPHYSICS_MATERIALS
 from . import mesh_buffers
 
 
-def _resolve_obj(context, scene, ref):
+def _resolve_obj(context, scene, ref, *, strict=False):
     if not ref:
         return None
+    if getattr(context, "is_read_only", False) and hasattr(context, "resolve"):
+        try:
+            ob = context.resolve(ref)
+            if ob is not None:
+                return ob
+        except RefusalError:
+            if strict or (isinstance(ref, str) and ref.startswith(("obj:", "doc:", "$"))):
+                raise
+        except Exception:
+            if strict:
+                raise RefusalError(f"Could not resolve object reference {ref!r}", code="VALIDATION")
     objs = getattr(context, "objects", {})
     aliases = getattr(context, "aliases", {})
-    return objs.get(ref) or aliases.get(ref) or scene.objects.get(ref)
+    found = objs.get(ref) or aliases.get(ref) or scene.objects.get(ref)
+    if found is None and strict:
+        raise RefusalError(f"Object reference not found: {ref!r}", code="VALIDATION")
+    return found
 
 
 def _mesh_world_verts_and_edges(obj):
@@ -292,16 +306,589 @@ def _step_strands_native_or_py(strand_groups, dt, grav, wind, stiff, bend, groun
     )
 
 
-def _run_coupled_sim_live(scene, cloths, strands_objs, rigids_objs, softs, p, allow_keyframes=True):
+def _try_ipc_coupled_step(scene, cloths, softs, rigids, p, t0, *, allow_keyframes=True, arm_obj=None, resolver=None, colliders=()):
+    """Run two-way coupled cloth + volumetric Finite-Cell soft bodies via Exact IPC when requested/available.
+
+    Supports both static/pinned soft bodies AND animated rigged character bodies (``armature`` set):
+    when ``arm_obj`` is supplied, rigid torso/limb vertices track the evaluated Armature frame-by-frame
+    while soft-tissue vertices (from ``soft_region_group`` or auto-detected Body Jiggle regions) deform
+    as volumetric ``FLESH_TISSUE`` coupled two-way with multi-zone frictional cloth garments.
+    """
+    from .deformable_solver_helpers import bake_sim_frames_to_object
+    from .ipc_physics_bridge import IpcClothSession, ipc_backend_info, ipc_count_crossings, ipc_detect_solid_interior
+    from .ipc_physics_materials import resolve_ipc_fabric, resolve_ipc_pressure, resolve_ipc_solid
+    from .ipc_physics_ops import _make_floor_mesh
+    from .studios.body_jiggle import coupled_ipc as bj_coupled, regions as bj_regions, sample as bj_sample, weights as bj_weights
+
+    info = ipc_backend_info()
+    if not info.get("available"):
+        return None
+    targets = list(cloths) + [s for s in softs if s not in cloths]
+    if not targets:
+        return None
+
+    # Rigged animated character two-way Cloth <-> Soft-Tissue path
+    from .studios.airflow.ops import resolve_scene_airflow_config
+    _rig_air = resolve_scene_airflow_config(scene, p.get("airflow"))
+    if arm_obj is not None and arm_obj.type == "ARMATURE" and softs:
+        if isinstance(_rig_air, dict) and _rig_air and bool(_rig_air.get("enabled", True)):
+            raise ValueError("multiphysics_coupled_sim: two-way coupled airflow is not supported on the rigged armature Cloth<->Soft-Tissue route.")
+        body_obj = softs[0]
+        frames_n = max(1, int(p.get("frames", 16)))
+        fs = int(scene.frame_current)
+        fe = fs + frames_n - 1
+        verts_w, nrms_w = bj_sample.read_mesh_rest_arrays(body_obj)
+        bones_w, deform_flags = bj_sample.read_armature_bones_world(arm_obj)
+        soft_vg_name = str(p.get("soft_region_group") or "").strip()
+        regions_dict = {}
+        if soft_vg_name and body_obj.vertex_groups.get(soft_vg_name) is not None:
+            vg = body_obj.vertex_groups[soft_vg_name]
+            w_arr = np.zeros(len(body_obj.data.vertices), dtype=np.float64)
+            for v in body_obj.data.vertices:
+                for gr in v.groups:
+                    if gr.group == vg.index:
+                        w_arr[v.index] = float(gr.weight)
+                        break
+            body_rweights = {"CUSTOM_SOFT": w_arr}
+        else:
+            det = bj_regions.detect_body_regions(
+                verts_w, bones_w, enable_breast=True, enable_glute=True,
+                force_enable=False, deform_flags=deform_flags,
+            )
+            regions_dict = det["regions"]
+            body_rweights = bj_weights.compute_body_weights(verts_w, nrms_w, regions_dict)
+
+        fab_map_rig = {
+            "SILK_CHIFFON": "SILK_CHIFFON",
+            "COTTON_DENIM": "HEAVY_DENIM",
+            "SILICONE_RUBBER": "MEASURED_RUBBER",
+        }
+        cloth_fab = fab_map_rig.get(p.get("material_preset"), "COTTON_POPLIN")
+        ipc_rig = bj_coupled.run_coupled_body_garment_ipc(
+            scene, arm_obj, body_obj, cloths, regions_dict, body_rweights,
+            frame_start=fs,
+            frame_end=fe,
+            preset="NATURAL",
+            support="NONE",
+            amount=1.0,
+            cloth_fabric=cloth_fab,
+            fabric_zone_mode=str(p.get("fabric_zone_mode") or "UNIFORM"),
+            fabric_zones=p.get("fabric_zones") or (),
+            ipc_substeps=max(1, int(p.get("substeps", 4))),
+            ipc_device="AUTO",
+            gravity_z=float(p.get("gravity_z", -9.81)),
+            measure_cushioning=bool(p.get("measure_gap_metrics", True)),
+            install_playback=bool(allow_keyframes and p.get("bake_keyframes", True)),
+        )
+        m = ipc_rig["metrics"]
+        pre_tear_arrs = {}
+        for obj in [body_obj] + list(cloths):
+            arr = np.empty(len(obj.data.vertices) * 3, dtype=np.float32)
+            mesh_buffers.read_positions(obj.data, arr)
+            pre_tear_arrs[obj.name] = arr
+        return {
+            "backend": m["backend"],
+            "solver_mode": "IPC_EXACT",
+            "ipc_unsolved_steps": m["ipc_unsolved_steps"],
+            "ipc_crossing_pairs_final": m["ipc_crossing_pairs_final"],
+            "solid_volume_ratio": m["solid_volume_ratio"],
+            "solid_volume_ratios": [m["solid_volume_ratio"]],
+            "cloth_tissue_metrics": m,
+            "pre_tear_arrs": pre_tear_arrs,
+        }
+
+    soft_set = {id(o) for o in softs}
+    all_v, all_t, fabric_of, solid_of, slices = [], [], [], [], []
+    fabrics, solids = [], []
+    fab_map = {
+        "SILK_CHIFFON": "SILK_CHIFFON",
+        "COTTON_DENIM": "HEAVY_DENIM",
+        "SILICONE_RUBBER": "MEASURED_RUBBER",
+    }
+    base_fab_preset = fab_map.get(p.get("material_preset"), "COTTON_POPLIN")
+    mp_zones = p.get("fabric_zones") or ()
+    mp_zone_mode = str(p.get("fabric_zone_mode") or "UNIFORM").upper()
+    if mp_zones:
+        fab_list_z, zone_descs = bj_coupled.build_multi_zone_fabric_specs(
+            base_fab_preset, fabric_zones=mp_zones, fabric_zone_mode=mp_zone_mode, preserve_rest_shape=False,
+        )
+        fab_spec = fab_list_z[0]
+    else:
+        fab_list_z, zone_descs = None, []
+        fab_spec = resolve_ipc_fabric(base_fab_preset)
+    sol_spec = resolve_ipc_solid(p.get("soft_body_preset") or "GUMMY_BEAR")
+    v_off = 0
+    for obj in targets:
+        mw = np.asarray(obj.matrix_world, dtype=np.float64)
+        det = float(np.linalg.det(mw[:3, :3]))
+        if not np.isfinite(det) or abs(det) < 1e-12:
+            raise ValueError(f"Object {obj.name!r} has a singular (zero-scale) transform")
+        flip_w = bool(det < 0.0)
+        w, _edges, _rest = _mesh_world_verts_and_edges(obj)
+        mesh = obj.data
+        otris = []
+        if hasattr(mesh, "calc_loop_triangles"):
+            mesh.calc_loop_triangles()
+            for lt in mesh.loop_triangles:
+                a, b, c = int(lt.vertices[0]) + v_off, int(lt.vertices[1]) + v_off, int(lt.vertices[2]) + v_off
+                otris.append((a, c, b) if flip_w else (a, b, c))
+        else:
+            polys = getattr(mesh, "polygons", None) or ()
+            for poly in polys:
+                vs = [int(v) for v in poly.vertices]
+                for k in range(1, len(vs) - 1):
+                    a, b, c = vs[0] + v_off, vs[k] + v_off, vs[k + 1] + v_off
+                    otris.append((a, c, b) if flip_w else (a, b, c))
+        if not otris:
+            return None
+        otris_local = np.array([(a - v_off, b - v_off, c - v_off) for a, b, c in otris], dtype=np.int32)
+        all_v.append(w.astype(np.float64))
+        all_t.extend(otris)
+        slices.append((obj, v_off, v_off + len(w)))
+        v_off += len(w)
+        if id(obj) in soft_set:
+            full_mask, _vol, nf = ipc_detect_solid_interior(w, otris_local)
+            if nf > 0:
+                s_idx = len(solids)
+                solids.append(dict(sol_spec))
+                if nf < len(otris):
+                    if not fabrics:
+                        fabrics.append(fab_spec)
+                    for fm in full_mask:
+                        if fm > 0:
+                            solid_of.append(s_idx)
+                            fabric_of.append(-1)
+                        else:
+                            solid_of.append(-1)
+                            fabric_of.append(0)
+                else:
+                    solid_of.extend([s_idx] * len(otris))
+                    fabric_of.extend([-1] * len(otris))
+            else:
+                if not fabrics:
+                    fabrics.append(fab_spec)
+                solid_of.extend([-1] * len(otris))
+                fabric_of.extend([0] * len(otris))
+        else:
+            if not fabrics:
+                if fab_list_z:
+                    fabrics.extend(fab_list_z)
+                else:
+                    fabrics.append(fab_spec)
+            solid_of.extend([-1] * len(otris))
+            if zone_descs:
+                vg_w = {}
+                for zd in zone_descs:
+                    vgn = zd.get("vertex_group")
+                    vg = obj.vertex_groups.get(vgn) if vgn else None
+                    if vg is not None:
+                        arr_w = np.zeros(len(w), dtype=np.float64)
+                        for v in obj.data.vertices:
+                            for gr in v.groups:
+                                if gr.group == vg.index:
+                                    arr_w[v.index] = float(gr.weight)
+                                    break
+                        vg_w[vgn] = arr_w
+                g_fof = bj_coupled.assign_garment_fabric_zones(
+                    w, otris_local, {}, zone_descriptors=zone_descs, vg_weights_by_name=vg_w, base_fabric_index=0,
+                )
+                fabric_of.extend(int(x) for x in g_fof)
+            else:
+                fabric_of.extend([0] * len(otris))
+
+    verts = np.vstack(all_v)
+    tris = np.asarray(all_t, dtype=np.int32).reshape(-1, 3)
+    hold = np.zeros(len(verts), dtype=np.float64)
+    # Only pin vertices authored in a Pin/pin vertex group (never surprise-pin free horizontal cloths).
+    for obj, v0, v1 in slices:
+        pin_vg = obj.vertex_groups.get("Pin") or obj.vertex_groups.get("pin")
+        if pin_vg is not None:
+            for vi, v in enumerate(obj.data.vertices):
+                if any(g.group == pin_vg.index and g.weight > 0.5 for g in v.groups):
+                    hold[v0 + vi] = -1.0
+
+    ground_z = float(p.get("ground_z", 0.0))
+    from .ipc_physics_ops import _extract_colliders_with_props, _merge_body_meshes
+    fv, ft = _make_floor_mesh(verts, floor_z=ground_z)
+    col_v, col_t, col_f, col_l = _extract_colliders_with_props(colliders) if colliders else (None, None, None, None)
+    body_v, body_t, body_f, body_l = _merge_body_meshes(col_v, col_t, (fv, ft), col_f, col_l)
+    frames = max(1, int(p["frames"]))
+    substeps = max(0, int(p.get("substeps", 0)))
+    fps = float(getattr(scene.render, "fps", 24))
+    fps_base = float(getattr(scene.render, "fps_base", 1.0))
+    dt = max(1e-5, fps_base / max(1.0, fps))
+    grav = (0.0, 0.0, float(p.get("gravity_z", -9.81)))
+    wind = tuple(float(v) for v in (p.get("wind_vec") or (0.0, 0.0, 0.0)))
+    press = resolve_ipc_pressure("NONE", pressure_pa=p.get("pressure_pa"), gas_stiffness_pa=p.get("gas_stiffness_pa"))
+    has_press = abs(press["pressure"]) > 1e-9 or abs(press["gas"]) > 1e-9
+    want_kf = bool(p.get("bake_keyframes", False) and frames > 1)
+    baked_local = [[] for _ in slices]
+    inv_xforms = []
+    for obj, _v0, _v1 in slices:
+        mw_inv = np.asarray(obj.matrix_world.inverted(), dtype=np.float64)
+        inv_xforms.append((mw_inv[:3, :3].T, mw_inv[:3, 3]))
+
+    total_unsolved = 0
+    final_crossed = 0
+    solid_vol_ratios = []
+    from .studios.airflow.ops import _resolve_cache_path, record_scene_cache_path, resolve_scene_airflow_config
+    air_cfg = resolve_scene_airflow_config(scene, p.get("airflow"))
+    air_driver = None
+    air_cloth_mass = None
+    coupled_air_summary = None
+    if isinstance(air_cfg, dict) and air_cfg and bool(air_cfg.get("enabled", True)):
+        from .studios.airflow.coupling import CoupledAirflowDriver, compute_solid_or_cloth_vertex_masses
+        cpath = _resolve_cache_path(scene, air_cfg.get("cache_path"), staged=(not allow_keyframes), staged_tmp=(not allow_keyframes))
+        air_driver = CoupledAirflowDriver(
+            air_cfg, scene=scene, points_list=[verts], colliders=colliders,
+            fps=fps / max(1e-5, fps_base), start_frame=int(getattr(scene, "frame_current", 1)), frames=frames, cache_path=cpath,
+            participants={
+                "cloth": [o.name for o in cloths], "soft_body": [o.name for o in softs],
+                "colliders": [o.name for o in (colliders or ()) if getattr(o, "name", None)],
+            },
+            resolver=resolver,
+        )
+        air_cloth_mass = compute_solid_or_cloth_vertex_masses(
+            verts, tris, fabrics_list=fabrics, fabric_of=fabric_of,
+            solids_list=solids, solid_of=solid_of, pinned_mask=(hold < 0.0),
+        )
+
+    orig_frame = int(getattr(scene, "frame_current", 1)) if scene is not None else 1
+    orig_sub = float(getattr(scene, "frame_subframe", 0.0)) if scene is not None else 0.0
+    frame_changed = False
+    try:
+        with IpcClothSession(
+            rest=verts,
+            triangle=tris,
+            fabric=fabrics if fabrics else None,
+            fabric_of=np.asarray(fabric_of, dtype=np.int32) if fabrics else None,
+            solid=solids if solids else None,
+            solid_of=np.asarray(solid_of, dtype=np.int32) if solids else None,
+            hold=hold if np.any(hold != 0.0) else None,
+            body=body_v,
+            body_triangle=body_t,
+            body_friction=body_f,
+            body_layer=body_l,
+            body_thickness=0.002,
+            steps=substeps,
+            device="AUTO",
+            count_crossings=True,
+        ) as sess:
+            active_dev = sess.active_device
+            cur_p = verts.copy()
+            cur_v = np.zeros_like(verts)
+            start_f = int(getattr(scene, "frame_current", 1))
+            if want_kf:
+                for idx, (_obj, v0, v1) in enumerate(slices):
+                    r_inv_t, t_inv = inv_xforms[idx]
+                    baked_local[idx].append((verts[v0:v1] @ r_inv_t + t_inv).astype(np.float32))
+            n_steps = (frames - 1) if want_kf else frames
+            if air_driver is not None:
+                air_driver.prime_history(frame=start_f)
+                if want_kf:
+                    air_driver.record_initial_frame(start_f)
+            for f_step in range(n_steps):
+                tf = start_f + f_step + (1 if want_kf else 0)
+                if (air_driver is not None or colliders) and scene is not None and hasattr(scene, "frame_set") and (want_kf or f_step > 0):
+                    scene.frame_set(tf)
+                    frame_changed = True
+                bv_step = None
+                if colliders and frame_changed:
+                    cv_s, ct_s, cf_s, cl_s = _extract_colliders_with_props(colliders)
+                    bv_cand, _bt_s, _bf_s, _bl_s = _merge_body_meshes(cv_s, ct_s, (fv, ft), cf_s, cl_s)
+                    if bv_cand is not None and body_v is not None and len(bv_cand) == len(body_v):
+                        bv_step = bv_cand
+                step_pull = None
+                step_air = 1.225
+                step_wind = wind
+                ares = None
+                if air_driver is not None:
+                    dg_mp = bpy.context.evaluated_depsgraph_get() if (bpy is not None and hasattr(bpy.context, "evaluated_depsgraph_get")) else None
+                    air_driver.snapshot()
+                    ares = air_driver.step_frame(
+                        frame=tf, dt=dt, sim_time=float(f_step) * dt, depsgraph=dg_mp,
+                        cloth_pos=cur_p, cloth_vel=cur_v, cloth_tris=tris, cloth_vert_mass=air_cloth_mass,
+                        auto_commit=False,
+                    )
+                    step_pull = ares["cloth_pull"].astype(np.float64)
+                    step_air = 0.0
+                    step_wind = (0.0, 0.0, 0.0)
+                saved_ipc_blob = sess.save_state() if air_driver is not None else None
+                try:
+                    rep = sess.step(
+                        seconds=dt,
+                        body=bv_step,
+                        gravity=grav,
+                        wind=step_wind,
+                        air=step_air,
+                        press=press if has_press else None,
+                        pull=step_pull,
+                    )
+                except Exception:
+                    if air_driver is not None:
+                        try:
+                            air_driver.rollback_step()
+                        except Exception:
+                            pass
+                    raise
+                if air_driver is not None:
+                    if rep.get("unsolved", 0) > 0 or rep.get("crossed", 0) > 0 or (ares is not None and not ares["stats"].get("converged", True)):
+                        air_driver.rollback_step()
+                        if saved_ipc_blob is not None:
+                            sess.load_state(saved_ipc_blob)
+                        raise RuntimeError(
+                            f"Coupled airflow/IPC step rejected at frame {tf} "
+                            f"(unsolved={rep.get('unsolved', 0)}, crossed={rep.get('crossed', 0)}, air_converged={ares['stats'].get('converged') if ares else None})"
+                        )
+                    air_driver.commit_step()
+                total_unsolved += rep["unsolved"]
+                if rep["crossed"] >= 0:
+                    final_crossed = rep["crossed"]
+                cur_p, cur_v = sess.read()
+                if want_kf:
+                    for idx, (_obj, v0, v1) in enumerate(slices):
+                        r_inv_t, t_inv = inv_xforms[idx]
+                        baked_local[idx].append((cur_p[v0:v1] @ r_inv_t + t_inv).astype(np.float32))
+            pos_w, _vel = sess.read()
+            final_crossed = int(ipc_count_crossings(pos_w, tris))
+            for si in range(len(solids)):
+                solid_vol_ratios.append(round(float(sess.volume_ratio(si)), 5))
+        air_cache_out = None
+        if air_driver is not None:
+            if total_unsolved > 0 or final_crossed > 0:
+                raise RuntimeError(
+                    f"Coupled airflow/IPC certification failed before cache publish "
+                    f"(unsolved={total_unsolved}, crossings={final_crossed})"
+                )
+            air_cache_out = air_driver.finalize_cache(publish=False)
+            coupled_air_summary = air_driver.summary()
+            if air_cache_out is not None:
+                coupled_air_summary["cache_path"] = air_cache_out["path"]
+                coupled_air_summary["cache_bytes"] = air_cache_out["bytes"]
+    finally:
+        if air_driver is not None:
+            try:
+                air_driver.close()
+            except Exception:
+                pass
+        if frame_changed and scene is not None and hasattr(scene, "frame_set"):
+            scene.frame_set(orig_frame, subframe=orig_sub)
+
+    pre_tear_arrs = {}
+    cloth_baked_frames = {}
+    try:
+        for idx, (obj, v0, v1) in enumerate(slices):
+            if allow_keyframes and want_kf and baked_local[idx]:
+                bake_sim_frames_to_object(obj, scene, baked_local[idx], bake_mode="SHAPE_KEYS", start_frame=start_f)
+            else:
+                _write_world_verts_to_mesh(obj, pos_w[v0:v1])
+                if (not allow_keyframes) and want_kf and baked_local[idx]:
+                    cloth_baked_frames[obj.name] = (start_f, baked_local[idx])
+            arr = np.empty(len(obj.data.vertices) * 3, dtype=np.float32)
+            mesh_buffers.read_positions(obj.data, arr)
+            pre_tear_arrs[obj.name] = arr
+    except Exception:
+        if air_cache_out is not None and callable(air_cache_out.get("abort")):
+            air_cache_out["abort"]()
+        raise
+    air_cache_stage = None
+    if air_cache_out is not None:
+        if allow_keyframes:
+            try:
+                def _rec_mp_air():
+                    if scene is not None:
+                        record_scene_cache_path(scene, air_cache_out["path"])
+                if callable(air_cache_out.get("commit")):
+                    air_cache_out["commit"](after_replace=_rec_mp_air)
+                else:
+                    _rec_mp_air()
+            except Exception:
+                if callable(air_cache_out.get("abort")):
+                    air_cache_out["abort"]()
+                raise
+        elif air_cache_out.get("tmp_path"):
+            live_dst = _resolve_cache_path(scene, (air_cfg or {}).get("cache_path"), staged=False)
+            air_cache_stage = {
+                "tmp_path": air_cache_out["tmp_path"],
+                "dest_path": str(live_dst),
+                "orig_cache_path": str(air_cache_out.get("path") or ""),
+                "explicit_path": str((air_cfg or {}).get("cache_path") or ""),
+            }
+    gap_metrics = None
+    if bool(p.get("measure_gap_metrics", False)) and cloths and softs:
+        b_idx = next((i for i, (o, _a, _b) in enumerate(slices) if id(o) in soft_set), None)
+        g_idx = next((i for i, (o, _a, _b) in enumerate(slices) if id(o) not in soft_set), None)
+        if b_idx is not None and g_idx is not None:
+            _bo, bv0, bv1 = slices[b_idx]
+            _go, gv0, gv1 = slices[g_idx]
+            gap_metrics = bj_coupled.compute_cloth_tissue_gap_metrics(
+                [verts[bv0:bv1], pos_w[bv0:bv1]],
+                [verts[gv0:gv1], pos_w[gv0:gv1]],
+                {},
+            )
+
+    return {
+        "backend": f"IPC_{active_dev.upper()}",
+        "solver_mode": "IPC_EXACT",
+        "ipc_unsolved_steps": int(total_unsolved),
+        "ipc_crossing_pairs_final": int(final_crossed),
+        "solid_volume_ratio": solid_vol_ratios[0] if solid_vol_ratios else None,
+        "solid_volume_ratios": solid_vol_ratios,
+        "cloth_tissue_metrics": gap_metrics,
+        "pre_tear_arrs": pre_tear_arrs,
+        "_cloth_baked_frames": cloth_baked_frames,
+        "_air_cache_stage": air_cache_stage,
+        **({"coupled_airflow": coupled_air_summary} if coupled_air_summary is not None else {}),
+    }
+
+
+def _run_coupled_sim_live(scene, cloths, strands_objs, rigids_objs, softs, p, allow_keyframes=True, arm_obj=None, resolver=None, colliders=()):
     t0 = time.perf_counter()
-    mat_props = MULTIPHYSICS_MATERIALS[p["material_preset"]]
-    frames = int(p["frames"])
-    substeps = int(p["substeps"])
+    mat_props = MULTIPHYSICS_MATERIALS[p.get("material_preset") or "COTTON_DENIM"]
+    frames = int(p["frames"] if p.get("frames") is not None else 16)
+    substeps = int(p["substeps"] if p.get("substeps") is not None else 4)
     dt = (1.0 / max(1.0, float(scene.render.fps))) / max(1, substeps)
-    grav = np.array([0.0, 0.0, float(p["gravity_z"])], dtype=np.float64)
-    wind = np.array([float(v) for v in p["wind_vec"]], dtype=np.float64)
-    ground_z = float(p["ground_z"])
+    grav = np.array([0.0, 0.0, float(p.get("gravity_z", -9.81))], dtype=np.float64)
+    wind = np.array([float(v) for v in (p.get("wind_vec") or (0.0, 0.0, 0.0))], dtype=np.float64)
+    raw_ground_z = p.get("ground_z")
+    ground_z = float(raw_ground_z) if raw_ground_z is not None else 0.0
     tear_strain = float(p["tear_strain_override"] if p.get("tear_strain_override") is not None else mat_props["tear_strain"])
+
+    from .studios.airflow.ops import resolve_scene_airflow_config
+    sm_u = str(p.get("solver_mode") or "AUTO").upper()
+    has_press = bool(p.get("pressure_pa") is not None or p.get("gas_stiffness_pa") is not None)
+    air_cfg = resolve_scene_airflow_config(scene, p.get("airflow"))
+    has_airflow = isinstance(air_cfg, dict) and bool(air_cfg) and bool(air_cfg.get("enabled", True))
+    want_jolt_only = (
+        (sm_u == "JOLT" or (sm_u == "AUTO" and bool(rigids_objs) and not (cloths or softs or strands_objs) and not has_airflow))
+        and bool(rigids_objs)
+    )
+    if sm_u == "JOLT":
+        if cloths or softs or strands_objs:
+            raise ValueError(
+                "multiphysics_coupled_sim: solver_mode='JOLT' is rigid-body only and cannot couple "
+                "cloth_objects, soft_body_objects, or strand_objects; use solver_mode='FAST_XPBD' instead."
+            )
+        if not rigids_objs:
+            raise ValueError("multiphysics_coupled_sim: solver_mode='JOLT' requires rigid_objects (or operation='BAKE_WORLD').")
+        if has_airflow:
+            raise ValueError("multiphysics_coupled_sim: solver_mode='JOLT' does not support two-way coupled airflow.")
+    if want_jolt_only and not (cloths or softs or strands_objs):
+        from . import jolt_physics_bridge as _jb, jolt_physics_ops as _jo
+        if _jb.jolt_backend_info().get("available"):
+            bm = str(p.get("bake_mode") or ("KEYFRAMES" if p.get("bake_keyframes", True) else "APPLY_FRAME")).upper()
+            has_passive = any(
+                getattr(getattr(o, "rigid_body", None), "type", "") == "PASSIVE"
+                for o in rigids_objs
+            )
+            eff_ground = float(raw_ground_z) if raw_ground_z is not None else (None if has_passive else 0.0)
+            jres = _jo.simulate_jolt_objects(
+                scene,
+                rigids_objs,
+                frames=frames,
+                substeps=substeps,
+                gravity=(0.0, 0.0, float(p.get("gravity_z", -9.81))),
+                ground_z=eff_ground,
+                bonded_destruction=bool(p.get("bonded_destruction", False)),
+                glue_strength_mpa=float(p["glue_strength_mpa"] if p.get("glue_strength_mpa") is not None else 3.2),
+                impact_point=p.get("impact_point"),
+                impact_impulse_ns=float(p.get("impact_impulse_ns", 0.0)),
+                field_radius=float(p.get("field_radius", 1.8)),
+                use_ccd=bool(p.get("use_ccd", False)),
+                decompose_concave=bool(p.get("decompose_concave", True)),
+                bake_mode=bm,
+                cache_dir=p.get("cache_dir"),
+                allow_keyframes=allow_keyframes,
+                is_staged=not allow_keyframes,
+            )
+            pos_tr = jres.pop("_pos_traj", None)
+            rot_tr = jres.pop("_rot_traj", None)
+            dyn_indices = set(jres.pop("_dyn_indices", ()))
+            jres.pop("_dyn_names", None)
+            par_worlds = jres.pop("_parent_worlds", {})
+            r_trajs = []
+            if pos_tr is not None and rot_tr is not None:
+                from .jolt_physics_cache import world_traj_to_local as _wtl
+                for idx_r, ro in enumerate(rigids_objs):
+                    if idx_r not in dyn_indices:
+                        continue
+                    orig_l, deltas, rots = _wtl(ro, pos_tr[:, idx_r], rot_tr[:, idx_r], parent_worlds=par_worlds.get(idx_r))
+                    r_trajs.append((ro.name, orig_l, deltas, rots, int(jres.get("frame_start", 1)), bm == "KEYFRAMES"))
+            jres.update({
+                "cloth_count": 0, "soft_body_count": 0, "strand_count": 0,
+                "rigid_impacts": int(jres.get("contact_events_total", 0)),
+                "torn_edges": 0, "sim_ms": jres.get("solve_ms", round((time.perf_counter() - t0) * 1000.0, 2)),
+                "solver_routing_reason": "EXPLICIT_JOLT" if sm_u == "JOLT" else "AUTO_RIGID_ONLY -> JOLT_5_6",
+                "_rigid_trajs": r_trajs, "_torn_map": {}, "_pre_tear_arrs": {},
+            })
+            return jres
+        if sm_u == "JOLT":
+            raise ValueError("multiphysics_coupled_sim: native Jolt 5.6.0 backend is unavailable.")
+    if sm_u == "IPC_EXACT":
+        if strands_objs:
+            raise ValueError(
+                "multiphysics_coupled_sim: solver_mode='IPC_EXACT' does not support strand_objects; "
+                "simulate hair strands via hair_dynamics_sim(operation='BAKE_COSSERAT') or use solver_mode='FAST_XPBD'."
+            )
+        if rigids_objs:
+            raise ValueError(
+                "multiphysics_coupled_sim: solver_mode='IPC_EXACT' does not couple dynamic rigid_objects; "
+                "use deformable_physics_sim(solver_mode='IPC_EXACT', colliders=[...]) for kinematic colliders "
+                "or solver_mode='FAST_XPBD' for dynamic rigid coupling."
+            )
+        if not (cloths or softs):
+            raise ValueError("multiphysics_coupled_sim: solver_mode='IPC_EXACT' requires cloth_objects or soft_body_objects.")
+        if bool(p.get("enable_tearing")):
+            raise ValueError(
+                "multiphysics_coupled_sim: enable_tearing is not supported on multiphysics IPC_EXACT; "
+                "use deformable_physics_sim(solver_mode='IPC_EXACT', enable_tearing=True, airflow=...) instead."
+            )
+    want_ipc = (
+        (sm_u == "IPC_EXACT" or (sm_u == "AUTO" and (bool(softs) or bool(colliders) or has_press or has_airflow or arm_obj is not None or bool(p.get("fabric_zones"))) and not bool(p.get("enable_tearing"))))
+        and (bool(cloths) or bool(softs))
+        and not bool(rigids_objs)
+        and not bool(strands_objs)
+    )
+    if has_airflow and not want_ipc:
+        raise ValueError(
+            "multiphysics_coupled_sim: two-way coupled airflow requires Exact IPC cloth/soft-body targets "
+            "(not FAST_XPBD, dynamic rigid_objects, enable_tearing, or strand_objects). "
+            "Use deformable_physics_sim(solver_mode='IPC_EXACT', airflow=...), hair_dynamics_sim(operation='BAKE_COSSERAT', airflow=...), "
+            "or multiphysics_coupled_sim with no structural targets for standalone airflow."
+        )
+    if want_ipc:
+        ipc_res = _try_ipc_coupled_step(scene, cloths, softs, [], p, t0, allow_keyframes=allow_keyframes, arm_obj=arm_obj, resolver=resolver, colliders=colliders)
+        if ipc_res is None and (sm_u == "IPC_EXACT" or has_airflow):
+            raise ValueError("multiphysics_coupled_sim: Exact IPC native solver is unavailable or targets have no triangles.")
+        if ipc_res is not None:
+            out_ipc = {
+                "backend": ipc_res["backend"],
+                "solver_mode": "IPC_EXACT",
+                "solver_routing_reason": "EXPLICIT_IPC_EXACT" if sm_u == "IPC_EXACT" else "AUTO_SOFT_BODY_OR_PRESSURE -> IPC_EXACT",
+                "frames_simulated": frames,
+                "cloth_count": len(cloths),
+                "soft_body_count": len(softs),
+                "strand_count": 0,
+                "rigid_count": 0,
+                "rigid_impacts": 0,
+                "torn_edges": 0,
+                "ipc_unsolved_steps": ipc_res["ipc_unsolved_steps"],
+                "ipc_crossing_pairs_final": ipc_res["ipc_crossing_pairs_final"],
+                "solid_volume_ratio": ipc_res["solid_volume_ratio"],
+                "solid_volume_ratios": ipc_res["solid_volume_ratios"],
+                "sim_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                "_rigid_trajs": [],
+                "_torn_map": {},
+                "_pre_tear_arrs": ipc_res["pre_tear_arrs"],
+                "_cloth_baked_frames": ipc_res.get("_cloth_baked_frames") or {},
+            }
+            if ipc_res.get("cloth_tissue_metrics") is not None:
+                out_ipc["cloth_tissue_metrics"] = ipc_res["cloth_tissue_metrics"]
+            if ipc_res.get("coupled_airflow") is not None:
+                out_ipc["coupled_airflow"] = ipc_res["coupled_airflow"]
+            if ipc_res.get("_air_cache_stage") is not None:
+                out_ipc["_air_cache_stage"] = ipc_res["_air_cache_stage"]
+            return out_ipc
 
     rigids = [_init_rigid_state(o, mat_props) for o in rigids_objs]
     cloth_states = []
@@ -403,23 +990,172 @@ def apply_multiphysics_coupled_sim(context, operation):
     """Run unified multi-physics simulation (staged PREVIEW runs isolated on copies; APPLY updates live objects)."""
     p = operation["parameters"]
     scene = context.scene
+    op_mode = str(p.get("operation") or "SIMULATE").upper()
+    if op_mode not in ("SIMULATE", "INSPECT_JOLT", "BAKE_WORLD"):
+        from .studios.airflow.ops import handle_multiphysics_airflow_op
+        return handle_multiphysics_airflow_op(context, operation)
+    if op_mode == "INSPECT_JOLT":
+        from . import jolt_physics_ops as _jo
+        req_refs = list(p.get("rigid_objects", ()))
+        rigids_ro = [_resolve_obj(context, scene, h, strict=True) for h in req_refs] if req_refs else None
+        live_sc = getattr(context, "live_scene", None)
+        inspect_sc = live_sc if (live_sc is not None and getattr(scene, "rigidbody_world", None) is None) else scene
+        return _jo.inspect_jolt_world(inspect_sc, objects=rigids_ro)
+
+    is_staged = bool(getattr(context, "track_id", None) is not None and hasattr(context, "extras"))
+    if op_mode == "BAKE_WORLD":
+        from . import jolt_physics_ops as _jo
+        live_sc = getattr(context, "live_scene", None) if is_staged else None
+        rbw = getattr(scene, "rigidbody_world", None)
+        sim_scene = scene
+        read_live_rbw = False
+        if rbw is None and live_sc is not None:
+            rbw = getattr(live_sc, "rigidbody_world", None)
+            if rbw is not None:
+                sim_scene = live_sc
+                read_live_rbw = True
+        objs = _jo.collect_rbw_objects(rbw)
+        bm = str(p.get("bake_mode") or "POINT_CACHE").upper()
+        res = _jo.bake_jolt_rigid_body_world(
+            sim_scene,
+            bake_mode=bm,
+            use_ccd=bool(p.get("use_ccd", False)),
+            decompose_concave=bool(p.get("decompose_concave", True)),
+            bonded_destruction=bool(p.get("bonded_destruction", False)),
+            glue_strength_mpa=float(p["glue_strength_mpa"] if p.get("glue_strength_mpa") is not None else 3.2),
+            impact_point=p.get("impact_point"),
+            impact_impulse_ns=float(p.get("impact_impulse_ns", 0.0)),
+            field_radius=float(p.get("field_radius", 1.8)),
+            frames=p.get("frames"),
+            substeps=p.get("substeps"),
+            cache_dir=p.get("cache_dir"),
+            allow_keyframes=not is_staged,
+            is_staged=is_staged,
+            mutate_objects=not read_live_rbw,
+            source_rbw=rbw,
+        )
+        pos_tr = res.pop("_pos_traj", None)
+        rot_tr = res.pop("_rot_traj", None)
+        dyn_indices = set(res.pop("_dyn_indices", ()))
+        res.pop("_dyn_names", None)
+        par_worlds = res.pop("_parent_worlds", {})
+        if is_staged and pos_tr is not None and rot_tr is not None:
+            meta_clean = {k: v for k, v in res.items() if not str(k).startswith("_")}
+            if bm == "POINT_CACHE":
+                context.extras.setdefault("v410_jolt_point_cache_commits", []).append({
+                    "pos_traj": np.asarray(pos_tr, dtype=np.float32),
+                    "rot_traj": np.asarray(rot_tr, dtype=np.float32),
+                    "start_frame": int(res["frame_start"]),
+                    "n_frames": int(res["frames_simulated"]),
+                    "cache_dir": p.get("cache_dir"),
+                    "meta": meta_clean,
+                })
+                res["staged_point_cache_pending"] = True
+            else:
+                from .jolt_physics_cache import world_traj_to_local as _wtl
+                rig_commits = []
+                sf_b = int(res["frame_start"])
+                want_kf = (bm == "KEYFRAMES")
+                for idx_o, ob in enumerate(objs):
+                    if idx_o not in dyn_indices:
+                        continue
+                    orig_l, deltas, rots = _wtl(ob, pos_tr[:, idx_o], rot_tr[:, idx_o], parent_worlds=par_worlds.get(idx_o))
+                    fin_l = (orig_l[0] + deltas[-1][0], orig_l[1] + deltas[-1][1], orig_l[2] + deltas[-1][2]) if deltas else orig_l
+                    rig_commits.append({
+                        "handle": ob.name, "new_loc": fin_l, "traj": deltas, "bake_kf": want_kf,
+                        "base_loc": orig_l, "new_rot": rots[-1], "rot_traj": rots,
+                        "frame_start": sf_b, "set_kinematic_playback": want_kf, "save_jolt_rest": True,
+                    })
+                context.extras.setdefault("v300_multiphysics_commits", []).append({
+                    "rigids": rig_commits, "cloths": [], "strands": [], "jolt_meta": meta_clean,
+                })
+        _update_stage(context)
+        return res
+
+    rigids = [o for h in p.get("rigid_objects", ()) if (o := _resolve_obj(context, scene, h)) is not None]
     cloths = [o for h in p.get("cloth_objects", ()) if (o := _resolve_obj(context, scene, h)) is not None and o.type == "MESH"]
     strands = [o for h in p.get("strand_objects", ()) if (o := _resolve_obj(context, scene, h)) is not None]
-    rigids = [o for h in p.get("rigid_objects", ()) if (o := _resolve_obj(context, scene, h)) is not None]
     softs = [o for h in p.get("soft_body_objects", ()) if (o := _resolve_obj(context, scene, h)) is not None and o.type == "MESH"]
-    is_staged = hasattr(context, "track_id") and hasattr(context, "extras")
-    res = _run_coupled_sim_live(scene, cloths, strands, rigids, softs, p, allow_keyframes=not is_staged)
+    cols = [o for h in p.get("colliders", ()) if (o := _resolve_obj(context, scene, h)) is not None and o.type == "MESH"]
+    from .studios.airflow.ops import resolve_scene_airflow_config, run_standalone_airflow_sim
+    is_staged = bool(getattr(context, "track_id", None) is not None and hasattr(context, "extras"))
+    resolver_fn = lambda h: _resolve_obj(context, scene, h)
+    air_cfg = resolve_scene_airflow_config(scene, p.get("airflow"))
+    if not (cloths or strands or rigids or softs):
+        if isinstance(air_cfg, dict) and air_cfg and bool(air_cfg.get("enabled", True)):
+            s_res = run_standalone_airflow_sim(
+                scene,
+                air_cfg,
+                colliders=cols,
+                frames=int(p.get("frames", 16)),
+                start_frame=int(getattr(scene, "frame_current", 1)),
+                resolver=resolver_fn,
+                staged=is_staged,
+            )
+            live_cache_dst = ""
+            if is_staged and isinstance(s_res.get("cache"), dict) and s_res["cache"].get("_stage_commit"):
+                st_c = s_res["cache"].pop("_stage_commit")
+                live_cache_dst = str(st_c.get("dest_path") or "")
+                context.extras["v300_staged_airflow_cache"] = st_c
+                context.extras.setdefault("v300_multiphysics_commits", []).append({
+                    "rigids": [], "cloths": [], "strands": [], "airflow_cache_stage": st_c,
+                })
+            try:
+                from .studios.sim_pipeline.ir import record_simulation_result, sync_ir_from_scene
+                from .studios.sim_pipeline.spec import RESULTS_PROP
+                rec_s, raw_r = record_simulation_result(scene, sync_ir_from_scene(scene), {
+                    "mode": "AIRFLOW_STANDALONE",
+                    "frames": s_res.get("frames_simulated"),
+                    "backend": (s_res.get("backend_used") or s_res.get("backend") or ""),
+                    "cache_path": live_cache_dst or ((s_res.get("cache") or {}).get("path") or ""),
+                })
+                s_res["solve_id"] = rec_s["solve_id"]
+                if is_staged:
+                    context.extras.setdefault("v300_scene_prop_syncs", []).append((RESULTS_PROP, raw_r))
+            except Exception:
+                pass
+            return s_res
+        raise RefusalError(
+            "multiphysics_coupled_sim requires at least one cloth, strand, rigid, soft-body object, or configured/enabled airflow",
+            code="VALIDATION",
+        )
+    arm_ref = p.get("armature")
+    arm_obj = _resolve_obj(context, scene, arm_ref) if isinstance(arm_ref, str) and arm_ref.strip() else None
+    res = _run_coupled_sim_live(
+        scene, cloths, strands, rigids, softs, p,
+        allow_keyframes=not is_staged, arm_obj=arm_obj, resolver=resolver_fn, colliders=cols,
+    )
     rigid_trajs = res.pop("_rigid_trajs", [])
     torn_map = res.pop("_torn_map", {})
     pre_tear_arrs = res.pop("_pre_tear_arrs", {})
+    cloth_baked_frames = res.pop("_cloth_baked_frames", {})
+    air_cache_stage = res.pop("_air_cache_stage", None)
+    live_coupled_dst = str((air_cache_stage or {}).get("dest_path") or "")
+    if live_coupled_dst and isinstance(res.get("coupled_airflow"), dict):
+        res["coupled_airflow"]["cache_path"] = live_coupled_dst
     if is_staged:
-        traj_by_name = {nm: (orig_p, tr) for nm, orig_p, tr in rigid_trajs}
+        traj_by_name = {}
+        for rec in rigid_trajs:
+            nm, orig_p, tr = rec[0], rec[1], rec[2]
+            rots = rec[3] if len(rec) > 3 else None
+            sf_r = rec[4] if len(rec) > 4 else 1
+            bk_r = rec[5] if len(rec) > 5 else bool(p.get("bake_keyframes"))
+            traj_by_name[nm] = (orig_p, tr, rots, sf_r, bk_r)
         rig_commits = []
+        is_jolt = (res.get("solver_mode") == "JOLT")
         for h in p.get("rigid_objects", ()):
             ro = _resolve_obj(context, scene, h)
-            if ro is not None:
-                orig_loc, tr = traj_by_name.get(ro.name, (tuple(ro.location), []))
-                rig_commits.append((h, tuple(ro.location), tr, bool(p.get("bake_keyframes")), orig_loc))
+            if ro is not None and ro.name in traj_by_name:
+                orig_loc, tr, rots, sf_r, bk_r = traj_by_name[ro.name]
+                if rots:
+                    rig_commits.append({
+                        "handle": h, "new_loc": tuple(ro.location), "traj": tr, "bake_kf": bool(bk_r),
+                        "base_loc": orig_loc, "new_rot": rots[-1], "rot_traj": rots,
+                        "frame_start": int(sf_r), "set_kinematic_playback": bool(is_jolt and bk_r),
+                        "save_jolt_rest": bool(is_jolt),
+                    })
+                else:
+                    rig_commits.append((h, tuple(ro.location), tr, bool(bk_r), orig_loc))
         cloth_commits = []
         for h in list(p.get("cloth_objects", ())) + list(p.get("soft_body_objects", ())):
             co = _resolve_obj(context, scene, h)
@@ -428,7 +1164,7 @@ def apply_multiphysics_coupled_sim(context, operation):
                 if arr is None:
                     arr = np.empty(len(co.data.vertices) * 3, dtype=np.float32)
                     mesh_buffers.read_positions(co.data, arr)
-                cloth_commits.append((h, arr, torn_map.get(co.name, ())))
+                cloth_commits.append((h, arr, torn_map.get(co.name, ()), cloth_baked_frames.get(co.name)))
         strand_commits = []
         for h in p.get("strand_objects", ()):
             so = _resolve_obj(context, scene, h)
@@ -436,8 +1172,27 @@ def apply_multiphysics_coupled_sim(context, operation):
                 pts = [(idx_s, [tuple(pt.co) for pt in sp.points])
                        for idx_s, sp in enumerate(so.data.splines) if sp.type == "POLY"]
                 strand_commits.append((h, pts))
+        if air_cache_stage is not None:
+            context.extras["v300_staged_airflow_cache"] = air_cache_stage
         context.extras.setdefault("v300_multiphysics_commits", []).append({
             "rigids": rig_commits, "cloths": cloth_commits, "strands": strand_commits,
+            **({"airflow_cache_stage": air_cache_stage} if air_cache_stage is not None else {}),
         })
+    try:
+        from .studios.sim_pipeline.ir import record_simulation_result, sync_ir_from_scene
+        from .studios.sim_pipeline.spec import RESULTS_PROP
+        rec_m, raw_rm = record_simulation_result(scene, sync_ir_from_scene(scene), {
+            "mode": "COUPLED_MULTIPHYSICS",
+            "frames": res.get("frames_simulated", res.get("frames")),
+            "backend": (res.get("backend") or res.get("backend_used") or ""),
+            "crossings": res.get("ipc_crossing_pairs_final"),
+            "unsolved_steps": res.get("ipc_unsolved_steps"),
+            "cache_path": live_coupled_dst or ((res.get("coupled_airflow") or {}).get("cache_path") or ""),
+        })
+        res["solve_id"] = rec_m["solve_id"]
+        if is_staged:
+            context.extras.setdefault("v300_scene_prop_syncs", []).append((RESULTS_PROP, raw_rm))
+    except Exception:
+        pass
     _update_stage(context)
     return res

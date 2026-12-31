@@ -242,20 +242,59 @@ def recovered_index(folder):
 
 
 OWED = ".owed"   # Beside a chat list whose last save was refused (``mark_owed``).
+INDEX_LOCK = "conversations.lock"   # Serializes concurrent chat-list writes across Angelo processes.
+
+
+def _merge_concurrent_sessions(path, payload):
+    """Merge concurrent chat-list changes under ``INDEX_LOCK``: keep strictly newer on-disk metadata, preserve
+    concurrent additions whose journals exist on disk, and drop stale records whose journals were already deleted."""
+    from . import kept_state
+    raw, state = kept_state.read(path)
+    listed = {}
+    if state == kept_state.OK:
+        parsed_listed, _active, parsed_state = index_records(path.parent, raw, state)
+        if parsed_state == kept_state.OK:
+            listed = parsed_listed
+    sessions_dir = path.parent / "sessions"
+    merged = {}
+    for entry in (payload.get("sessions") or ()):
+        if not (isinstance(entry, dict) and entry.get("id")):
+            continue
+        sid = entry["id"]
+        if kept_state.present(sessions_dir / (sid + ".json")) is False:
+            continue   # Journal already deleted on disk (or sessions/ absent): never resurrect stale metadata.
+        disk_rec = listed.get(sid)
+        if disk_rec is not None and (disk_rec.get("updated") or 0) > (entry.get("updated") or 0):
+            merged[sid] = disk_rec   # Preserve strictly newer metadata written by another process.
+        else:
+            merged[sid] = entry
+    for sid, disk_rec in listed.items():
+        if sid not in merged and kept_state.present(sessions_dir / (sid + ".json")) is True:
+            merged[sid] = disk_rec
+    active = payload.get("active")
+    if active not in merged:
+        active = max(merged.values(), key=lambda r: r.get("updated") or 0, default={}).get("id")
+    return dict(payload, active=active, sessions=list(merged.values()))
 
 
 def write_index(path, payload, refused_at=None):
-    """Write the chat list ``payload`` whole at ``path`` (``shared_replace``): None when written. When refused (on
-    Windows its file held open past the retries) the list is marked owed and the time of the refusal returned, said
-    once (``refused_at``: the last refusal's, None when the last save landed)."""
+    """Write the chat list ``payload`` whole at ``path`` (``shared_replace``) under ``INDEX_LOCK``: None when written.
+    Merges concurrently added sessions from disk under the lock and uses a unique temp filename so parallel Angelo
+    instances never lose each other's chats. When refused (on Windows its file held open past the retries) the list is
+    marked owed and the time of the refusal returned, said once."""
+    import uuid
     owned_paths.require_writable(path)
-    from . import shared_replace
-    temporary = path.with_suffix(".tmp")
+    from . import connections, shared_replace
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
     try:
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=False, allow_nan=False)
-        shared_replace.replace(temporary, path)
+        with connections.metadata_lock(path.parent, INDEX_LOCK):
+            merged = _merge_concurrent_sessions(path, payload)
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(merged, handle, ensure_ascii=False, allow_nan=False)
+                handle.flush()
+                os.fsync(handle.fileno())
+            shared_replace.replace(temporary, path)
     except OSError as error:
         shared_replace.discard(temporary)
         if refused_at is None:

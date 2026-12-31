@@ -31,12 +31,13 @@ from i18n import catalogs, languages, po, pseudo, scan, sources, workflow  # noq
 
 def scan_modules(names=None, everything=False):
     findings = []
-    for path in sorted(sources.ADDON.glob("*.py")):
-        if names and path.stem not in names:
+    for path in sorted(sources.ADDON.rglob("*.py")):
+        rel = path.relative_to(sources.ADDON).with_suffix("").as_posix()
+        if names and rel not in names and path.stem not in names:
             continue
-        if not names and not everything and path.stem not in sources.UI_MODULES:
+        if not names and not everything and rel not in sources.UI_MODULES:
             continue
-        found, _ = scan.scan(path.read_text(encoding="utf-8"), path.name, net=path.stem in sources.UI_MODULES)
+        found, _ = scan.scan(path.read_text(encoding="utf-8"), f"{rel}.py", net=rel in sources.UI_MODULES)
         findings += found
     for relative in sources.STARTUP_FILES:
         path = sources.ROOT / relative

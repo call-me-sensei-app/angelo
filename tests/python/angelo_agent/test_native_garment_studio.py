@@ -82,7 +82,7 @@ class GarmentStudioSpecAndSchemaTests(unittest.TestCase):
         self.assertEqual(affected_references(op_create), (OBJ_BODY, OBJ_ARM))
         self.assertEqual(written_references(op_create), ())
         deps_c = resource_dependencies(op_create)
-        self.assertEqual(deps_c["creates"], ["object", "mesh"])
+        self.assertEqual(deps_c["creates"], ["object", "mesh", "material"])
         work_c = estimated_work(op_create)
         self.assertGreater(work_c["faces"], 200)
 
@@ -323,7 +323,7 @@ class GarmentStudioCardTests(unittest.TestCase):
         for rtl in (False, True):
             with self.subTest(rtl=rtl), mock.patch.object(ui_text, "is_rtl", lambda: rtl):
                 plan = card.layout(VIEW, 1280, 800, 1.0, kit.UiState())
-                self.assertLessEqual(plan.card[3], 535.0, "Collapsed card too tall: %.1f" % plan.card[3])
+                self.assertLessEqual(plan.card[3], 625.0, "Collapsed card too tall: %.1f" % plan.card[3])   # Kit rhythm (4.1.0): groups breathe; well inside 800.
                 self.assertGreaterEqual(plan.card[0], 0.0)
                 self.assertLessEqual(plan.card[0] + plan.card[2], 1280.0)
                 actions = plan.hit_actions()

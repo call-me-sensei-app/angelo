@@ -56,6 +56,11 @@ from .shape_key_ops import _require_private_keys
 from .ui_text import rpt_, n_
 from .display_text import Text, error_message
 
+_ROBUST_WEIGHT_KEYS = (
+    "inpaint_mode", "anatomy_guard", "transfer_mask", "inpaint_mask",
+    "invert_transfer_mask", "invert_inpaint_mask",
+    "inpaint_threshold", "max_distance", "max_normal_angle", "smooth_strength",
+)
 _LAST_MULTI_RECEIPT = {}
 
 
@@ -76,19 +81,15 @@ def _check_not_linked(obj, label):
 def _read_garment_studio_meta(g_obj):
     raw = (
         (g_obj.data.get("angelo_garment_pattern") if g_obj.data else None)
-        or g_obj.get("angelo_garment_pattern")
-        or g_obj.get("angelo_garment_studio")
+        or g_obj.get("angelo_garment_pattern") or g_obj.get("angelo_garment_studio")
     )
     if isinstance(raw, str) and raw.strip():
         try:
             data = json.loads(raw)
-            if isinstance(data, dict):
-                return data
+            return data if isinstance(data, dict) else {}
         except (ValueError, TypeError):
-            pass
-    elif isinstance(raw, dict):
-        return dict(raw)
-    return {}
+            return {}
+    return dict(raw) if isinstance(raw, dict) else {}
 
 
 def _resolve_layer_spec(idx, garment_count, layer_orders, fabric_presets, studio_meta, auto_order=None):
@@ -141,6 +142,7 @@ def run_multilayer_refit(
     tag_spring_chains=False,
     drape_mode="STANDARD",
     anisotropic_grain=True,
+    weight_kwargs=None,
 ):
     """Run simultaneous multi-layer alignment, coupled XPBD drape, geodesic weights, and spring tagging."""
     import numpy as np
@@ -222,9 +224,10 @@ def run_multilayer_refit(
             seams_raw = () if studio_meta.get("seams_welded") else studio_meta.get("seam_pairs", ())
             seam_arr = None
             if seams_raw:
-                s_np = np.asarray(seams_raw, dtype=np.int32).reshape(-1, 2)
-                ok = (s_np[:, 0] >= 0) & (s_np[:, 0] < len(g_world)) & (s_np[:, 1] >= 0) & (s_np[:, 1] < len(g_world))
-                seam_arr = s_np[ok]
+                from .garment_darts import normalize_seam_pair_entry
+                s_norm = [n[:2] for p in seams_raw for n in (normalize_seam_pair_entry(p),) if n is not None]
+                s_np = np.asarray(s_norm, dtype=np.int32).reshape(-1, 2) if s_norm else np.zeros((0, 2), dtype=np.int32)
+                seam_arr = s_np[(s_np[:, 0] >= 0) & (s_np[:, 0] < len(g_world)) & (s_np[:, 1] >= 0) & (s_np[:, 1] < len(g_world))]
             solidify_mm = garment_solidify_inward_m(g_obj) * 1000.0
             eff_clear = (float(clearance_mm) + solidify_mm) if clearance_mm is not None else (
                 (FABRIC_LIBRARY[preset].clearance_mm + solidify_mm) if solidify_mm > 0.0 else None
@@ -249,15 +252,19 @@ def run_multilayer_refit(
             layer_gap_mm=layer_gap_mm, self_collision=self_collision,
         )
 
-        # Build BodyWeightContext ONCE and share across all garments (Nx speedup!).
+        # Build reusable weight context ONCE and share across all garments (Nx speedup!).
+        use_robust_w = str(weight_transfer_mode or "GEODESIC").upper() == "ROBUST_INPAINT"
         shared_wctx = (
             BodyWeightContext(body_obj, arm, k_work=max(8, int(max_bone_influences) * 2))
-            if (transfer_weights and len(garments) > 0) else None
+            if (transfer_weights and len(garments) > 0 and not use_robust_w) else None
         )
+        shared_psrc = None
+        if transfer_weights and len(garments) > 0 and use_robust_w:
+            from .weight_inpaint_blender import PreparedSource
+            shared_psrc = PreparedSource(body_obj, armature_obj=arm)
 
         snaps = [(g_obj, snapshot_garment_full(g_obj)) for g_obj in garments]
-        weight_receipts = []
-        spring_receipts = []
+        weight_receipts, spring_receipts, w_extra = [], [], dict(weight_kwargs or {})
         try:
             for (g_obj, orig_to_cache, g_edges, cloth_mask, rigid_islands, eff_pins), solved in zip(meta, solved_list):
                 _write_world_verts_to_garment(g_obj, solved)
@@ -265,20 +272,16 @@ def run_multilayer_refit(
                 if transfer_weights:
                     w_res = repaint_garment_weights(
                         body_obj, g_obj, arm,
-                        smooth_iters=weight_smooth_iters,
-                        preserve_rigid_islands=preserve_rigid_islands,
-                        max_influences=max_bone_influences,
-                        cloth_mask=cloth_mask, rigid_islands=rigid_islands,
-                        garment_world_co=solved, pin_groups=eff_pins,
-                        weight_transfer_mode=weight_transfer_mode,
-                        body_ctx=shared_wctx,
+                        smooth_iters=weight_smooth_iters, preserve_rigid_islands=preserve_rigid_islands,
+                        max_influences=max_bone_influences, cloth_mask=cloth_mask, rigid_islands=rigid_islands,
+                        garment_world_co=solved, pin_groups=eff_pins, weight_transfer_mode=weight_transfer_mode,
+                        body_ctx=shared_wctx, prepared_source=shared_psrc, **w_extra,
                     )
                     weight_receipts.append({"garment": g_obj.name, **w_res})
                 if tag_spring_chains:
                     _near, _norm, sd = body_query(solved)
                     sw, s_meta = compute_spring_bone_overhang(solved, g_edges, sd, cloth_mask=cloth_mask)
                     spring_receipts.append({"garment": g_obj.name, **s_meta, **write_spring_hem_group(g_obj, sw)})
-            # Layer receipts are sorted inside out. Explicit choices follow the input mesh order.
             for garment, layer, explicit in zip(garments, layer_inputs, fabric_presets):
                 if explicit and explicit != "AUTO":
                     remember_fabric(garment, layer.fabric_preset)
@@ -328,32 +331,28 @@ def apply_cloth_refit_multilayer(context, obj, operation):
         extra_objs.append(g_obj)
 
     all_garments = [obj] + extra_objs
+    w_extra = {k: params[k] for k in _ROBUST_WEIGHT_KEYS if k in params}
+    for mk in ("transfer_mask", "inpaint_mask"):
+        if mk in w_extra and w_extra[mk] is None:
+            w_extra[mk] = ""
     try:
         res = run_multilayer_refit(
-            all_garments, body_obj,
-            source_body=src_body, armature_obj=arm_obj,
-            layer_orders=params["layer_orders"],
-            fabric_presets=params["fabric_presets"],
-            align_mode=params["align_mode"],
-            match_rest_pose=params["match_rest_pose"],
-            layer_gap_mm=params["layer_gap_mm"],
-            clearance_mm=params.get("clearance_mm"),
-            ease_mm=params.get("ease_mm", 0.0),
-            hem_offset_mm=params.get("hem_offset_mm", 0.0),
-            pin_groups=params.get("pin_groups") or (),
-            sim_steps=params["sim_steps"],
-            variant_seed=params["variant_seed"],
-            self_collision=params["self_collision"],
-            transfer_weights=params["transfer_weights"],
-            weight_transfer_mode=params["weight_transfer_mode"],
+            all_garments, body_obj, source_body=src_body, armature_obj=arm_obj,
+            layer_orders=params["layer_orders"], fabric_presets=params["fabric_presets"],
+            align_mode=params["align_mode"], match_rest_pose=params["match_rest_pose"],
+            layer_gap_mm=params["layer_gap_mm"], clearance_mm=params.get("clearance_mm"),
+            ease_mm=params.get("ease_mm", 0.0), hem_offset_mm=params.get("hem_offset_mm", 0.0),
+            pin_groups=params.get("pin_groups") or (), sim_steps=params["sim_steps"],
+            variant_seed=params["variant_seed"], self_collision=params["self_collision"],
+            transfer_weights=params["transfer_weights"], weight_transfer_mode=params["weight_transfer_mode"],
             weight_smooth_iters=params["weight_smooth_iters"],
             preserve_rigid_islands=params["preserve_rigid_islands"],
-            max_bone_influences=params["max_bone_influences"],
-            tag_spring_chains=params["tag_spring_chains"],
+            max_bone_influences=params["max_bone_influences"], tag_spring_chains=params["tag_spring_chains"],
+            weight_kwargs=w_extra,
         )
     except OverflowError as err:
         raise RefusalError("cloth_refit_multilayer: %s" % err, code="LIMIT_EXCEEDED") from err
-    except ValueError as err:
+    except (ValueError, RuntimeError) as err:
         raise RefusalError("cloth_refit_multilayer: %s" % err, code="VALIDATION") from err
 
     _update_stage(context)
@@ -428,6 +427,8 @@ class ANGELO_OT_cloth_refit_multilayer(bpy.types.Operator):
     self_collision: bpy.props.BoolProperty(name="Self-Collision", default=True)
     transfer_weights: bpy.props.BoolProperty(name="Transfer Weights", default=True)
     weight_transfer_mode: bpy.props.StringProperty(name="Weight Mode", default="GEODESIC")
+    inpaint_mode: bpy.props.StringProperty(name="Inpaint Mode", default="POINT")
+    anatomy_guard: bpy.props.StringProperty(name="Anatomy Guard", default="AUTO")
     weight_smooth_iters: bpy.props.IntProperty(name="Weight Smooth", default=4, min=0, max=20)
     preserve_rigid_islands: bpy.props.BoolProperty(name="Preserve Rigid Trim", default=True)
     max_bone_influences: bpy.props.IntProperty(name="Max Bone Influences", default=4, min=0, max=MAX_BONE_INFLUENCES)
@@ -452,20 +453,20 @@ class ANGELO_OT_cloth_refit_multilayer(bpy.types.Operator):
             for lo in orders:
                 if lo < LAYER_ORDER_MIN or lo > LAYER_ORDER_MAX:
                     raise ValueError(Text(n_("Layer order {lo} out of range [{mn}, {mx}]"), lo=lo, mn=LAYER_ORDER_MIN, mx=LAYER_ORDER_MAX))
-            # Retain blank slots so a choice for an outer layer cannot overwrite an inner mesh.
             presets = tuple(s.strip().upper() or None for s in self.fabric_presets.split(","))
             for p in presets:
                 if p and p != "AUTO" and p not in FABRIC_PRESETS:
                     raise ValueError(Text(n_("Unknown fabric preset '{preset}'"), preset=p))
+            w_kw = {"inpaint_mode": self.inpaint_mode, "anatomy_guard": self.anatomy_guard}
             res = run_multilayer_refit(
                 garments, body, layer_orders=orders, fabric_presets=presets, align_mode=amode,
                 match_rest_pose=self.match_rest_pose, layer_gap_mm=self.layer_gap_mm, sim_steps=self.sim_steps,
                 variant_seed=self.variant_seed, self_collision=self.self_collision, transfer_weights=self.transfer_weights,
                 weight_transfer_mode=wmode, weight_smooth_iters=self.weight_smooth_iters,
                 preserve_rigid_islands=self.preserve_rigid_islands, max_bone_influences=self.max_bone_influences,
-                tag_spring_chains=self.tag_spring_chains,
+                tag_spring_chains=self.tag_spring_chains, weight_kwargs=w_kw,
             )
-        except (ValueError, OverflowError, card_scene.Refused, RefusalError) as err:
+        except (ValueError, OverflowError, RuntimeError, card_scene.Refused, RefusalError) as err:
             self.report({"ERROR"}, error_message(err))
             return {"CANCELLED"}
         _LAST_MULTI_RECEIPT.clear()

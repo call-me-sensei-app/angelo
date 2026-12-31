@@ -292,7 +292,11 @@ class EngineExportCard(kit.BaseCard):
         if self.file_name:
             if self.report.get("format") == "PROCEDURAL":
                 return iface_("Saved {file} with the active take and runtime source.", file=self.file_name)
-            if self.report.get("format") in ("VRM", "VRM0"):
+            if self.report.get("format") in ("VRM", "VRM0", "VRMA"):
+                if self.report.get("format") == "VRMA":
+                    if self.report.get("verified") is True and self.report.get("verdict") != "errors":
+                        return iface_("Saved {file} as verified VRM Animation (.vrma).", file=self.file_name)
+                    return iface_("Saved {file} as VRM Animation (.vrma).", file=self.file_name)
                 ver = "1.0" if self.report.get("format") == "VRM" else "0.x"
                 if self.report.get("verified") is True and self.report.get("verdict") != "errors":
                     return iface_("Saved {file} as verified VRM {ver}.", file=self.file_name, ver=ver)
@@ -303,8 +307,13 @@ class EngineExportCard(kit.BaseCard):
         return iface_(PARTLY_PUBLISHED if self.report.get("published") else UNPUBLISHED)
 
     def _title(self):
+        fmt = self.report.get("format")
+        tgt = self.report.get("target")
+        if fmt in ("VRM", "VRM0", "VRMA") and tgt not in DISPLAY:
+            label = "VRM Animation" if fmt == "VRMA" else ("VRM 1.0" if fmt == "VRM" else "VRM 0.x")  # i18n: format names
+            return iface_(FAILED_TITLE if self.report["verdict"] == "failed" else TITLE, engine=label)
         return iface_(FAILED_TITLE if self.report["verdict"] == "failed" else TITLE,
-                      engine=DISPLAY[self.report["target"]])
+                      engine=DISPLAY[tgt])
 
     def version(self):
         return (self.notes_open, self.copied)
@@ -339,6 +348,8 @@ class EngineExportCard(kit.BaseCard):
         if not found and self.report.get("verified") is True:
             if self.report.get("format") == "PROCEDURAL":
                 label = n_("Verified the archive and motion data. Follow README.txt to bind the player to your rig.")
+            elif self.report.get("format") == "VRMA":
+                label = n_("Verified VRMA 1.0 binary container, humanoid animation tracks, expressions and LookAt.")
             elif self.report.get("format") in ("VRM", "VRM0"):
                 label = n_("Verified VRM binary container, humanoid bone mapping, expressions, MToon shaders and spring bones.")
             else:

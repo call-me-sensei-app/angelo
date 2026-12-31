@@ -56,6 +56,7 @@ from .studios.vfx_matchmove import spec as _vfxm
 from .studios.vfx_shot import spec as _vfx
 from .studios.vram_relink import spec as _vram
 from .studios.weathering import spec as _wthr
+from . import action_v410_registry as _v410
 
 V400_SCHEMAS = {
     **_sim.SIM_CACHE_SCHEMAS,
@@ -106,6 +107,7 @@ V400_SCHEMAS = {
     **_vfx.VFX_SHOT_SCHEMAS,
     **_crowd.CROWD_STUDIO_SCHEMAS,
     **_paint.PAINTERLY_STUDIO_SCHEMAS,
+    **_v410.V410_SCHEMAS,
 }
 V400_CREATE_KINDS = frozenset()
 V400_CREATES = {}
@@ -157,6 +159,7 @@ V400_SCENE_KINDS = (
     | set(_vfx.VFX_SHOT_SCENE_KINDS)
     | set(_crowd.CROWD_STUDIO_SCENE_KINDS)
     | set(_paint.PAINTERLY_STUDIO_SCENE_KINDS)
+    | set(_v410.V410_SCENE_KINDS)
 )
 V400_MUTATIONS = {
     **_sim.SIM_CACHE_MUTATIONS,
@@ -207,6 +210,7 @@ V400_MUTATIONS = {
     **_vfx.VFX_SHOT_MUTATIONS,
     **_crowd.CROWD_STUDIO_MUTATIONS,
     **_paint.PAINTERLY_STUDIO_MUTATIONS,
+    **_v410.V410_MUTATIONS,
 }
 V400_NOTES = {
     **_sim.SIM_CACHE_NOTES,
@@ -257,6 +261,7 @@ V400_NOTES = {
     **_vfx.VFX_SHOT_NOTES,
     **_crowd.CROWD_STUDIO_NOTES,
     **_paint.PAINTERLY_STUDIO_NOTES,
+    **_v410.V410_NOTES,
 }
 V400_GEOMETRY_KEEPS = (
     set(_sim.SIM_CACHE_GEOMETRY_KEEPS)
@@ -307,19 +312,26 @@ V400_GEOMETRY_KEEPS = (
     | set(_vfx.VFX_SHOT_GEOMETRY_KEEPS)
     | set(_crowd.CROWD_STUDIO_GEOMETRY_KEEPS)
     | set(_paint.PAINTERLY_STUDIO_GEOMETRY_KEEPS)
+    | set(_v410.V410_GEOMETRY_KEEPS)
 )
 
 _GNM_EXISTING_HEAD_OPS = frozenset({
     "UPDATE_IDENTITY", "SET_EXPRESSION", "BRIDGE_OPENXR_ARKIT", "STITCH_NECK_SEAM", "VIDEO_FACE_CAPTURE",
+    "STABILIZE_FACE", "BAKE_SKIN_PBR", "EDIT_SLIDERS_MM", "HISTORY_REVERT", "INSPECT_HEAD",
+    "GROOM_FACIAL_HAIR",
 })
 
 _READ_ONLY_V400_OPS = frozenset({
     ("sim_cache_manage", "INSPECT"),
     ("sim_cache_manage", "VERIFY"),
     ("gnm_head_studio", "PACK_STATUS"),
+    ("gnm_head_studio", "LIST_SLIDERS"),
+    ("gnm_head_studio", "INSPECT_HEAD"),
     ("char_foot_contact", "INSPECT"),
     ("hair_dynamics_sim", "INSPECT"),
     ("pose_library_ops", "LIST"),
+    ("pose_library_ops", "SEARCH_BANK"),
+    ("pose_library_ops", "INSPECT_POSE"),
     ("treegen_studio", "CATALOG"),
     ("print_prep_ops", "FASTENER_SPEC"),
     ("dcc_parity_tools", "CUTTER_LIST"),
@@ -380,6 +392,7 @@ _READ_ONLY_V400_OPS = frozenset({
     ("gsplat_studio_ops", "DIAGNOSE"),
     ("puppet_25d_ops", "INSPECT"),
     ("rig_anim_studio_ops", "INSPECT"),
+    ("rig_anim_studio_ops", "SECONDARY_CHAIN_INSPECT"),
     ("gsplat_rig_ops", "INSPECT"),
     ("weathering_ops", "INSPECT"),
     ("weathering_ops", "DIAGNOSE"),
@@ -407,19 +420,20 @@ _READ_ONLY_V400_OPS = frozenset({
     ("crowd_studio_ops", "INSPECT"),
     ("painterly_studio_ops", "INSPECT"),
     ("painterly_studio_ops", "ESTIMATE"),
-})
+}) | _v410.V410_READ_ONLY_OPS
 
 # Canonical per-kind reference specification shared by v400_references, staging, commit hooks & read-only dispatch.
 # Tuple format: (scalar_keys, list_keys, dict_list_field_pairs)
 V400_REF_SPECS = {
     "fluid_whitewater_sim": (("liquid_object",), (), ()),
+    "fluid_vdb_sequence": (("liquid_object",), (), ()),
     "gnm_head_studio": (("body_object",), (), ()),
     "char_foot_contact": (("target_object", "armature", "floor_object"), (), ()),
     "hair_dynamics_sim": (("groom_object", "surface_object", "collider_object"), ("collider_objects",), ()),
     "dcc_parity_tools": (("target_object", "cutter"), ("target_objects",), ()),
     "vat_livelink_ops": (("target_object",), ("target_objects",), ()),
     "print_prep_ops": (("target_object",), ("target_objects",), ()),
-    "pose_library_ops": (("armature",), (), ()),
+    "pose_library_ops": (("armature", "partner_armature"), (), ()),
     "arch_interior_suite": ((), ("cutaway_walls",), ()),
     "camera_studio_ops": (("camera_object", "target_object"), ("target_objects",), ()),
     "game_ready_pipeline": (("source", "target_object"), (), ()),
@@ -442,8 +456,8 @@ V400_REF_SPECS = {
     "lookdev_turntable_ops": (("target_object",), ("target_objects",), ()),
     "shader_translate_ops": (("target_object",), (), ()),
     "gsplat_studio_ops": (("target_object",), (), ()),
-    "puppet_25d_ops": (("target_object", "body_object", "body_armature", "camera_object"), (), ()),
-    "rig_anim_studio_ops": (("armature", "target_mesh", "posed_target_mesh", "pin_target_object", "camera_object", "curve_object"), (), ()),
+    "puppet_25d_ops": (("target_object", "body_object", "body_armature", "camera_object", "hair_object", "eye_object"), ("linked_objects",), ()),
+    "rig_anim_studio_ops": (("armature", "target_mesh", "posed_target_mesh", "pin_target_object", "camera_object", "curve_object", "body_object"), (), ()),
     "gsplat_rig_ops": (("target_object", "source_mesh"), (), ()),
     "weathering_ops": (("ground_object",), ("target_objects", "contact_objects", "scatter_assets"), ()),
     "motion_ref_deck_ops": ((), (), ()),
@@ -462,6 +476,7 @@ V400_REF_SPECS = {
     ),
     "crowd_studio_ops": (("crowd", "surface", "path", "focus", "cull_camera"), ("goals",), ()),
     "painterly_studio_ops": (("target_object", "terrain_object", "sun_object"), ("target_objects", "water_objects", "flow_curves"), ()),
+    **_v410.V410_REF_SPECS,
 }
 
 _ALL_V400_SCALAR_REF_KEYS = (
@@ -472,6 +487,7 @@ _ALL_V400_SCALAR_REF_KEYS = (
     "source_object", "driven_object", "cutter_object", "gp_object", "proxy_object", "reference_object",
     "target_mesh", "posed_target_mesh", "pin_target_object", "curve_object",
     "crowd", "surface", "path", "focus", "cull_camera",
+    "facial_mesh", "subject_object",
 )
 
 _OWN_STAGED_HOOK_KINDS = frozenset({"fluid_whitewater_sim", "fluid_vdb_sequence"})
@@ -515,6 +531,11 @@ def resolve_v400_operation_refs(operation, resolve_fn):
         for m_dk in ("actor_targets", "actor_face_targets"):
             if isinstance(margs.get(m_dk), dict):
                 margs[m_dk] = {k: _remap(v) for k, v in margs[m_dk].items()}
+    if kind == "flex_folds_ops" and isinstance(params.get("zone"), dict):
+        z_dict = params["zone"]
+        if isinstance(z_dict.get("proximity_target"), str) and z_dict["proximity_target"].strip():
+            z_dict["proximity_target"] = _remap(z_dict["proximity_target"])
+    _v410.remap_v410_extra_refs(kind, params, _remap)
     if op_copy.get("target"):
         op_copy["target"] = _remap(op_copy["target"])
     return op_copy
@@ -535,14 +556,28 @@ def v400_spec_rules():
             raise ValueError("sim_cache_manage RELOCATE requires target_dir")
 
     def _canon_gnm(result, _raw):
+        from .studios.gnm_head.sliders_spec import validate_keep_sliders, validate_sliders_mm
+
         p = result["parameters"]
         op = p.get("operation")
         if op == "STITCH_NECK_SEAM" and not p.get("body_object"):
             raise ValueError("gnm_head_studio STITCH_NECK_SEAM requires body_object")
         if op == "PHOTO_TO_HEAD":
             lms = p.get("landmarks_2d") or []
+            has_p = bool(str(p.get("photo_path") or "").strip()) or bool([s for s in (p.get("photo_paths") or ()) if str(s or "").strip()])
             if lms and len(lms) < 6:
                 raise ValueError("gnm_head_studio PHOTO_TO_HEAD requires at least 6 2D landmarks when landmarks_2d is provided")
+            if not has_p and len(lms) < 6:
+                raise ValueError("gnm_head_studio PHOTO_TO_HEAD requires photo_path, photo_paths, or at least 6 landmarks_2d")
+        if op == "BAKE_SKIN_PBR":
+            has_p = bool(str(p.get("photo_path") or "").strip()) or bool([s for s in (p.get("photo_paths") or ()) if str(s or "").strip()])
+            if not has_p:
+                raise ValueError("gnm_head_studio BAKE_SKIN_PBR requires photo_path or photo_paths")
+        if op == "EDIT_SLIDERS_MM":
+            if p.get("sliders_mm") is not None:
+                validate_sliders_mm(p.get("sliders_mm"))
+            if p.get("keep_sliders"):
+                validate_keep_sliders(p.get("keep_sliders"))
 
     def _canon_dcc(result, _raw):
         p = result["parameters"]
@@ -563,6 +598,8 @@ def v400_spec_rules():
         op = p.get("operation")
         if op in {"SAVE_POSE", "SAVE_CLIP", "APPLY_BLEND", "DELETE"} and not p.get("entry_name"):
             raise ValueError(f"pose_library_ops {op} requires entry_name")
+        if op == "APPLY_BANK" and not p.get("pose_id") and p.get("random_seed") is None:
+            raise ValueError("pose_library_ops APPLY_BANK requires pose_id or random_seed")
         if op in {"SAVE_CLIP", "SECONDARY_OVERLAP"} and int(p.get("frame_end", 24)) < int(p.get("frame_start", 1)):
             raise ValueError(f"pose_library_ops {op} requires frame_end >= frame_start")
 
@@ -733,6 +770,11 @@ def v400_spec_rules():
             raise ValueError("puppet_25d_ops BAKE_TURN_PREVIEW requires frame_end >= frame_start")
         if op in {"EXPORT_PSD", "DECOMPOSE_IMAGE"} and p.get("output_path") and not str(p["output_path"]).lower().endswith(".psd"):
             raise ValueError(f"puppet_25d_ops {op} output_path must end with .psd")
+        if op == "SETUP_CAMERA_FLATTEN" and str(p.get("region_mode") or "").upper() == "CUSTOM_VGROUP" and not p.get("mask_vertex_group"):
+            raise ValueError("puppet_25d_ops SETUP_CAMERA_FLATTEN with region_mode=CUSTOM_VGROUP requires mask_vertex_group")
+        if p.get("profile_fade_start_deg") is not None and p.get("profile_fade_end_deg") is not None:
+            if float(p["profile_fade_end_deg"]) <= float(p["profile_fade_start_deg"]):
+                raise ValueError("puppet_25d_ops profile_fade_end_deg must be strictly greater than profile_fade_start_deg")
         if p.get("psd_path") and not str(p["psd_path"]).lower().endswith(".psd"):
             raise ValueError("puppet_25d_ops psd_path must end with .psd")
 
@@ -754,6 +796,13 @@ def v400_spec_rules():
             raise ValueError("rig_anim_studio_ops SKIN_LAYER_SET requires layer_name")
         if op in {"SHOT_SCULPT_RETIME", "SHOT_SCULPT_REMOVE"} and not p.get("sculpt_name"):
             raise ValueError(f"rig_anim_studio_ops {op} requires sculpt_name")
+        if op == "SECONDARY_CHAIN_BUILD" and not p.get("target_mesh"):
+            raise ValueError("rig_anim_studio_ops SECONDARY_CHAIN_BUILD requires an explicit target_mesh")
+        if op == "SECONDARY_CHAIN_REMOVE":
+            if not p.get("armature"):
+                raise ValueError("rig_anim_studio_ops SECONDARY_CHAIN_REMOVE requires an explicit armature")
+            if not p.get("target_mesh") and not bool(p.get("remove_all", False)):
+                raise ValueError("rig_anim_studio_ops SECONDARY_CHAIN_REMOVE requires target_mesh (or explicit remove_all=True)")
         if op == "STICKY_PIN_APPLY" and str(p.get("sticky_op", "APPLY")).upper() in {"RETIME", "REMOVE"} and not p.get("sculpt_name"):
             raise ValueError(f"rig_anim_studio_ops STICKY_PIN_APPLY {p.get('sticky_op')} requires sculpt_name")
         if op == "SHOT_SCULPT_CAPTURE":
@@ -823,8 +872,15 @@ def v400_spec_rules():
             raise ValueError("motion_ref_deck_ops EXPORT_FRAMES requires output_path")
         if op == "BOARD_EDIT" and str(p.get("board_action") or "").upper() == "RENAME" and not str(p.get("board_name") or "").strip():
             raise ValueError("motion_ref_deck_ops BOARD_EDIT RENAME requires board_name")
-        if op == "ANNOTATE" and str(p.get("annot_action") or "ADD").upper() == "ADD" and not p.get("points"):
-            raise ValueError("motion_ref_deck_ops ANNOTATE ADD requires points")
+        if op == "ANNOTATE":
+            aact = str(p.get("annot_action") or "ADD").upper()
+            if aact == "ADD":
+                if not p.get("points"):
+                    raise ValueError("motion_ref_deck_ops ANNOTATE ADD requires points")
+                if str(p.get("tool") or "").upper() == "TEXT" and not str(p.get("text") or "").strip():
+                    raise ValueError("motion_ref_deck_ops ANNOTATE ADD with tool='TEXT' requires non-empty text")
+            elif aact in ("REMOVE", "UPDATE") and not str(p.get("annot_id") or "").strip():
+                raise ValueError(f"motion_ref_deck_ops ANNOTATE {aact} requires annot_id")
         if p.get("in_frame") is not None and p.get("out_frame") is not None and int(p["out_frame"]) < int(p["in_frame"]):
             raise ValueError("motion_ref_deck_ops requires out_frame >= in_frame")
 
@@ -939,6 +995,26 @@ def v400_spec_rules():
             if int(a.get("frame_end", 72)) < int(a.get("frame_start", 1)):
                 raise ValueError("painterly_studio_ops animate requires frame_end >= frame_start")
 
+    def _canon_proc_motion(result, _raw):
+        p = result["parameters"]
+        op = str(p.get("operation") or "").upper()
+        if op == "APPLY_BANK_CLIP" and not str(p.get("clip_id") or "").strip():
+            raise ValueError("proc_motion_ops APPLY_BANK_CLIP requires clip_id")
+        if op == "COMPOSE_TRAVERSAL" and not (p.get("segments") or ()):
+            raise ValueError("proc_motion_ops COMPOSE_TRAVERSAL requires at least one segment")
+        if op == "COMPOSE_GESTURE" and not (p.get("events") or ()):
+            raise ValueError("proc_motion_ops COMPOSE_GESTURE requires at least one gesture event")
+        if op == "SOLVE_SPARSE_POSES" and len(p.get("key_frames") or ()) < 3:
+            raise ValueError("proc_motion_ops SOLVE_SPARSE_POSES requires at least 3 key_frames")
+
+    def _canon_cine_camera(result, _raw):
+        p = result["parameters"]
+        fs, fe = p.get("frame_start"), p.get("frame_end")
+        if fs is not None and fe is not None and int(fe) < int(fs):
+            raise ValueError("cine_camera_ops requires frame_end >= frame_start")
+        if p.get("arm") and (p.get("passes") or ()):
+            raise ValueError("cine_camera_ops cannot combine spherical arm with mid-shot support passes")
+
     return {
         "sim_cache_manage": _canon_sim_cache,
         "gnm_head_studio": _canon_gnm,
@@ -977,6 +1053,10 @@ def v400_spec_rules():
         "vfx_shot_ops": _canon_vfx_shot,
         "crowd_studio_ops": _canon_crowd_studio,
         "painterly_studio_ops": _canon_painterly,
+        "flex_folds_ops": _v410._ff.canonical_flex_folds_ops,
+        "vrm_studio_ops": _v410._vrm.canonical_vrm_studio_ops,
+        "proc_motion_ops": _canon_proc_motion,
+        "cine_camera_ops": _canon_cine_camera,
         **_cadrem.cad_bim_remodel_spec_rules(),
         **_subdc.subd_cage_spec_rules(),
     }
@@ -992,6 +1072,16 @@ def v400_references(operation):
     for k in scalars:
         v = p.get(k)
         if isinstance(v, str) and v.strip():
+            vs = v.strip()
+            if kind == "puppet_25d_ops" and k == "camera_object" and vs.upper() == "ACTIVE":
+                continue
+            # Read-only coupling to .usdc-cached MeshSequenceCache APIC liquids (which intentionally omit exact
+            # object_revision) may pass a plain liquid name without read_set; handles/aliases still declare normally.
+            if k == "liquid_object" and not vs.startswith("$") and not vs.startswith("scn:"):
+                if kind == "fluid_vdb_sequence" or (
+                    kind == "fluid_whitewater_sim" and str(p.get("bubble_mode") or "").upper() == "SURFACE_BUBBLES"
+                ):
+                    continue
             refs.append(v)
     for k in lists:
         for v in p.get(k) or ():
@@ -1001,10 +1091,24 @@ def v400_references(operation):
         for entry in p.get(dk) or ():
             if isinstance(entry, dict) and isinstance(entry.get(subk), str) and entry[subk].strip():
                 refs.append(entry[subk])
-    if kind == "body_jiggle_ops":
+    if kind in ("body_jiggle_ops", "puppet_25d_ops"):
         op_tgt = operation.get("target")
         if isinstance(op_tgt, str) and op_tgt.strip() and not op_tgt.startswith("scn:") and op_tgt not in refs:
             refs.append(op_tgt)
+    if kind == "flex_folds_ops":
+        z_dict = p.get("zone")
+        if isinstance(z_dict, dict):
+            pt = z_dict.get("proximity_target")
+            if isinstance(pt, str) and pt.strip() and pt not in refs:
+                refs.append(pt)
+    if kind == "hair_dynamics_sim":
+        from .studios.airflow.spec import collect_airflow_references
+        for r in collect_airflow_references(p.get("airflow")):
+            if r not in refs:
+                refs.append(r)
+    for extra_ref in _v410.extract_v410_extra_refs(kind, operation):
+        if extra_ref not in refs:
+            refs.append(extra_ref)
     return refs
 
 
@@ -1013,14 +1117,31 @@ def v400_written_extra(operation):
     p = operation.get("parameters", {})
     op = str(p.get("operation", "")).upper()
     if kind == "gnm_head_studio":
+        if (kind, op) in _READ_ONLY_V400_OPS:
+            return []
         out = []
         if op == "UPDATE_BODY":
             bn = p.get("body_object") or p.get("head_name") or "Angelo_GNM_Body"
             if isinstance(bn, str) and bn.strip():
                 out.append(bn)
                 out.append(f"{bn}_Rig")
-        elif op in _GNM_EXISTING_HEAD_OPS and isinstance(p.get("head_name"), str) and p["head_name"].strip():
-            out.append(p["head_name"])
+        elif op in _GNM_EXISTING_HEAD_OPS:
+            raw_hn = p.get("head_name")
+            raw_bn = p.get("body_object")
+            use_body = (
+                op in {"SET_EXPRESSION", "BRIDGE_OPENXR_ARKIT", "VIDEO_FACE_CAPTURE", "STABILIZE_FACE", "INSPECT_HEAD"}
+                and isinstance(raw_bn, str) and raw_bn.strip()
+                and (not raw_hn or raw_hn == "Angelo_GNM_Head")
+            )
+            hn = raw_bn.strip() if use_body else (raw_hn.strip() if isinstance(raw_hn, str) and raw_hn.strip() else "")
+            if hn:
+                out.append(hn)
+                if op in {"GROOM_FACIAL_HAIR", "EDIT_SLIDERS_MM", "HISTORY_REVERT", "UPDATE_IDENTITY", "STITCH_NECK_SEAM"}:
+                    out.append(f"{hn}_FacialHair")
+                if op in {"EDIT_SLIDERS_MM", "HISTORY_REVERT", "UPDATE_IDENTITY"}:
+                    out.extend((f"{hn}_Eye_L", f"{hn}_Eye_R", f"{hn}_Rig"))
+                if op in {"STITCH_NECK_SEAM", "STABILIZE_FACE", "VIDEO_FACE_CAPTURE"}:
+                    out.append(f"{hn}_Rig")
         if op == "STITCH_NECK_SEAM" and isinstance(p.get("body_object"), str) and p["body_object"].strip():
             out.append(p["body_object"])
         return out
@@ -1055,10 +1176,19 @@ def v400_written_extra(operation):
         if op in {"INSPECT", "DECOMPOSE_IMAGE", "EXPORT_PSD", "EXPORT_ENGINE_SCRIPTS"}:
             return []
         out = []
-        if isinstance(p.get("target_object"), str) and p["target_object"].strip():
-            out.append(p["target_object"])
+        eff_tgt = p.get("target_object")
+        if not (isinstance(eff_tgt, str) and eff_tgt.strip()):
+            op_tgt = operation.get("target")
+            if isinstance(op_tgt, str) and op_tgt.strip() and not op_tgt.startswith("scn:"):
+                eff_tgt = op_tgt
+        if isinstance(eff_tgt, str) and eff_tgt.strip():
+            out.append(eff_tgt)
+        for lname in (p.get("linked_objects") or ()):
+            if isinstance(lname, str) and lname.strip() and lname not in out:
+                out.append(lname)
         if op == "BAKE_TURN_PREVIEW" and isinstance(p.get("camera_object"), str) and p["camera_object"].strip():
-            out.append(p["camera_object"])
+            if p["camera_object"].strip().upper() != "ACTIVE":
+                out.append(p["camera_object"])
         return out
     if kind == "weathering_ops":
         if op in {"INSPECT", "DIAGNOSE"}:
@@ -1110,6 +1240,62 @@ def v400_written_extra(operation):
                 if isinstance(v, str) and v.strip():
                     out.append(v)
         return out
+    if kind == "flex_folds_ops":
+        if op in {"INSPECT", "LIST_PRESETS", "EXPORT_RUNTIME"} or bool(p.get("dry_run", False)):
+            return []
+        out = []
+        v = p.get("target_object")
+        if isinstance(v, str) and v.strip():
+            out.append(v)
+        if op == "PREVIEW_BEND":
+            av = p.get("armature")
+            if isinstance(av, str) and av.strip():
+                out.append(av)
+        return out
+    if kind == "vrm_studio_ops":
+        if op in {"INSPECT", "VALIDATE", "CREATE_HUMANOID", "IMPORT_VRM", "EXPORT_VRM", "EXPORT_VRMA"} or bool(p.get("dry_run", False)):
+            return []
+        out = []
+        for k in ("armature", "target_object"):
+            v = p.get(k)
+            if isinstance(v, str) and v.strip():
+                out.append(v)
+        return out
+    if kind == "proc_motion_ops":
+        if _v410.is_v410_read_only(kind, p) or str(p.get("layer_mode") or "REPLACE").upper() == "SOURCE_ONLY":
+            return []
+        out = []
+        eff_t = p.get("target")
+        if not (isinstance(eff_t, str) and eff_t.strip()):
+            op_t = operation.get("target")
+            if isinstance(op_t, str) and op_t.strip() and not op_t.startswith("scn:") and op_t != "scene":
+                eff_t = op_t
+        if isinstance(eff_t, str) and eff_t.strip():
+            out.append(eff_t)
+        fm = p.get("facial_mesh")
+        if isinstance(fm, str) and fm.strip() and fm not in out:
+            out.append(fm)
+        return out
+    if kind == "hair_salon_ops":
+        if _v410.is_v410_read_only(kind, p) or op == "GUIDE_CAGE_RENDER_4VIEW":
+            return []
+        if op in {"GUIDE_CAGE_PATCH", "PATCH_STEP", "ZONE_DYE", "BLOW_DRY"}:
+            t_ref = str(p.get("target") or p.get("root_name") or "").strip()
+            return [t_ref] if t_ref else []
+        if op in {"GUIDE_CAGE_BUILD", "COMPILE"}:
+            t_ref = str(p.get("target") or "").strip()
+            h_ref = str(p.get("head_object") or "").strip()
+            return [t_ref] if (t_ref and t_ref != h_ref) else []
+        return []
+    if kind == "cine_camera_ops":
+        if _v410.is_v410_read_only(kind, p):
+            return []
+        cam = p.get("camera_object")
+        if not (isinstance(cam, str) and cam.strip()):
+            op_t = operation.get("target")
+            if isinstance(op_t, str) and op_t.strip() and not op_t.startswith("scn:") and op_t != "scene":
+                cam = op_t
+        return [cam] if isinstance(cam, str) and cam.strip() else []
     if kind in {"camera_studio_ops", "game_ready_pipeline", "avatar_optimize_ops", "audio_spectrum_ops",
                 "motion_path_ops", "product_viz_ops", "material_manager_ops", "photo_peel_ops",
                 "vfx_matchmove_ops", "bake_skew_cage_ops", "cad_sketcher_ops", "vehicle_mech_rig_ops",
@@ -1121,15 +1307,15 @@ def v400_written_extra(operation):
             return []
         return [v for v in v400_references(operation)]
     if kind == "rig_anim_studio_ops":
-        if op in {"INSPECT", "CAGE_CACHE_EXPORT"}:
+        if op in {"INSPECT", "SECONDARY_CHAIN_INSPECT", "CAGE_CACHE_EXPORT"}:
             return []
         if op == "PLAYBACK_CACHE_OP" and str(p.get("cache_op", "STATUS")).upper() in {"STATUS", "BUILD", "CLEAR"}:
             return []
         if op == "SEQUENCE_SHOT_OP" and str(p.get("sequence_op", "LIST")).upper() == "LIST":
             return []
         out = []
-        arm_mut_ops = {"DIRECT_MESH_POSE", "RIG_BLUEPRINT_BUILD", "RIG_BLUEPRINT_REBUILD", "RIG_REF_LAYER_ADD", "RIG_REF_LAYER_REMOVE"}
-        mesh_mut_ops = {"SHOT_SCULPT_CAPTURE", "SHOT_SCULPT_RETIME", "SHOT_SCULPT_REMOVE", "STICKY_PIN_APPLY", "SKIN_LAYER_SET", "SKIN_LAYER_COMPILE", "DEFORMER_APPLY"}
+        arm_mut_ops = {"DIRECT_MESH_POSE", "RIG_BLUEPRINT_BUILD", "RIG_BLUEPRINT_REBUILD", "RIG_REF_LAYER_ADD", "RIG_REF_LAYER_REMOVE", "SECONDARY_CHAIN_BUILD", "SECONDARY_CHAIN_REMOVE"}
+        mesh_mut_ops = {"SHOT_SCULPT_CAPTURE", "SHOT_SCULPT_RETIME", "SHOT_SCULPT_REMOVE", "STICKY_PIN_APPLY", "SKIN_LAYER_SET", "SKIN_LAYER_COMPILE", "DEFORMER_APPLY", "SECONDARY_CHAIN_BUILD", "SECONDARY_CHAIN_REMOVE"}
         if op in arm_mut_ops and isinstance(p.get("armature"), str) and p["armature"].strip():
             out.append(p["armature"])
         if op in mesh_mut_ops and isinstance(p.get("target_mesh"), str) and p["target_mesh"].strip():
@@ -1178,7 +1364,7 @@ def v400_read_only_target(operation):
     params = operation.get("parameters") or {}
     op = str(params.get("operation", "")).upper()
     if kind == "rig_anim_studio_ops":
-        if op == "INSPECT":
+        if op in {"INSPECT", "SECONDARY_CHAIN_INSPECT"}:
             return True
         if op == "PLAYBACK_CACHE_OP" and str(params.get("cache_op", "STATUS")).upper() == "STATUS":
             return True
@@ -1196,6 +1382,10 @@ def v400_read_only_target(operation):
         if op == "DIAGNOSE":
             return True
         return op == "INSPECT_REVISION_DIFF" and not bool(params.get("show_overlay", False))
+    if kind == "vfx_shot_ops":
+        return _is_read_only_vfx_op(params)
+    if kind in _v410.V410_SCHEMAS:
+        return _v410.is_v410_read_only(kind, params)
     return (kind, op) in _READ_ONLY_V400_OPS
 
 
@@ -1211,10 +1401,20 @@ def v400_work_counts(kind, params, base_counts):
         return max(v, min(g * g * g, 250000)), e, f
     if kind == "gnm_head_studio":
         g_op = str(params.get("operation", "")).upper()
+        if g_op in {"PACK_STATUS", "LIST_SLIDERS", "INSPECT_HEAD"}:
+            return max(v, 1), e, f
         if g_op in {"GENERATE_BODY", "UPDATE_BODY"}:
             return max(v, 37105), max(e, 74210), max(f, 37105)
         if g_op in {"GENERATE_HEAD", "UPDATE_IDENTITY", "PHOTO_TO_HEAD"}:
             return max(v, 17821), max(e, 35642), max(f, 17821)
+        if g_op == "BAKE_SKIN_PBR":
+            pr = max(128, min(2048, int(params.get("pbr_resolution", 1024))))
+            return max(v, min(pr * pr // 8, 250000)), e, f
+        if g_op == "GROOM_FACIAL_HAIR":
+            out_m = str(params.get("facial_hair_output") or "CURVES").upper()
+            return (max(v, 16000), max(e, 24000), max(f, 12000)) if out_m == "MESH_STRANDS" else (max(v, 9000), max(e, 9000), f)
+        if g_op in {"EDIT_SLIDERS_MM", "HISTORY_REVERT"}:
+            return max(v, 17821), max(e, 17821), f
         return max(v, 1800), max(e, 3400), max(f, 1600)
     if kind == "game_ready_pipeline" and str(params.get("operation", "")).upper() in {"RUN", "PACK_CHANNELS"}:
         ts = max(128, min(4096, int(params.get("texture_size", 1024))))
@@ -1589,6 +1789,8 @@ def dispatch_v400_live(context, operation):
     if kind == "painterly_studio_ops":
         from .studios.painterly.ops import apply_painterly_studio_ops
         return apply_painterly_studio_ops(context, operation)
+    if kind in _v410.V410_SCHEMAS:
+        return _v410.dispatch_v410_live(context, operation)
     return None
 
 
@@ -1630,13 +1832,52 @@ def _validate_and_queue_staged(context, operation):
             will_create.append(hname)
             if p.get("photo_path"):
                 require_read_path(p["photo_path"], forbid_symlinks=True)
+            for fp_extra in (p.get("photo_paths") or ()):
+                if str(fp_extra or "").strip():
+                    require_read_path(fp_extra, forbid_symlinks=True)
             if op == "PHOTO_TO_HEAD":
                 lms = p.get("landmarks_2d") or []
+                has_p = bool(str(p.get("photo_path") or "").strip()) or bool([s for s in (p.get("photo_paths") or ()) if str(s or "").strip()])
                 if lms and len(lms) < 6:
                     raise RefusalError("PHOTO_TO_HEAD requires at least 6 2D landmarks", code="VALIDATION")
+                if not has_p and len(lms) < 6:
+                    raise RefusalError("PHOTO_TO_HEAD requires photo_path, photo_paths, or at least 6 landmarks_2d", code="VALIDATION")
         elif op in _GNM_EXISTING_HEAD_OPS:
-            if hname not in prior_created:
-                _resolve_staged_ref(context, hname, "head_name", expected_type="MESH")
+            raw_bn = str(p.get("body_object") or "").strip()
+            use_body_ref = (
+                op in {"SET_EXPRESSION", "BRIDGE_OPENXR_ARKIT", "VIDEO_FACE_CAPTURE", "STABILIZE_FACE", "INSPECT_HEAD"}
+                and bool(raw_bn)
+                and hname == "Angelo_GNM_Head"
+            )
+            target_ref = raw_bn if use_body_ref else hname
+            target_field = "body_object" if use_body_ref else "head_name"
+            if target_ref not in prior_created:
+                _resolve_staged_ref(context, target_ref, target_field, expected_type="MESH")
+            if op in {"STABILIZE_FACE", "VIDEO_FACE_CAPTURE"}:
+                fs_v = p.get("frame_start")
+                fe_v = p.get("frame_end")
+                if fs_v is not None and fe_v is not None and int(fe_v) < int(fs_v):
+                    raise RefusalError(f"frame_end ({fe_v}) must be >= frame_start ({fs_v})", code="VALIDATION")
+            if op == "BAKE_SKIN_PBR":
+                if p.get("photo_path"):
+                    require_read_path(p["photo_path"], forbid_symlinks=True)
+                for fp_extra in (p.get("photo_paths") or ()):
+                    if str(fp_extra or "").strip():
+                        require_read_path(fp_extra, forbid_symlinks=True)
+                has_p = bool(str(p.get("photo_path") or "").strip()) or bool([s for s in (p.get("photo_paths") or ()) if str(s or "").strip()])
+                if not has_p:
+                    raise RefusalError("BAKE_SKIN_PBR requires photo_path or photo_paths", code="VALIDATION")
+            if op == "EDIT_SLIDERS_MM":
+                from .studios.gnm_head.sliders_spec import validate_keep_sliders, validate_sliders_mm
+                try:
+                    if p.get("sliders_mm") is not None:
+                        validate_sliders_mm(p.get("sliders_mm"))
+                    if p.get("keep_sliders"):
+                        validate_keep_sliders(p.get("keep_sliders"))
+                except ValueError as exc:
+                    raise RefusalError(str(exc), code="VALIDATION") from exc
+            if op == "GROOM_FACIAL_HAIR" and not bool(p.get("remove_facial_hair", False)) and str(p.get("facial_hair_preset") or "BROWS_LASHES").upper() != "NONE":
+                will_create.append(f"{hname}_FacialHair")
             if op == "STITCH_NECK_SEAM":
                 if not p.get("body_object"):
                     raise RefusalError("STITCH_NECK_SEAM requires body_object", code="VALIDATION")
@@ -1645,9 +1886,11 @@ def _validate_and_queue_staged(context, operation):
             if op == "VIDEO_FACE_CAPTURE":
                 if p.get("video_path"):
                     require_read_path(p["video_path"], forbid_symlinks=True)
-                if not (p.get("frames_weights") or p.get("demo_preview") or p.get("video_path")):
+                if p.get("params_npz_path"):
+                    require_read_path(p["params_npz_path"], forbid_symlinks=True)
+                if not (p.get("frames_weights") or p.get("demo_preview") or p.get("video_path") or p.get("params_npz_path")):
                     raise RefusalError(
-                        "VIDEO_FACE_CAPTURE requires frames_weights, video_path, or demo_preview=True",
+                        "VIDEO_FACE_CAPTURE requires frames_weights, video_path, params_npz_path, or demo_preview=True",
                         code="VALIDATION",
                     )
     elif kind == "char_foot_contact":
@@ -1833,6 +2076,22 @@ def _validate_and_queue_staged(context, operation):
     elif kind == "motion_path_ops":
         if p.get("target") and p["target"] not in prior_created:
             _resolve_staged_ref(context, p["target"], "target")
+        elif m_args.get("target") and str(m_args["target"]) not in prior_created:
+            _resolve_staged_ref(context, str(m_args["target"]), "args.target")
+        if op == "CLEAN":
+            cl_mode = str(m_args.get("mode") or "FIX").upper()
+            if m_args.get("face_mesh") and str(m_args["face_mesh"]) not in prior_created:
+                _resolve_staged_ref(
+                    context,
+                    str(m_args["face_mesh"]),
+                    "args.face_mesh",
+                    expected_type="MESH",
+                    require_editable=(cl_mode != "CHECK"),
+                )
+            fs_c = m_args.get("frame_start")
+            fe_c = m_args.get("frame_end")
+            if fs_c is not None and fe_c is not None and int(fe_c) < int(fs_c):
+                raise RefusalError(f"frame_end ({fe_c}) must be >= frame_start ({fs_c})", code="VALIDATION")
     elif kind == "product_viz_ops":
         if p.get("artwork_path"):
             require_read_path(p["artwork_path"], forbid_symlinks=True)
@@ -2060,6 +2319,22 @@ def _validate_and_queue_staged(context, operation):
                 require_write_path(m_args["output_dir"])
         if p.get("target") and p["target"] not in prior_created:
             _resolve_staged_ref(context, p["target"], "target")
+        elif m_args.get("target") and str(m_args["target"]) not in prior_created:
+            _resolve_staged_ref(context, str(m_args["target"]), "args.target")
+        if op == "CLEAN":
+            cl_mode = str(m_args.get("mode") or "FIX").upper()
+            if m_args.get("face_mesh") and str(m_args["face_mesh"]) not in prior_created:
+                _resolve_staged_ref(
+                    context,
+                    str(m_args["face_mesh"]),
+                    "args.face_mesh",
+                    expected_type="MESH",
+                    require_editable=(cl_mode != "CHECK"),
+                )
+            fs_c = m_args.get("frame_start")
+            fe_c = m_args.get("frame_end")
+            if fs_c is not None and fe_c is not None and int(fe_c) < int(fs_c):
+                raise RefusalError(f"frame_end ({fe_c}) must be >= frame_start ({fs_c})", code="VALIDATION")
     elif kind == "material_manager_ops":
         if op == "CONSOLIDATE" and not p.get("plan_hash") and not p.get("force_pairs"):
             raise RefusalError("material_manager_ops CONSOLIDATE requires plan_hash or force_pairs", code="VALIDATION")
@@ -2105,13 +2380,45 @@ def _validate_and_queue_staged(context, operation):
                 _resolve_staged_ref(context, p["body_object"], "body_object", expected_type="MESH", require_editable=False)
             if p.get("body_armature") and p["body_armature"] not in prior_created:
                 _resolve_staged_ref(context, p["body_armature"], "body_armature", expected_type="ARMATURE", require_editable=False)
-        if op in {"SETUP_3D_VIEW_CHEAT", "SET_PARAMS", "BAKE_TURN_PREVIEW", "EXPORT_PSD", "EXPORT_ENGINE_SCRIPTS", "REMOVE"} and p.get("target_object"):
-            if p["target_object"] not in prior_created:
-                exp_t = "MESH" if op == "SETUP_3D_VIEW_CHEAT" else None
+        eff_tgt = p.get("target_object")
+        if not (isinstance(eff_tgt, str) and eff_tgt.strip()):
+            op_tgt = operation.get("target")
+            if isinstance(op_tgt, str) and op_tgt.strip() and not op_tgt.startswith("scn:"):
+                eff_tgt = op_tgt
+        if op in {
+            "SETUP_3D_VIEW_CHEAT", "SETUP_CAMERA_FLATTEN", "TOGGLE_CAMERA_FLATTEN",
+            "SETUP_THROUGH_BANGS", "TOGGLE_THROUGH_BANGS",
+            "SET_PARAMS", "BAKE_TURN_PREVIEW", "EXPORT_PSD", "EXPORT_ENGINE_SCRIPTS", "REMOVE",
+        } and eff_tgt:
+            if eff_tgt not in prior_created:
+                exp_t = "MESH" if op in {"SETUP_3D_VIEW_CHEAT", "SETUP_CAMERA_FLATTEN"} else None
                 req_ed = op not in {"EXPORT_PSD", "EXPORT_ENGINE_SCRIPTS"}
-                _resolve_staged_ref(context, p["target_object"], "target_object", expected_type=exp_t, require_editable=req_ed)
-        if p.get("camera_object") and p["camera_object"] not in prior_created:
-            _resolve_staged_ref(context, p["camera_object"], "camera_object", expected_type="CAMERA", require_editable=False)
+                resolved_tgt = _resolve_staged_ref(context, eff_tgt, "target_object", expected_type=exp_t, require_editable=req_ed)
+                tgt_name = getattr(resolved_tgt, "name", None) or str(eff_tgt)
+            else:
+                tgt_name = str(eff_tgt)
+            if op == "SETUP_CAMERA_FLATTEN":
+                will_create.append(f"{str(tgt_name)[:42]}_AngeloFlatten_Pivot")
+            if op == "SETUP_THROUGH_BANGS":
+                eye_ref = str(p.get("eye_object") or "").strip()
+                if eye_ref and eye_ref not in prior_created:
+                    resolved_eye = _resolve_staged_ref(context, eye_ref, "eye_object", expected_type="MESH", require_editable=False)
+                    eye_nm = getattr(resolved_eye, "name", None) or eye_ref
+                else:
+                    eye_nm = eye_ref or str(tgt_name)
+                hair_ref = str(p.get("hair_object") or "").strip()
+                if hair_ref and hair_ref not in prior_created:
+                    resolved_hair = _resolve_staged_ref(context, hair_ref, "hair_object", expected_type=None, require_editable=False)
+                    if getattr(resolved_hair, "type", None) not in ("MESH", "EMPTY"):
+                        raise RefusalError(f"hair_object {hair_ref!r} must be a MESH or EMPTY hair root", code="VALIDATION")
+                will_create.append(f"{str(eye_nm)[:44]}_ThroughBangsOverlay")
+                will_create.append(f"{str(tgt_name)[:44]}_ThroughBangs_Pivot")
+        for lname in p.get("linked_objects") or ():
+            if isinstance(lname, str) and lname.strip() and lname not in prior_created:
+                _resolve_staged_ref(context, lname, "linked_objects", expected_type="MESH", require_editable=True)
+        cam_ref = str(p.get("camera_object") or "").strip()
+        if cam_ref and cam_ref.upper() != "ACTIVE" and cam_ref not in prior_created:
+            _resolve_staged_ref(context, cam_ref, "camera_object", expected_type="CAMERA", require_editable=False)
     elif kind == "rig_anim_studio_ops":
         from .v300_path_guard import safe_filename as _safe_fn
         def _is_pending(ref):
@@ -2139,12 +2446,28 @@ def _validate_and_queue_staged(context, operation):
             will_create.append(rname)
             if p.get("alias"):
                 planned_aliases[str(p["alias"]).lstrip("$")] = rname
+        if op == "SECONDARY_CHAIN_BUILD":
+            if not p.get("target_mesh"):
+                raise RefusalError("SECONDARY_CHAIN_BUILD requires an explicit target_mesh reference", code="VALIDATION")
+            if not p.get("armature"):
+                t_raw = str(p["target_mesh"]).lstrip("$")
+                rname = f"{t_raw[:44]}_SecRig"
+                will_create.append(rname)
+                if p.get("alias"):
+                    planned_aliases[str(p["alias"]).lstrip("$")] = rname
+        if op == "SECONDARY_CHAIN_REMOVE":
+            if not p.get("armature"):
+                raise RefusalError("SECONDARY_CHAIN_REMOVE requires an explicit armature reference", code="VALIDATION")
+            if not p.get("target_mesh") and not bool(p.get("remove_all", False)):
+                raise RefusalError("SECONDARY_CHAIN_REMOVE requires target_mesh (or explicit remove_all=True)", code="VALIDATION")
         if p.get("armature") and not _is_pending(p["armature"]):
-            req_arm_ed = op in {"DIRECT_MESH_POSE", "RIG_BLUEPRINT_BUILD", "RIG_BLUEPRINT_REBUILD", "RIG_REF_LAYER_ADD", "RIG_REF_LAYER_REMOVE"}
+            req_arm_ed = op in {"DIRECT_MESH_POSE", "RIG_BLUEPRINT_BUILD", "RIG_BLUEPRINT_REBUILD", "RIG_REF_LAYER_ADD", "RIG_REF_LAYER_REMOVE", "SECONDARY_CHAIN_BUILD", "SECONDARY_CHAIN_REMOVE"}
             _resolve_staged_ref(context, p["armature"], "armature", expected_type="ARMATURE", require_editable=req_arm_ed)
         if p.get("target_mesh") and not _is_pending(p["target_mesh"]):
-            req_mesh_ed = op in {"SHOT_SCULPT_CAPTURE", "SHOT_SCULPT_RETIME", "SHOT_SCULPT_REMOVE", "STICKY_PIN_APPLY", "SKIN_LAYER_SET", "SKIN_LAYER_COMPILE", "DEFORMER_APPLY"}
+            req_mesh_ed = op in {"SHOT_SCULPT_CAPTURE", "SHOT_SCULPT_RETIME", "SHOT_SCULPT_REMOVE", "STICKY_PIN_APPLY", "SKIN_LAYER_SET", "SKIN_LAYER_COMPILE", "DEFORMER_APPLY", "SECONDARY_CHAIN_BUILD", "SECONDARY_CHAIN_REMOVE"}
             _resolve_staged_ref(context, p["target_mesh"], "target_mesh", expected_type="MESH", require_editable=req_mesh_ed)
+        if p.get("body_object") and not _is_pending(p["body_object"]):
+            _resolve_staged_ref(context, p["body_object"], "body_object", expected_type="MESH", require_editable=False)
         if p.get("posed_target_mesh") and not _is_pending(p["posed_target_mesh"]):
             _resolve_staged_ref(context, p["posed_target_mesh"], "posed_target_mesh", expected_type="MESH", require_editable=False)
         if p.get("curve_object") and not _is_pending(p["curve_object"]):
@@ -2589,6 +2912,146 @@ def _validate_and_queue_staged(context, operation):
             sun_ref = _resolve_staged_ref(context, p["sun_object"], "sun_object", expected_type="LIGHT", require_editable=True)
             if sun_ref is not None and getattr(getattr(sun_ref, "data", None), "type", "SUN") != "SUN":
                 raise RefusalError(f"sun_object '{sun_ref.name}' must be a SUN light", code="VALIDATION")
+    elif kind == "flex_folds_ops":
+        env_t = operation.get("target")
+        env_ref = env_t if (isinstance(env_t, str) and env_t.strip() and not env_t.startswith("scn:")) else None
+        tref = p.get("target_object") or env_ref
+        if tref and tref not in prior_created:
+            _resolve_staged_ref(
+                context, tref, "target_object", expected_type="MESH",
+                require_editable=(op not in {"INSPECT", "LIST_PRESETS", "EXPORT_RUNTIME"}),
+            )
+        if p.get("armature") and p["armature"] not in prior_created:
+            _resolve_staged_ref(
+                context, p["armature"], "armature", expected_type="ARMATURE",
+                require_editable=(op == "PREVIEW_BEND"),
+            )
+        z_dict = p.get("zone")
+        if isinstance(z_dict, dict) and z_dict.get("proximity_target") and z_dict["proximity_target"] not in prior_created:
+            _resolve_staged_ref(context, z_dict["proximity_target"], "zone.proximity_target", require_editable=False)
+        if p.get("output_dir") and not (op == "EXPORT_RUNTIME" and bool(p.get("dry_run", False))):
+            require_write_path(p["output_dir"], forbid_symlinks=True)
+        if op == "EXPORT_RUNTIME" and not bool(p.get("dry_run", False)):
+            if not p.get("output_dir"):
+                raise RefusalError("flex_folds_ops EXPORT_RUNTIME requires output_dir (or set dry_run=True)", code="VALIDATION")
+            ext_effects.append(f"write_dir:{p['output_dir']}")
+    elif kind == "proc_motion_ops":
+        is_dry = bool(p.get("dry_run", False))
+        layer_mode = str(p.get("layer_mode") or "REPLACE").upper()
+        env_t = operation.get("target")
+        env_ref = env_t if (isinstance(env_t, str) and env_t.strip() and not env_t.startswith("scn:") and env_t != "scene") else None
+        tref = p.get("target") or env_ref
+        if tref and tref not in prior_created:
+            _resolve_staged_ref(
+                context, tref, "target", expected_type="ARMATURE",
+                require_editable=(not is_dry and layer_mode != "SOURCE_ONLY" and op not in {"INSPECT", "LIST_BANK"}),
+            )
+        if p.get("facial_mesh") and p["facial_mesh"] not in prior_created:
+            _resolve_staged_ref(
+                context, p["facial_mesh"], "facial_mesh", expected_type="MESH",
+                require_editable=(not is_dry and bool(p.get("apply_facial", False))),
+            )
+        for lk in ("ground_objects", "exclude_objects"):
+            for nm in p.get(lk) or ():
+                if nm and nm not in prior_created:
+                    _resolve_staged_ref(context, nm, lk, require_editable=False)
+        for nested_ref in _v410._iter_proc_motion_nested_refs(p):
+            if nested_ref not in prior_created:
+                _resolve_staged_ref(context, nested_ref, "traversal_ref", require_editable=False)
+        if not is_dry and op in {"GENERATE_GAIT", "COMPOSE_GESTURE", "COMPOSE_TRAVERSAL", "APPLY_BANK_CLIP", "SOLVE_SPARSE_POSES"}:
+            if layer_mode == "SOURCE_ONLY" or not tref:
+                lbl = str(p.get("label") or p.get("clip_id") or p.get("gait") or "traversal").strip() or "traversal"
+                will_create.append(f"Angelo_{lbl}_Src")
+    elif kind == "cine_camera_ops":
+        is_dry = bool(p.get("dry_run", False))
+        env_t = operation.get("target")
+        env_ref = env_t if (isinstance(env_t, str) and env_t.strip() and not env_t.startswith("scn:") and env_t != "scene") else None
+        cam_ref = p.get("camera_object") or env_ref
+        cam_obj = None
+        if cam_ref and cam_ref not in prior_created:
+            cam_obj = _resolve_staged_ref(
+                context, cam_ref, "camera_object", expected_type="CAMERA",
+                require_editable=(not is_dry and op not in {"INSPECT", "LIST_CATALOG", "AUDIT_CAMERA", "AUDIT_STORYBOARD"}),
+            )
+        for sk in ("target_object", "subject_object"):
+            if p.get(sk) and p[sk] not in prior_created:
+                _resolve_staged_ref(context, p[sk], sk, require_editable=False)
+        for lk in ("keep_objects", "exclude_objects"):
+            for nm in p.get(lk) or ():
+                if nm and nm not in prior_created:
+                    _resolve_staged_ref(context, nm, lk, require_editable=False)
+        for pull in p.get("pulls") or ():
+            if isinstance(pull, dict) and pull.get("target_object") and pull["target_object"] not in prior_created:
+                _resolve_staged_ref(context, pull["target_object"], "pulls.target_object", require_editable=False)
+        arm = p.get("arm")
+        if isinstance(arm, dict) and arm.get("target_object") and arm["target_object"] not in prior_created:
+            _resolve_staged_ref(context, arm["target_object"], "arm.target_object", require_editable=False)
+        if not is_dry:
+            sc_obj = getattr(context, "scene", None)
+            sc_cam = getattr(sc_obj, "camera", None) if sc_obj is not None else None
+            cam_name = (
+                cam_obj.name if cam_obj is not None
+                else (str(cam_ref) if cam_ref else (sc_cam.name if sc_cam is not None else str(p.get("camera_name") or "Angelo_Cine_Camera")))
+            )
+            if op == "COMPILE_SHOT":
+                if not cam_ref and sc_cam is None:
+                    will_create.append(cam_name)
+                will_create.append(f"{cam_name}_CineRig")
+                if bool(p.get("spawn_gear_proxy", False)):
+                    will_create.append(f"{cam_name}_GearProxy")
+            elif op == "SPAWN_GEAR_PROXY":
+                will_create.append(f"{cam_name}_GearProxy")
+    elif kind == "vrm_studio_ops":
+        is_dry = bool(p.get("dry_run", False))
+        env_t = operation.get("target")
+        env_ref = env_t if (isinstance(env_t, str) and env_t.strip() and not env_t.startswith("scn:") and env_t != "scene") else None
+        arm_ref = p.get("armature") or (env_ref if not p.get("target_object") else None)
+        if arm_ref and arm_ref not in prior_created:
+            _resolve_staged_ref(
+                context, arm_ref, "armature", expected_type="ARMATURE",
+                require_editable=(not is_dry and op not in {"INSPECT", "VALIDATE", "EXPORT_VRM", "EXPORT_VRMA"}),
+            )
+        if p.get("target_object") and p["target_object"] not in prior_created:
+            _resolve_staged_ref(
+                context, p["target_object"], "target_object", expected_type="MESH",
+                require_editable=(not is_dry and op == "CONFIGURE_MTOON"),
+            )
+        if op in {"IMPORT_VRM", "IMPORT_VRMA"} and p.get("filepath"):
+            require_read_path(p["filepath"], forbid_symlinks=True)
+        elif op in {"EXPORT_VRM", "EXPORT_VRMA"} and not is_dry and p.get("filepath"):
+            safe_out = require_write_path(p["filepath"], forbid_symlinks=True)
+            ext_effects.append(f"write_file:{safe_out}")
+        if op == "CREATE_HUMANOID":
+            nm = str(p.get("name") or "VRM_Humanoid").strip() or "VRM_Humanoid"
+            will_create.append(nm)
+            if p.get("alias"):
+                planned_aliases[str(p["alias"]).lstrip("$")] = nm
+    elif kind == "hair_salon_ops":
+        from .studios.hair_salon.spec import validate_hair_salon_staged
+        salon_prior = {nm for item in queued for nm in item.get("will_create", ())}
+        for ak in (*(getattr(context, "aliases", None) or ()), *planned_aliases):
+            salon_prior.add(f"${str(ak).lstrip('$')}")
+        try:
+            wc, ee = validate_hair_salon_staged(context, p, salon_prior, _resolve_staged_ref, require_write_path)
+        except RefusalError:
+            raise
+        except (ValueError, KeyError) as exc:
+            raise RefusalError(str(exc), code="VALIDATION") from exc
+        hair_auth = context.extras.pop("_last_hair_salon_auth", None)
+        will_create.extend(wc)
+        ext_effects.extend(ee)
+        if hair_auth and "has_mesh" in hair_auth and hair_auth.get("resolved_name"):
+            context.extras.setdefault("v400_planned_root_has_mesh", {})[str(hair_auth["resolved_name"])] = bool(hair_auth["has_mesh"])
+        if p.get("alias") and op != "GUIDE_CAGE_RENDER_4VIEW":
+            ak = str(p["alias"]).lstrip("$")
+            alias_nm = (hair_auth or {}).get("resolved_name") or (wc[0] if wc else "")
+            if alias_nm:
+                planned_aliases[ak] = alias_nm
+                out_kind = (hair_auth or {}).get("output_kind") or ("hair_guide_cage" if op in ("GUIDE_CAGE_BUILD", "GUIDE_CAGE_PATCH") else "hair_salon")
+                context.extras.setdefault("v400_planned_alias_kinds", {})[ak] = out_kind
+                context.extras.setdefault("v400_planned_alias_auth", {})[ak] = bool((hair_auth or {}).get("allow_replace"))
+        queued.append({"kind": kind, "operation": copy.deepcopy(operation), "will_create": will_create, **({"hair_auth": hair_auth} if hair_auth is not None else {})})
+        return make_queued_receipt(kind, op or kind, estimated={"will_create": will_create}, external_effects=ext_effects)
 
     queued.append({"kind": kind, "operation": copy.deepcopy(operation), "will_create": will_create})
     return make_queued_receipt(
@@ -2617,6 +3080,18 @@ def v400_apply_scene_or_create_kernel(context, operation):
         )
         prior_queued = bool((getattr(context, "extras", None) or {}).get("v400_live_ops"))
         if _is_v400_ro and not (kind == "vfx_shot_ops" and prior_queued):
+            if kind == "rig_anim_studio_ops" and op == "SECONDARY_CHAIN_INSPECT":
+                queued_ops = context.extras.get("v400_live_ops") or []
+                if any(
+                    q.get("kind") == "rig_anim_studio_ops"
+                    and str((q.get("parameters") or {}).get("operation", "")).upper() in {"SECONDARY_CHAIN_BUILD", "SECONDARY_CHAIN_REMOVE"}
+                    for q in queued_ops
+                ):
+                    raise RefusalError(
+                        "rig_anim_studio_ops SECONDARY_CHAIN_INSPECT cannot observe queued SECONDARY_CHAIN_BUILD/REMOVE in the same program; "
+                        "commit the build/remove program first, then run SECONDARY_CHAIN_INSPECT.",
+                        code="VALIDATION",
+                    )
             if kind == "photo_peel_ops" and op in {"LIST_SWATCHES", "PLAN_ATLAS"}:
                 queued_ops = context.extras.get("v400_live_ops") or []
                 if any(q.get("kind") == "photo_peel_ops" for q in queued_ops):
@@ -2625,10 +3100,18 @@ def v400_apply_scene_or_create_kernel(context, operation):
                         "commit EXTRACT_SWATCH/DELETE_SWATCH first, then call LIST_SWATCHES or PLAN_ATLAS.",
                         code="VALIDATION",
                     )
-            # Revision sync dry runs always inspect live_scene where the baseline sync ledger lives!
+            if kind == "hair_salon_ops" and op in {"GUIDE_CAGE_INSPECT", "INSPECT"}:
+                queued_ops = context.extras.get("v400_live_ops") or []
+                if any(q.get("kind") == "hair_salon_ops" for q in queued_ops):
+                    raise RefusalError(
+                        f"hair_salon_ops {op} cannot observe queued hair_salon_ops writes in the same staged program; "
+                        "commit the build/patch program first, then call GUIDE_CAGE_INSPECT.",
+                        code="VALIDATION",
+                    )
+            # Revision sync dry runs & Hair Guide Cage INSPECT always inspect live_scene where live children/ledgers reside!
             needs_live_ledger = (
-                kind == "cad_bim_remodel_ops"
-                and op in {"INSPECT_REVISION_DIFF", "APPLY_REVISION_SYNC", "REGISTER_BASELINE"}
+                (kind == "cad_bim_remodel_ops" and op in {"INSPECT_REVISION_DIFF", "APPLY_REVISION_SYNC", "REGISTER_BASELINE"})
+                or (kind == "hair_salon_ops" and op in {"GUIDE_CAGE_INSPECT", "INSPECT"})
             )
             resolved_staged_any = [False]
             originals_map = getattr(context, "originals", None) or {}
@@ -2649,6 +3132,8 @@ def v400_apply_scene_or_create_kernel(context, operation):
                                     return cand
                         except Exception:
                             pass
+                    else:
+                        return (getattr(context, "objects", None) or {}).get(ref)
                     return None
                 try:
                     obj = _resolve_staged_ref(context, ref, "ref", require_editable=False)

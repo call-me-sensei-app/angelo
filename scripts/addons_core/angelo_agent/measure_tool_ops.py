@@ -405,6 +405,20 @@ def _measure_one(window, item, depsgraph):
                 "is_closed": is_closed, "volume_is_approximate": not is_closed}, sv, "signed_volume"
     if kind in ("ALL_PAIRS_OVERLAP", "UV_AUDIT"):
         from . import measure_tool_v2_ops; return measure_tool_v2_ops.measure_v2_one(window, item, depsgraph)
+    if kind == "TRAVERSAL":
+        from .studios.level_blockout.traversal import evaluate_traversal
+        if "origin" in item and "destination" in item:
+            pa, pb = item["origin"], item["destination"]
+        else:
+            sa, sb = snap_of(item["target"]), snap_of(item["target_b"])
+            ca, cb = _box_stats(sa.bbox_min, sa.bbox_max)[1], _box_stats(sb.bbox_min, sb.bbox_max)[1]
+            pa, pb = [ca[0], ca[1], sa.bbox_max[2]], [cb[0], cb[1], sb.bbox_max[2]]
+        res = evaluate_traversal(
+            pa, pb, item.get("player_profile", "FPS_STANDARD"), sprinting=bool(item.get("sprinting", False)),
+        )
+        res.pop("arc_points", None)
+        res.pop("metrics", None)
+        return res, float(res["distance_3d_m"]), "distance_3d_m"
     raise ValueError("Unsupported measurement kind: %s" % kind)
 
 def execute(window, arguments):

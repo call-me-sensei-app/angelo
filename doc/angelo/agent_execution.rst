@@ -6060,26 +6060,29 @@ lighting and the rendered picture. ``view_spec`` owns the contract,
 viewport it draws through, ``view_framing`` the camera math, ``view_cache`` the
 bounded stores and ``view_png`` the encoder; ``view_render`` (its render job in
 ``view_render_runner``), ``view_finished``, ``view_job_output`` and
-``view_picture`` own the rendered pictures (`Rendered looks`_). Arguments are
-up to 16 observed object handles (none means all visible geometry), 1–3 views
-(or up to six reference pairs, `Free cameras and reference pictures`_),
-``SOLID``, ``WIREFRAME``, ``MATCAP``, ``CURVATURE``, ``MATERIAL``, ``ATTRIBUTE``,
-``UV_CHECKER`` (``uv_checker.rst``), ``WEIGHT``, ``LIT`` or ``RENDERED`` shading (`Sculpt looks`_), a 256–1024
-pixel resolution and, with RENDERED only, ``region``, ``image``, ``frame`` and
-``file``. Pictures beyond the viewport (an Image
-data-block's pixels, a UV layout, vertex weights and colour attributes, what
+``view_picture`` own the rendered pictures (`Rendered looks`_). Arguments are up to 16 observed object handles (none means all visible geometry),
+1–3 views (2–12 views in one labeled contact sheet with ``sheet=true``, or up to
+six reference pairs, `Free cameras and reference pictures`_), ``SOLID``,
+``WIREFRAME``, ``MATCAP``, ``CURVATURE``, ``MATERIAL``, ``ATTRIBUTE``,
+``UV_CHECKER`` (``uv_checker.rst``), ``WEIGHT``, ``DEPTH``, ``SILHOUETTE`` (pure
+B&W geometric mask), ``LIT`` or ``RENDERED`` shading (`Sculpt looks`_), a
+256–1024 pixel resolution, diagnostic flags (``sheet``, ``isolate``, ``against``,
+``annotate``, ``crop`` including ``HOTSPOT``) and, with RENDERED only, ``region``,
+``image``, ``frame`` and ``file``. Pictures beyond the viewport (an Image
+data-block's pixels, a UV layout, vertex weights, depth, pure B&W silhouettes,
+contact sheets, diff heatmaps, target isolation, colour attributes, what
 the person sees, render passes and strips over ``frames``) have their own
 contract in `view_sources.rst <view_sources.rst>`_. A capture of the person's
 editors can include file paths drawn there and is announced to them in the
 chat. Each view is a
 named axis (``FRONT`` looks along +Y; ``BACK``,
-``LEFT``, ``RIGHT``, ``TOP``, ``BOTTOM``, ``ISO``) or ``FIT`` (the view
+``LEFT``, ``RIGHT``, ``FRONT_LEFT``, ``FRONT_RIGHT``, ``BACK_LEFT``,
+``BACK_RIGHT``, ``TOP``, ``BOTTOM``, ``ISO``) or ``FIT`` (the view
 direction of the bound window's first 3D Viewport), both orthographic and
 fitted to the targets' visible bounds with margin; ``SCENE_CAMERA`` (the active
 camera at the render aspect); an earlier ``view_id``, whose exact camera is
-reused for before/after comparison at any shading or resolution; or a free
-camera given by its location and the point it looks at (`Free cameras and
-reference pictures`_).
+reused for before/after comparison at any shading or resolution; or a free/axis+reference
+camera (`Free cameras and reference pictures`_).
 
 Each result reports the document epoch, every target's handle, visibility and
 production ``object_revision`` (or ``revision_exact: false`` with its reason),

@@ -1053,6 +1053,8 @@ enum ShaderDataObjectFlag : uint {
   SD_OBJECT_HAS_VOLUME_MOTION = (1u << 11),
   /* Geometry has per-corner normals instead of per-vertex. */
   SD_OBJECT_HAS_CORNER_NORMALS = (1u << 12),
+  /* Volume object has voxel, mesh, or object attributes (excluding generated transform). */
+  SD_OBJECT_HAS_VOLUME_SHADER_ATTRS = (1u << 13),
 
   /* object is using caustics */
   SD_OBJECT_CAUSTICS = (SD_OBJECT_CAUSTICS_CASTER | SD_OBJECT_CAUSTICS_RECEIVER),
@@ -1061,7 +1063,8 @@ enum ShaderDataObjectFlag : uint {
                      SD_OBJECT_NEGATIVE_SCALE | SD_OBJECT_HAS_VOLUME |
                      SD_OBJECT_INTERSECTS_VOLUME | SD_OBJECT_SHADOW_CATCHER |
                      SD_OBJECT_HAS_VOLUME_ATTRIBUTES | SD_OBJECT_CAUSTICS |
-                     SD_OBJECT_HAS_VOLUME_MOTION | SD_OBJECT_HAS_CORNER_NORMALS)
+                     SD_OBJECT_HAS_VOLUME_MOTION | SD_OBJECT_HAS_CORNER_NORMALS |
+                     SD_OBJECT_HAS_VOLUME_SHADER_ATTRS)
 };
 
 struct ccl_align(SHADER_DATA_ALIGNMENT) ShaderData {
@@ -1527,6 +1530,8 @@ struct KernelObject {
   uint receiver_light_set;
   uint64_t shadow_set_membership;
   uint blocker_shadow_set;
+  /* Cached ATTR_STD_GENERATED_TRANSFORM offset for fast volume_normalized_position lookup. */
+  int generated_transform_offset;
 };
 static_assert_align(KernelObject, 16);
 

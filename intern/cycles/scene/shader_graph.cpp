@@ -385,6 +385,10 @@ void ShaderGraph::finalize(Scene *scene, bool do_bump, bool bump_in_object_space
       bump_from_displacement(bump_in_object_space);
     }
 
+    if (scene && !scene->shader_manager->use_osl()) {
+      fuse_bump_texture_nodes();
+    }
+
     ShaderInput *surface_in = output()->input("Surface");
     ShaderInput *volume_in = output()->input("Volume");
 
@@ -998,6 +1002,141 @@ void ShaderGraph::refine_bump_nodes()
        * we re-connected this input to sample-center, so lets disconnect it
        * from bump input. */
       disconnect(bump_input);
+    }
+  }
+}
+
+void ShaderGraph::fuse_bump_texture_nodes()
+{
+  /* Fuse 3-tap bump copies of 3D Euclidean Voronoi F1 (single octave) into a single SVM node that
+   * shares all 27 cell hashes across (center, dx, dy) with an exact shared-neighborhood bound
+   * (100% bit-exact parity). */
+  auto has_only_single_consumer = [](const ShaderNode *n, const ShaderInput *expected_target) {
+    int total_links = 0;
+    for (const ShaderOutput *out : n->outputs) {
+      for (const ShaderInput *in : out->links) {
+        if (in != expected_target) {
+          return false;
+        }
+        total_links++;
+      }
+    }
+    return total_links == 1;
+  };
+
+  auto all_non_vector_inputs_unlinked = [](const ShaderNode *n) {
+    for (const ShaderInput *in : n->inputs) {
+      if (in->name() != "Vector" && in->link != nullptr) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const size_t initial_count = nodes.size();
+  for (size_t i = 0; i < initial_count; i++) {
+    ShaderNode *node = nodes[i];
+    if (node->special_type != SHADER_SPECIAL_TYPE_BUMP) {
+      continue;
+    }
+
+    ShaderInput *in_c = node->input("SampleCenter");
+    ShaderInput *in_x = node->input("SampleX");
+    ShaderInput *in_y = node->input("SampleY");
+    if (!in_c || !in_x || !in_y || !in_c->link || !in_x->link || !in_y->link) {
+      continue;
+    }
+
+    ShaderNode *nc = in_c->link->parent;
+    ShaderNode *nx = in_x->link->parent;
+    ShaderNode *ny = in_y->link->parent;
+    if (nc == nx || nc == ny || nx == ny) {
+      continue;
+    }
+    if (nc->type != nx->type || nc->type != ny->type) {
+      continue;
+    }
+    if (nc->need_derivatives() || nx->need_derivatives() || ny->need_derivatives()) {
+      continue;
+    }
+    if (!has_only_single_consumer(nx, in_x) || !has_only_single_consumer(ny, in_y)) {
+      continue;
+    }
+
+    if (nc->type == VoronoiTextureNode::get_node_type()) {
+      if (in_c->link->name() != "Distance" || in_x->link->name() != "Distance" ||
+          in_y->link->name() != "Distance")
+      {
+        continue;
+      }
+      auto *vc = static_cast<VoronoiTextureNode *>(nc);
+      auto *vx = static_cast<VoronoiTextureNode *>(nx);
+      auto *vy = static_cast<VoronoiTextureNode *>(ny);
+      /* NOTE: Use const reference when reading VoronoiTextureNode::feature because non-const
+       * VoronoiTextureNode::get_feature() resolves to virtual ShaderNode::get_feature()! */
+      const VoronoiTextureNode &vc_c = *vc;
+      const VoronoiTextureNode &vx_c = *vx;
+      const VoronoiTextureNode &vy_c = *vy;
+
+      if (vc_c.get_dimensions() != 3 || vc_c.get_feature() != NODE_VORONOI_F1 ||
+          vc_c.get_metric() != NODE_VORONOI_EUCLIDEAN || vx_c.get_dimensions() != 3 ||
+          vx_c.get_feature() != NODE_VORONOI_F1 || vx_c.get_metric() != NODE_VORONOI_EUCLIDEAN ||
+          vy_c.get_dimensions() != 3 || vy_c.get_feature() != NODE_VORONOI_F1 ||
+          vy_c.get_metric() != NODE_VORONOI_EUCLIDEAN)
+      {
+        continue;
+      }
+      if (!vc->tex_mapping.skip() || !vx->tex_mapping.skip() || !vy->tex_mapping.skip()) {
+        continue;
+      }
+      if (!vc->output("W")->links.empty() || !vc->output("Radius")->links.empty()) {
+        continue;
+      }
+      if (!all_non_vector_inputs_unlinked(vc) || !all_non_vector_inputs_unlinked(vx) ||
+          !all_non_vector_inputs_unlinked(vy))
+      {
+        continue;
+      }
+      if (!vc->input("Vector")->link || !vx->input("Vector")->link || !vy->input("Vector")->link) {
+        continue;
+      }
+      const bool single_oct = (vc_c.get_detail() <= 0.0f || vc_c.get_roughness() <= 0.0f);
+      if (!single_oct || vc_c.get_detail() != vx_c.get_detail() ||
+          vc_c.get_detail() != vy_c.get_detail() || vc_c.get_roughness() != vx_c.get_roughness() ||
+          vc_c.get_roughness() != vy_c.get_roughness() || vc_c.get_scale() != vx_c.get_scale() ||
+          vc_c.get_scale() != vy_c.get_scale() || vc_c.get_randomness() != vx_c.get_randomness() ||
+          vc_c.get_randomness() != vy_c.get_randomness() ||
+          vc_c.get_use_normalize() != vx_c.get_use_normalize() ||
+          vc_c.get_use_normalize() != vy_c.get_use_normalize())
+      {
+        continue;
+      }
+
+      LOG_DEBUG << "fuse_bump_texture_nodes: fused 3-tap Voronoi F1 (scale=" << vc_c.get_scale()
+                << ")";
+      Voronoi3TapNode *fused = create_node<Voronoi3TapNode>();
+      fused->set_scale(vc->get_scale());
+      fused->set_randomness(vc->get_randomness());
+      fused->set_use_normalize(vc->get_use_normalize());
+
+      ShaderOutput *vec_c = vc->input("Vector")->link;
+      ShaderOutput *vec_x = vx->input("Vector")->link;
+      ShaderOutput *vec_y = vy->input("Vector")->link;
+      connect(vec_c, fused->input("VectorCenter"));
+      connect(vec_x, fused->input("VectorX"));
+      connect(vec_y, fused->input("VectorY"));
+
+      relink(vc, vc->output("Distance"), fused->output("Distance"));
+      relink(vc, vc->output("Color"), fused->output("Color"));
+      relink(vc, vc->output("Position"), fused->output("Position"));
+      disconnect(in_x);
+      disconnect(in_y);
+      connect(fused->output("DistanceX"), in_x);
+      connect(fused->output("DistanceY"), in_y);
+
+      disconnect(vc->input("Vector"));
+      disconnect(vx->input("Vector"));
+      disconnect(vy->input("Vector"));
     }
   }
 }

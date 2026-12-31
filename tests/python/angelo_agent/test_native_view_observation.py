@@ -80,8 +80,9 @@ class ViewContractTests(unittest.TestCase):
         variants = native_plan_schema()["properties"]["operations"]["items"]
         self.assertIn("angelo_view", json.dumps(variants))
         # 1,185 before the free camera item and its note (view_spec.CAMERA_ITEM, VIEWS_NOTE): 1,802 with them; 2,006
-        # with a pair's compare (PAIR, OVERLAY, OUTLINE) and the MATCAP, CURVATURE and DEPTH looks.
-        self.assertLess(len(json.dumps(tool["inputSchema"])), 2050, "Keep the view schema compact")
+        # with a pair's compare (PAIR, OVERLAY, OUTLINE) and the MATCAP, CURVATURE and DEPTH looks; 2,247 with
+        # annotate, crop, sheet, isolate, against, SILHOUETTE, HEATMAP, and 45-deg axes.
+        self.assertLess(len(json.dumps(tool["inputSchema"])), 2300, "Keep the view schema compact")
 
     def test_defaults_and_normalized_view_ids(self):
         view_id = str(uuid.uuid4()).upper()

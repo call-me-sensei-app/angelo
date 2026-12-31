@@ -16,9 +16,33 @@ MIN_HALF_WIDTH = 0.001
 AXIS_DIRECTIONS = {
     "FRONT": (0.0, -1.0, 0.0), "BACK": (0.0, 1.0, 0.0),
     "LEFT": (-1.0, 0.0, 0.0), "RIGHT": (1.0, 0.0, 0.0),
+    "FRONT_LEFT": (-1.0, -1.0, 0.0), "FRONT_RIGHT": (1.0, -1.0, 0.0),
+    "BACK_LEFT": (-1.0, 1.0, 0.0), "BACK_RIGHT": (1.0, 1.0, 0.0),
     "TOP": (0.0, 0.0, 1.0), "BOTTOM": (0.0, 0.0, -1.0),
     "ISO": (1.0, -1.0, 0.7),
 }
+EYE_LEVEL_AXES = frozenset({"FRONT", "BACK", "LEFT", "RIGHT", "FRONT_LEFT", "FRONT_RIGHT", "BACK_LEFT", "BACK_RIGHT"})
+
+
+def equalize_turnaround_cameras(plans):
+    """Equalize ``ortho_scale`` across eye-level orthographic axis tiles so turnaround heights match 1:1."""
+    eye = [p for p in plans if isinstance(p.get("item"), str) and p["item"] in EYE_LEVEL_AXES
+           and isinstance(p.get("camera"), dict) and p["camera"].get("projection") == "ORTHOGRAPHIC"
+           and not p["camera"].get("reused_from")]
+    if len(eye) < 2:
+        return
+    max_half = max(float(p["camera"]["details"].get("ortho_scale", 0.0)) * 0.5 for p in eye)
+    if max_half <= 0.0:
+        return
+    for p in eye:
+        cam = p["camera"]
+        det = cam["details"]
+        depth = max(float(det.get("clip_end", max_half * 12.0)), max_half * 12.0)
+        aspect = float(cam.get("aspect", 1.0))
+        half_w, half_h = (max_half, max_half / aspect) if aspect >= 1.0 else (max_half * aspect, max_half)
+        cam["projection_matrix"] = orthographic_projection(half_w, half_h, depth)
+        det["ortho_scale"] = max_half * 2.0
+        det["clip_end"] = depth
 
 
 def _normalized(vector):
@@ -453,6 +477,8 @@ def default_resolution(args, views, shading, adaptive=None):
         return args["resolution"]
     if "image" in args and "frames" in args:
         return JOB_STRIP_RESOLUTION
+    if args.get("sheet"):
+        return JOB_STRIP_RESOLUTION if len(views) > 6 else DETAIL_RESOLUTION
     if adaptive if adaptive is not None else adaptive_resolution_enabled():
         has_ref = any(type(view) is dict and "reference" in view for view in views)
         return adaptive_resolution(shading, has_reference=has_ref, has_image="image" in args,

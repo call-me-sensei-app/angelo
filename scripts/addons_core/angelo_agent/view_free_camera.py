@@ -15,8 +15,9 @@ draws them all; ``view_motion`` holds a free camera over a strip's frames.
 """
 
 from . import view_cache
-from .view_framing import (LOOK_RESOLUTION, SENSOR_WIDTH_MM, box_depths, free_camera, look_at_basis, output_size,
-                           render_aspect)
+from .view_framing import (AXIS_DIRECTIONS, LOOK_RESOLUTION, SENSOR_WIDTH_MM, axis_basis, box_depths, camera_matrix,
+                           free_camera, look_at_basis, orthographic_fit, orthographic_projection, output_size,
+                           render_aspect, view_matrix)
 from .view_spec import CAMERA, framing_kind
 
 
@@ -86,7 +87,28 @@ def plan(window, references, index, item, shared, epoch, resolution, *, explicit
         return result, facts
     pair = (view_compare.reference(references, item["reference"], "views[%d].reference" % index)
             if "reference" in item else None)
-    result, facts = camera(window, item, shared["bounds"], epoch, resolution, pair and pair["aspect"])
+    if "axis" in item:
+        pts = shared.get("target_points")
+        if pts is None:
+            pts = shared["bounds"][0]
+        if pts is None or len(pts) == 0:
+            from .refusal_codes import coded
+            raise coded(RuntimeError("No visible geometry to frame axis reference view"), "VALIDATION")
+        basis = axis_basis(AXIS_DIRECTIONS[item["axis"]])
+        center, half, distance, depth = orthographic_fit(pts, basis)
+        aspect = pair["aspect"] if pair is not None else 1.0
+        half_w, half_h = (half * aspect, half) if aspect >= 1.0 else (half, half / aspect)
+        world = camera_matrix(center, basis, distance)
+        result = {
+            "epoch": epoch, "scene_uid": window.scene.session_uid, "source": "AXIS:" + item["axis"],
+            "projection": "ORTHOGRAPHIC", "matrix_world": world, "view_matrix": view_matrix(world),
+            "projection_matrix": orthographic_projection(half_w, half_h, depth), "aspect": aspect,
+            "details": {"ortho_scale": max(half_w, half_h) * 2.0, "clip_start": 0.0, "clip_end": depth,
+                        "center_world": list(center), "direction_world": list(basis[2])},
+        }
+        facts = {}
+    else:
+        result, facts = camera(window, item, shared["bounds"], epoch, resolution, pair and pair["aspect"])
     if pair is not None:
         result["from_reference"] = True
         result["reference_resolution"] = resolution

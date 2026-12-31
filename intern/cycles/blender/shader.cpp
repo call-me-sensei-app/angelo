@@ -1147,6 +1147,52 @@ static ShaderNode *add_node(Scene *scene,
     white_noise_node->set_dimensions(b_node.custom1);
     node = white_noise_node;
   }
+  else if (b_node.is_type("ShaderNodeTexAngeloSolid"_ustr)) {
+    const auto &storage = *static_cast<blender::NodeTexAngeloSolid *>(b_node.storage);
+    AngeloSolidTextureNode *solid = graph->create_node<AngeloSolidTextureNode>();
+    solid->set_matter(storage.matter);
+    solid->set_face_mode(storage.face_mode);
+    const blender::TexMapping &b_texture_mapping = storage.base.tex_mapping;
+    get_tex_mapping(solid, &b_texture_mapping);
+    node = solid;
+  }
+  else if (b_node.is_type("ShaderNodeTexAngeloEarth"_ustr)) {
+    const auto &storage = *static_cast<blender::NodeTexAngeloEarth *>(b_node.storage);
+    AngeloEarthTextureNode *earth = graph->create_node<AngeloEarthTextureNode>();
+    earth->set_earth_type(storage.earth_type);
+    const blender::TexMapping &b_texture_mapping = storage.base.tex_mapping;
+    get_tex_mapping(earth, &b_texture_mapping);
+    node = earth;
+  }
+  else if (b_node.is_type("ShaderNodeTexAngeloSnow"_ustr)) {
+    const auto &storage = *static_cast<blender::NodeTexAngeloSnow *>(b_node.storage);
+    AngeloSnowTextureNode *snow = graph->create_node<AngeloSnowTextureNode>();
+    snow->set_snow_preset(storage.snow_preset);
+    const blender::TexMapping &b_texture_mapping = storage.base.tex_mapping;
+    get_tex_mapping(snow, &b_texture_mapping);
+    node = snow;
+  }
+  else if (b_node.is_type("ShaderNodeTexAngeloCloth"_ustr)) {
+    const auto &storage = *static_cast<blender::NodeTexAngeloCloth *>(b_node.storage);
+    AngeloClothTextureNode *cloth = graph->create_node<AngeloClothTextureNode>();
+    const int fam = (storage.cloth_family >= 0 && storage.cloth_family <= 2) ? storage.cloth_family : 0;
+    const int max_pre = (fam == 1) ? 4 : ((fam == 2) ? 3 : 27);
+    const int pre = (storage.cloth_preset < 0) ? 0 : ((storage.cloth_preset > max_pre) ? max_pre : storage.cloth_preset);
+    cloth->set_cloth_family(fam);
+    cloth->set_cloth_preset(pre);
+    const blender::TexMapping &b_texture_mapping = storage.base.tex_mapping;
+    get_tex_mapping(cloth, &b_texture_mapping);
+    node = cloth;
+  }
+  else if (b_node.is_type("ShaderNodeTexAngeloScratches"_ustr)) {
+    const auto &storage = *static_cast<blender::NodeTexAngeloScratches *>(b_node.storage);
+    AngeloScratchesTextureNode *scratches = graph->create_node<AngeloScratchesTextureNode>();
+    const int pat = (storage.pattern >= 0 && storage.pattern <= 4) ? storage.pattern : 0;
+    scratches->set_pattern(pat);
+    const blender::TexMapping &b_texture_mapping = storage.base.tex_mapping;
+    get_tex_mapping(scratches, &b_texture_mapping);
+    node = scratches;
+  }
   else if (b_node.is_type("ShaderNodeNormalMap"_ustr)) {
     const auto &storage = *static_cast<blender::NodeShaderNormalMap *>(b_node.storage);
     NormalMapNode *nmap = graph->create_node<NormalMapNode>();
@@ -1587,7 +1633,8 @@ static void add_nodes(Scene *scene,
                     proxy_input_map,
                     proxy_output_map);
 
-  BKE_id_free(nullptr, &localtree->id);
+  /* Skip UI callbacks that access global data, this is a temporary copy. */
+  BKE_id_free_ex(nullptr, &localtree->id, blender::LIB_ID_FREE_NO_UI_USER, true);
 }
 
 static void add_nodes(Scene *scene,
@@ -1611,8 +1658,7 @@ static void add_nodes(Scene *scene,
 }
 
 /* Look up and constant fold all references to View Layer attributes. */
-void BlenderSync::resolve_view_layer_attributes(Shader *shader,
-                                                ShaderGraph *graph,
+bool BlenderSync::resolve_view_layer_attributes(ShaderGraph *graph,
                                                 blender::Depsgraph &b_depsgraph)
 {
   bool updated = false;
@@ -1669,12 +1715,7 @@ void BlenderSync::resolve_view_layer_attributes(Shader *shader,
     }
   }
 
-  if (updated) {
-    shader_map.set_flag(shader, SHADER_WITH_LAYER_ATTRS);
-  }
-  else {
-    shader_map.clear_flag(shader, SHADER_WITH_LAYER_ATTRS);
-  }
+  return updated;
 }
 
 bool BlenderSync::scene_attr_needs_recalc(Shader *shader, blender::Depsgraph &b_depsgraph)
@@ -1697,9 +1738,6 @@ void BlenderSync::sync_materials(blender::Depsgraph &b_depsgraph,
                                  bool update_time)
 {
   shader_map.set_default(scene->default_surface);
-
-  TaskPool pool;
-  set<Shader *> updated_shaders;
 
   /* When consecutive view layers to be rendered have different AOVs or if those AOVs are merely
    * reordered, the AOV offsets in the shaders that have AOV output nodes must be updated via
@@ -1727,6 +1765,16 @@ void BlenderSync::sync_materials(blender::Depsgraph &b_depsgraph,
   const bool aovs_changed_between_view_layers = new_shader_view_layer_aovs !=
                                                 shader_view_layer_aovs;
 
+  /* Materials to sync. */
+  struct MaterialSync {
+    blender::Material *b_mat;
+    Shader *shader;
+    bool has_layer_attrs = false;
+  };
+  vector<MaterialSync> materials;
+
+  /* Find materials that need to be synced. The shader map is not thread-safe, so this
+   * happens before creating the shader graphs in parallel. */
   blender::DEGIDIterData data{};
   data.graph = &b_depsgraph;
   ITER_BEGIN (blender::DEG_iterator_ids_begin,
@@ -1748,71 +1796,68 @@ void BlenderSync::sync_materials(blender::Depsgraph &b_depsgraph,
         scene_attr_needs_recalc(shader, b_depsgraph) || aovs_changed_between_view_layers ||
         (shader->has_time_dependency && update_time))
     {
-      unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
-
-      shader->name = BKE_id_name(b_mat.id);
-      shader->set_pass_id(b_mat.index);
-
-      /* create nodes */
-      if (b_mat.nodetree) {
-        add_nodes(scene, *b_engine, *b_data, *b_scene, b_depsgraph, graph.get(), *b_mat.nodetree);
-      }
-      else {
-        DiffuseBsdfNode *diffuse = graph->create_node<DiffuseBsdfNode>();
-        diffuse->set_color(make_float3(b_mat.r, b_mat.g, b_mat.b));
-
-        ShaderNode *out = graph->output();
-        graph->connect(diffuse->output("BSDF"), out->input("Surface"));
-      }
-
-      resolve_view_layer_attributes(shader, graph.get(), b_depsgraph);
-
-      /* settings */
-      blender::PointerRNA mat_rna_ptr = RNA_id_pointer_create(&b_mat.id);
-      blender::PointerRNA cmat = RNA_pointer_get(&mat_rna_ptr, "cycles");
-      shader->set_emission_sampling_method(get_emission_sampling(cmat));
-      shader->set_use_transparent_shadow(b_mat.blend_flag & blender::MA_BL_TRANSPARENT_SHADOW);
-      shader->set_use_bump_map_correction(get_boolean(cmat, "use_bump_map_correction"));
-      shader->set_volume_sampling_method(get_volume_sampling(cmat));
-      shader->set_volume_interpolation_method(get_volume_interpolation(cmat));
-      shader->set_volume_step_rate(get_float(cmat, "volume_step_rate"));
-      shader->set_displacement_method(get_displacement_method(b_mat));
-
-      shader->set_graph(std::move(graph));
-
-      /* By simplifying the shader graph as soon as possible, some
-       * redundant shader nodes might be removed which prevents loading
-       * unnecessary attributes later.
-       *
-       * However, since graph simplification also accounts for mix
-       * weight, this would cause frequent expensive resyncs in interactive
-       * sessions, so for those sessions optimization is only performed
-       * right before compiling.
-       */
-      if (!preview) {
-        pool.push([graph = shader->graph.get(), scene = scene] { graph->simplify(scene); });
-        /* NOTE: Update shaders out of the threads since those routines
-         * are accessing and writing to a global context.
-         */
-        updated_shaders.insert(shader);
-      }
-      else {
-        /* NOTE: Update tagging can access links which are being
-         * optimized out.
-         */
-        shader->tag_update(scene);
-      }
+      materials.push_back({&b_mat, shader});
     }
   }
   ITER_END;
 
-  pool.wait_work();
+  /* Create shader graphs in parallel, each material only modifies its own shader. */
+  parallel_for_each(materials, [&](MaterialSync &material) {
+    blender::Material &b_mat = *material.b_mat;
+    Shader *shader = material.shader;
+    unique_ptr<ShaderGraph> graph = make_unique<ShaderGraph>();
+
+    shader->name = BKE_id_name(b_mat.id);
+    shader->set_pass_id(b_mat.index);
+
+    /* create nodes */
+    if (b_mat.nodetree) {
+      add_nodes(scene, *b_engine, *b_data, *b_scene, b_depsgraph, graph.get(), *b_mat.nodetree);
+    }
+    else {
+      DiffuseBsdfNode *diffuse = graph->create_node<DiffuseBsdfNode>();
+      diffuse->set_color(make_float3(b_mat.r, b_mat.g, b_mat.b));
+
+      ShaderNode *out = graph->output();
+      graph->connect(diffuse->output("BSDF"), out->input("Surface"));
+    }
+
+    material.has_layer_attrs = resolve_view_layer_attributes(graph.get(), b_depsgraph);
+
+    /* settings */
+    blender::PointerRNA mat_rna_ptr = RNA_id_pointer_create(&b_mat.id);
+    blender::PointerRNA cmat = RNA_pointer_get(&mat_rna_ptr, "cycles");
+    shader->set_emission_sampling_method(get_emission_sampling(cmat));
+    shader->set_use_transparent_shadow(b_mat.blend_flag & blender::MA_BL_TRANSPARENT_SHADOW);
+    shader->set_use_bump_map_correction(get_boolean(cmat, "use_bump_map_correction"));
+    shader->set_volume_sampling_method(get_volume_sampling(cmat));
+    shader->set_volume_interpolation_method(get_volume_interpolation(cmat));
+    shader->set_volume_step_rate(get_float(cmat, "volume_step_rate"));
+    shader->set_displacement_method(get_displacement_method(b_mat));
+
+    shader->set_graph(std::move(graph));
+
+    /* By simplifying the shader graph as soon as possible, some
+     * redundant shader nodes might be removed which prevents loading
+     * unnecessary attributes later.
+     *
+     * However, since graph simplification also accounts for mix
+     * weight, this would cause frequent expensive resyncs in interactive
+     * sessions, so for those sessions optimization is only performed
+     * right before compiling.
+     */
+    if (!preview) {
+      shader->graph->simplify(scene);
+    }
+  });
 
   /* Info on the new AOVs becomes info on the old AOVs. */
   shader_view_layer_aovs = std::move(new_shader_view_layer_aovs);
 
-  for (Shader *shader : updated_shaders) {
-    shader->tag_update(scene);
+  /* Update shaders outside of the threads, since this accesses and writes to scene data. */
+  for (const MaterialSync &material : materials) {
+    shader_map.set_flag(material.shader, SHADER_WITH_LAYER_ATTRS, material.has_layer_attrs);
+    material.shader->tag_update(scene);
   }
 }
 
@@ -1931,7 +1976,8 @@ void BlenderSync::sync_world(blender::Depsgraph &b_depsgraph,
       background->set_visibility(visibility);
     }
 
-    resolve_view_layer_attributes(shader, graph.get(), b_depsgraph);
+    shader_map.set_flag(
+        shader, SHADER_WITH_LAYER_ATTRS, resolve_view_layer_attributes(graph.get(), b_depsgraph));
 
     shader->set_graph(std::move(graph));
     shader->tag_update(scene);
@@ -2029,7 +2075,9 @@ void BlenderSync::sync_lights(blender::Depsgraph &b_depsgraph, bool update_all, 
         graph->connect(emission->output("Emission"), out->input("Surface"));
       }
 
-      resolve_view_layer_attributes(shader, graph.get(), b_depsgraph);
+      shader_map.set_flag(shader,
+                          SHADER_WITH_LAYER_ATTRS,
+                          resolve_view_layer_attributes(graph.get(), b_depsgraph));
 
       shader->set_graph(std::move(graph));
       shader->tag_update(scene);

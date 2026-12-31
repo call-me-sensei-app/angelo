@@ -390,15 +390,17 @@ def blend_import_profile(engine, params):
 def _export_to(path, exporter, options):
     import addon_utils
     import bpy
+    from .engine_export_state import suppress_camera_flatten
     options = dict(options)
-    if exporter == "fbx":
-        addon_utils.enable("io_scene_fbx", default_set=False, persistent=False)
-        if "object_types" in options:
-            options["object_types"] = set(options["object_types"])
-        return bpy.ops.export_scene.fbx(filepath=path, check_existing=False, use_selection=False, **options)
-    addon_utils.enable("io_scene_gltf2", default_set=False, persistent=False)
-    return bpy.ops.export_scene.gltf(filepath=path, check_existing=False, export_format="GLB",
-                                     will_save_settings=False, use_active_scene=True, use_selection=False, **options)
+    with suppress_camera_flatten():
+        if exporter == "fbx":
+            addon_utils.enable("io_scene_fbx", default_set=False, persistent=False)
+            if "object_types" in options:
+                options["object_types"] = set(options["object_types"])
+            return bpy.ops.export_scene.fbx(filepath=path, check_existing=False, use_selection=False, **options)
+        addon_utils.enable("io_scene_gltf2", default_set=False, persistent=False)
+        return bpy.ops.export_scene.gltf(filepath=path, check_existing=False, export_format="GLB",
+                                         will_save_settings=False, use_active_scene=True, use_selection=False, **options)
 
 
 def preflight_child(spec):

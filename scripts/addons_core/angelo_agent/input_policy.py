@@ -29,7 +29,9 @@ PASSIVE_OVERLAYS = frozenset({"angelo.intro", "angelo.card_host", "angelo.provid
                               "angelo.save_version_publish",   # Save Version's deferred report: one timer tick, nothing kept.
                               "angelo.web_export",   # Waiting for the World's picture: its timer, and Esc to cancel.
                               "angelo.markup_viewer",   # A picture marked up over the 3D view (markup_overlay).
-                              "angelo.motion_ref_deck_overlay"})   # Multi-clip video ref deck over 3D view.
+                              "angelo.motion_ref_deck_overlay",   # Multi-clip video ref deck over 3D view.
+                              "angelo.learn_lesson_bar",   # Interactive offline lesson HUD bar over 3D view.
+                              "angelo.voice_dictate"})   # Background voice dictation monitor (always passes input through).
 # Angelo's own modal operators that hold the window's input on purpose: an approval waits for its card's buttons,
 # Return or Esc, and the chat must not take those keys. Every Angelo modal operator is in exactly one of
 # CANVAS_INPUTS, PASSIVE_OVERLAYS and HOLDING_TOOLS (test_native_chat_start_states), so a new one is classified
@@ -65,12 +67,17 @@ HOLDING_TOOLS = frozenset({"angelo.accept_native_preview",
                            "angelo.tactile_hand_feel",
                            "angelo.anim_motion_trail_edit",
                            "angelo.anim_slider_scrub",
+                           "angelo.anim_pivot_bank_modal",
                            "angelo.hair_texture_draw",
                            "angelo.motion_combo_drag_strip",
                            "angelo.pbr_brush_paint",
                            "angelo.char_conform_pin_modal",
                            "angelo.rig_transfer_joints_modal",
-                           "angelo.body_jiggle_regions_modal"})
+                           "angelo.body_jiggle_regions_modal",
+                           "angelo.flex_folds_place_zone",
+                           "angelo.image_to_pbr_paint_surface",
+                           "angelo.image_to_pbr_pick_quad",
+                           "angelo.garment_tailor_seam_modal"})
 
 # Blender's auto-save waits while any modal operator runs, and the chat's input handler runs in every window that
 # shows the chat: before 1.0.6 Angelo never auto-saved with the chat open. The canvases and overlays above only

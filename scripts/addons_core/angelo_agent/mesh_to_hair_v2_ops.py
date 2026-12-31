@@ -188,6 +188,7 @@ def apply_v2_materialization(scene, primary_obj, payload, extra_objs, *, allow_f
             ue5_scale=float(payload.get("ue5_scale", 1.0)),
             ue5_offset_cm=tuple(payload.get("ue5_offset_cm", (0.0, 0.0, 0.0))),
             export_groups=payload.get("export_groups"),
+            cubic_bezier=bool(payload.get("export_abc_cubic", False)),
             verify=True,
         )
     return abc_summary

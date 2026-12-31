@@ -147,10 +147,13 @@ principled_bsdf_emission(KernelGlobals kg,
   }
 
   /* Emission (attenuated by sheen and coat) */
-  const Spectrum emission = rgb_to_spectrum(stack_load(stack, data.emission_color)) *
-                            stack_load(stack, data.emission_strength);
-  if (!is_zero(emission)) {
-    emission_setup(sd, emission * weight);
+  const float emission_strength = stack_load(stack, data.emission_strength);
+  if (emission_strength != 0.0f) {
+    const Spectrum emission = rgb_to_spectrum(stack_load(stack, data.emission_color)) *
+                              emission_strength;
+    if (!is_zero(emission)) {
+      emission_setup(sd, emission * weight);
+    }
   }
 
   return weight;
@@ -289,6 +292,9 @@ ccl_device
         }
         /* Attenuate other components */
         weight *= (1.0f - metallic);
+        if (is_zero(weight)) {
+          break;
+        }
       }
 
       const bool thin_wall = stack_load(stack, data.thin_wall);
@@ -357,6 +363,9 @@ ccl_device
         }
         /* Attenuate other components */
         weight *= (1.0f - transmission_weight);
+        if (is_zero(weight)) {
+          break;
+        }
       }
 
       /* Apply IOR adjustment */
@@ -373,36 +382,61 @@ ccl_device
 
       /* Specular component */
       if (reflective_caustics && (eta != 1.0f || thinfilm_thickness > 0.1f)) {
-        ccl_private MicrofacetBsdf *bsdf = (ccl_private MicrofacetBsdf *)bsdf_alloc(
-            sd, sizeof(MicrofacetBsdf), weight);
-        ccl_private FresnelGeneralizedSchlick *fresnel =
-            (bsdf != nullptr) ? (ccl_private FresnelGeneralizedSchlick *)closure_alloc_extra(
-                                    sd, sizeof(FresnelGeneralizedSchlick)) :
-                                nullptr;
+        const bool is_simple_dielectric = (eta > 1.0f && specular_ior_level == 0.5f &&
+                                           thinfilm_thickness <= THINFILM_THICKNESS_CUTOFF &&
+                                           isequal(specular_tint, white));
+        if (is_simple_dielectric) {
+          ccl_private MicrofacetBsdf *bsdf = (ccl_private MicrofacetBsdf *)bsdf_alloc(
+              sd, sizeof(MicrofacetBsdf), weight);
+          if (bsdf) {
+            bsdf->N = valid_reflection_N;
+            bsdf->ior = eta;
+            bsdf->T = T;
+            bsdf->alpha_x = alpha_x;
+            bsdf->alpha_y = alpha_y;
 
-        if (bsdf && fresnel) {
-          bsdf->N = valid_reflection_N;
-          bsdf->ior = eta;
-          bsdf->T = T;
-          bsdf->alpha_x = alpha_x;
-          bsdf->alpha_y = alpha_y;
+            /* setup bsdf */
+            sd->runtime_flag |= bsdf_microfacet_ggx_setup(bsdf);
+            const bool is_multiggx = (distribution == CLOSURE_BSDF_MICROFACET_MULTI_GGX_GLASS_ID);
+            const Spectrum specular_albedo = bsdf_microfacet_setup_fresnel_dielectric(
+                kg, bsdf, sd->wi, is_multiggx);
 
-          fresnel->f0 = f0 * specular_tint;
-          fresnel->f90 = white;
-          fresnel->exponent = -eta;
-          fresnel->tint = {white, black};
-          fresnel->thin_film = {thinfilm_thickness, thinfilm_ior};
+            const Spectrum albedo = bsdf->weight * reduce_max(specular_albedo);
+            weight = closure_layering_weight(albedo, weight);
+          }
+        }
+        else {
+          ccl_private MicrofacetBsdf *bsdf = (ccl_private MicrofacetBsdf *)bsdf_alloc(
+              sd, sizeof(MicrofacetBsdf), weight);
+          ccl_private FresnelGeneralizedSchlick *fresnel =
+              (bsdf != nullptr) ? (ccl_private FresnelGeneralizedSchlick *)closure_alloc_extra(
+                                      sd, sizeof(FresnelGeneralizedSchlick)) :
+                                  nullptr;
 
-          /* setup bsdf */
-          sd->runtime_flag |= bsdf_microfacet_ggx_setup(bsdf);
-          const bool is_multiggx = (distribution == CLOSURE_BSDF_MICROFACET_MULTI_GGX_GLASS_ID);
-          const Spectrum specular_albedo = bsdf_microfacet_setup_fresnel_generalized_schlick(
-              kg, bsdf, sd->wi, fresnel, is_multiggx);
+          if (bsdf && fresnel) {
+            bsdf->N = valid_reflection_N;
+            bsdf->ior = eta;
+            bsdf->T = T;
+            bsdf->alpha_x = alpha_x;
+            bsdf->alpha_y = alpha_y;
 
-          /* This lobe has zero transmission. Reuse its reflection albedo with the
-           * energy-compensated weight, as in closure_layer_albedo(). */
-          const Spectrum albedo = bsdf->weight * reduce_max(specular_albedo);
-          weight = closure_layering_weight(albedo, weight);
+            fresnel->f0 = f0 * specular_tint;
+            fresnel->f90 = white;
+            fresnel->exponent = -eta;
+            fresnel->tint = {white, black};
+            fresnel->thin_film = {thinfilm_thickness, thinfilm_ior};
+
+            /* setup bsdf */
+            sd->runtime_flag |= bsdf_microfacet_ggx_setup(bsdf);
+            const bool is_multiggx = (distribution == CLOSURE_BSDF_MICROFACET_MULTI_GGX_GLASS_ID);
+            const Spectrum specular_albedo = bsdf_microfacet_setup_fresnel_generalized_schlick(
+                kg, bsdf, sd->wi, fresnel, is_multiggx);
+
+            /* This lobe has zero transmission. Reuse its reflection albedo with the
+             * energy-compensated weight, as in closure_layer_albedo(). */
+            const Spectrum albedo = bsdf->weight * reduce_max(specular_albedo);
+            weight = closure_layering_weight(albedo, weight);
+          }
         }
       }
 
@@ -427,7 +461,7 @@ ccl_device
             bssrdf->radius = rgb_to_spectrum(
                 max(subsurface_radius * subsurface_scale, zero_float3()));
             bssrdf->albedo = clamped_base_color;
-            bssrdf->N = maybe_ensure_valid_specular_reflection(sd, N);
+            bssrdf->N = valid_reflection_N;
             bssrdf->alpha = sqr(roughness);
             /* IOR is clamped to [1.01..3.8] inside bssrdf_setup */
             bssrdf->ior = eta;
@@ -1290,7 +1324,9 @@ ccl_device_noinline void svm_node_principled_volume(
   float density = stack_load(stack, node.density);
   density = weight * fmaxf(density, 0.0f);
 
-  if (density > 0.0f) {
+  const bool has_volume_attrs = (sd->object_flag & SD_OBJECT_HAS_VOLUME_SHADER_ATTRS) != 0;
+
+  if (density > 0.0f && has_volume_attrs) {
     /* Density and color attribute lookup if available. */
     const AttributeDescriptor attr_density = find_attribute(kg, sd, node.attr_density);
     if (is_attribute_found(attr_density)) {
@@ -1303,28 +1339,33 @@ ccl_device_noinline void svm_node_principled_volume(
     /* Compute scattering color. */
     Spectrum color = closure_weight;
 
-    const AttributeDescriptor attr_color = find_attribute(kg, sd, node.attr_color);
-    if (is_attribute_found(attr_color)) {
-      color *= rgb_to_spectrum(primitive_volume_attribute<float3>(kg, sd, attr_color, true));
+    if (has_volume_attrs) {
+      const AttributeDescriptor attr_color = find_attribute(kg, sd, node.attr_color);
+      if (is_attribute_found(attr_color)) {
+        color *= rgb_to_spectrum(primitive_volume_attribute<float3>(kg, sd, attr_color, true));
+      }
     }
 
     /* Add closure for volume scattering. */
-    ccl_private HenyeyGreensteinVolume *volume = (ccl_private HenyeyGreensteinVolume *)bsdf_alloc(
-        sd, sizeof(HenyeyGreensteinVolume), color * density);
-    if (volume) {
-      const float anisotropy = stack_load(stack, node.anisotropy);
-      volume->g = anisotropy;
-      sd->runtime_flag |= volume_henyey_greenstein_setup(volume);
+    if (sd->num_closure_left > 0) {
+      ccl_private HenyeyGreensteinVolume *volume = (ccl_private HenyeyGreensteinVolume *)bsdf_alloc(
+          sd, sizeof(HenyeyGreensteinVolume), color * density);
+      if (volume) {
+        const float anisotropy = stack_load(stack, node.anisotropy);
+        volume->g = anisotropy;
+        sd->runtime_flag |= volume_henyey_greenstein_setup(volume);
+      }
     }
 
     /* Add extinction weight. */
-    const float3 absorption_color = max(sqrt(stack_load(stack, node.absorption_color)),
-                                        zero_float3());
-
+    const float3 raw_absorption_color = stack_load(stack, node.absorption_color);
     const Spectrum zero = zero_spectrum();
     const Spectrum one = one_spectrum();
-    const Spectrum absorption = max(one - color, zero) *
-                                max(one - rgb_to_spectrum(absorption_color), zero);
+    Spectrum absorption = max(one - color, zero);
+    if (!is_zero(raw_absorption_color)) {
+      const float3 absorption_color = max(sqrt(raw_absorption_color), zero_float3());
+      absorption *= max(one - rgb_to_spectrum(absorption_color), zero);
+    }
     volume_extinction_setup(sd, (color + absorption) * density);
   }
 
@@ -1346,10 +1387,12 @@ ccl_device_noinline void svm_node_principled_volume(
     float T = stack_load(stack, node.temperature);
 
     /* Add flame temperature from attribute if available. */
-    const AttributeDescriptor attr_temperature = find_attribute(kg, sd, node.attr_temperature);
-    if (is_attribute_found(attr_temperature)) {
-      const float temperature = primitive_volume_attribute<float>(kg, sd, attr_temperature, true);
-      T *= fmaxf(temperature, 0.0f);
+    if (has_volume_attrs) {
+      const AttributeDescriptor attr_temperature = find_attribute(kg, sd, node.attr_temperature);
+      if (is_attribute_found(attr_temperature)) {
+        const float temperature = primitive_volume_attribute<float>(kg, sd, attr_temperature, true);
+        T *= fmaxf(temperature, 0.0f);
+      }
     }
 
     T = fmaxf(T, 0.0f);

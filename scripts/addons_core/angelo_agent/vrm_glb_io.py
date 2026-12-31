@@ -97,36 +97,135 @@ def append_buffer_view(doc, bin_data, payload, target=None):
     return idx
 
 
-def append_image_bytes(doc, bin_data, raw_bytes, mime_type="image/png", name="Image"):
+def append_image_bytes(doc, bin_data, raw_bytes, mime_type="image/png", name="Image", *, sampler=None):
     """Embed raw PNG/JPEG bytes into GLB and return ``(image_idx, texture_idx)``."""
     bv_idx = append_buffer_view(doc, bin_data, raw_bytes)
     images = doc.setdefault("images", [])
     img_idx = len(images)
     images.append({"bufferView": bv_idx, "mimeType": mime_type, "name": name})
     samplers = doc.setdefault("samplers", [])
-    if not samplers:
-        samplers.append({"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497})
+    if isinstance(sampler, dict) and sampler:
+        samp_idx = None
+        for si, existing in enumerate(samplers):
+            if existing == sampler:
+                samp_idx = si
+                break
+        if samp_idx is None:
+            samp_idx = len(samplers)
+            samplers.append(dict(sampler))
+    else:
+        if not samplers:
+            samplers.append({"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497})
+        samp_idx = 0
     textures = doc.setdefault("textures", [])
     tex_idx = len(textures)
-    textures.append({"sampler": 0, "source": img_idx})
+    textures.append({"sampler": samp_idx, "source": img_idx})
     return img_idx, tex_idx
 
 
+def extract_glb_image_bytes(doc, bin_data, img_index):
+    """Extract embedded ``(raw_bytes, mime_type, name)`` for glTF image index ``img_index``, or ``None``."""
+    images = doc.get("images") or ()
+    views = doc.get("bufferViews") or ()
+    if not (isinstance(img_index, int) and not isinstance(img_index, bool) and 0 <= img_index < len(images)):
+        return None
+    img = images[img_index]
+    bv_idx = img.get("bufferView")
+    if not (isinstance(bv_idx, int) and not isinstance(bv_idx, bool) and 0 <= bv_idx < len(views)):
+        return None
+    bv = views[bv_idx]
+    off = int(bv.get("byteOffset", 0))
+    length = int(bv.get("byteLength", 0))
+    if off < 0 or length <= 0 or off + length > len(bin_data):
+        return None
+    mime = str(img.get("mimeType") or "image/png")
+    name = str(img.get("name") or f"VRM_Image_{img_index}")
+    return bytes(bin_data[off:off + length]), mime, name
+
+
+def extract_glb_texture_bytes(doc, bin_data, tex_index):
+    """Extract embedded ``(raw_bytes, mime_type, name)`` for glTF texture index ``tex_index``, or ``None``."""
+    textures = doc.get("textures") or ()
+    if not (isinstance(tex_index, int) and not isinstance(tex_index, bool) and 0 <= tex_index < len(textures)):
+        return None
+    img_idx = textures[tex_index].get("source")
+    res = extract_glb_image_bytes(doc, bin_data, img_idx)
+    if res is None:
+        return None
+    raw, mime, name = res
+    if name.startswith("VRM_Image_"):
+        name = f"VRM_Texture_{tex_index}"
+    return raw, mime, name
+
+
+_COMPONENT_META = {
+    5120: ("b", 1, 127.0, True),     # BYTE (signed int8)
+    5121: ("B", 1, 255.0, False),    # UNSIGNED_BYTE (uint8)
+    5122: ("h", 2, 32767.0, True),   # SHORT (signed int16)
+    5123: ("H", 2, 65535.0, False),  # UNSIGNED_SHORT (uint16)
+    5125: ("I", 4, 1.0, False),      # UNSIGNED_INT
+    5126: ("f", 4, 1.0, False),      # FLOAT
+}
+
+
+def _decode_row(row, ctype, normalized):
+    if ctype == 5126:
+        return tuple(float(v) for v in row)
+    if normalized:
+        _, _, denom, is_signed = _COMPONENT_META[ctype]
+        if is_signed:
+            return tuple(max(-1.0, float(v) / denom) for v in row)
+        return tuple(float(v) / denom for v in row)
+    return tuple(float(v) for v in row)
+
+
 def read_accessor_floats(doc, bin_data, acc_idx):
-    acc = doc["accessors"][acc_idx]
-    if acc["componentType"] != 5126:
-        raise ValueError(f"Expected FLOAT accessor, got componentType={acc['componentType']}")
-    width = TYPE_COMPONENTS[acc["type"]]
-    count = int(acc["count"])
-    fmt = "<" + ("f" * width)
+    """Read a glTF FLOAT or (normalized) integer accessor as a list of float tuples with bounds checking."""
+    accessors = doc.get("accessors") or ()
+    if not (isinstance(acc_idx, int) and not isinstance(acc_idx, bool) and 0 <= acc_idx < len(accessors)):
+        raise ValueError(f"Accessor index {acc_idx!r} out of range")
+    acc = accessors[acc_idx]
+    ctype = int(acc.get("componentType", -1))
+    if ctype not in _COMPONENT_META:
+        raise ValueError(f"Unsupported accessor componentType={ctype}")
+    code, csize, _denom, _signed = _COMPONENT_META[ctype]
+    normalized = bool(acc.get("normalized", False))
+    acc_type = acc.get("type")
+    if acc_type not in TYPE_COMPONENTS:
+        raise ValueError(f"Unsupported accessor type={acc_type!r}")
+    width = TYPE_COMPONENTS[acc_type]
+    count = int(acc.get("count", 0))
+    if count < 0:
+        raise ValueError(f"Negative accessor count={count}")
+    elem_bytes = width * csize
+    fmt = "<" + (code * width)
+    views = doc.get("bufferViews") or ()
     if "bufferView" in acc:
-        bv = doc["bufferViews"][acc["bufferView"]]
-        base = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
-        stride = int(bv.get("byteStride") or (width * 4))
-        if stride == width * 4:
-            vals = list(struct.iter_unpack(fmt, memoryview(bin_data)[base:base + count * stride]))
+        bv_i = acc["bufferView"]
+        if not (isinstance(bv_i, int) and not isinstance(bv_i, bool) and 0 <= bv_i < len(views)):
+            raise ValueError(f"Accessor bufferView {bv_i!r} out of range")
+        bv = views[bv_i]
+        bv_off = int(bv.get("byteOffset", 0))
+        bv_len = int(bv.get("byteLength", 0))
+        acc_off = int(acc.get("byteOffset", 0))
+        if bv_off < 0 or bv_len < 0 or acc_off < 0 or bv_off + bv_len > len(bin_data):
+            raise ValueError(f"bufferView {bv_i} exceeds BIN chunk bounds")
+        base = bv_off + acc_off
+        stride = int(bv.get("byteStride") or elem_bytes)
+        if stride < elem_bytes:
+            raise ValueError(f"Invalid byteStride {stride} < element size {elem_bytes}")
+        need_end = base + (count - 1) * stride + elem_bytes if count > 0 else base
+        if need_end > bv_off + bv_len or need_end > len(bin_data):
+            raise ValueError(f"Accessor {acc_idx} read range [{base}, {need_end}) exceeds bufferView bounds")
+        if stride == elem_bytes:
+            raw_iter = struct.iter_unpack(fmt, memoryview(bin_data)[base:base + count * elem_bytes])
+            vals = list(raw_iter) if ctype == 5126 else [_decode_row(r, ctype, normalized) for r in raw_iter]
         else:
-            vals = [struct.unpack_from(fmt, bin_data, base + i * stride) for i in range(count)]
+            vals = [
+                struct.unpack_from(fmt, bin_data, base + i * stride) if ctype == 5126
+                else _decode_row(struct.unpack_from(fmt, bin_data, base + i * stride), ctype, normalized)
+                for i in range(count)
+            ]
     else:
         vals = [(0.0,) * width] * count
     sparse = acc.get("sparse")
@@ -134,17 +233,22 @@ def read_accessor_floats(doc, bin_data, acc_idx):
         sp_count = int(sparse.get("count", 0))
         if sp_count > 0:
             idx_obj, val_obj = sparse["indices"], sparse["values"]
-            ibv = doc["bufferViews"][idx_obj["bufferView"]]
+            ibv = views[idx_obj["bufferView"]]
             ioff = int(ibv.get("byteOffset", 0)) + int(idx_obj.get("byteOffset", 0))
             ifmt = {5121: "<B", 5123: "<H", 5125: "<I"}[int(idx_obj["componentType"])]
             isz = struct.calcsize(ifmt)
-            vbv = doc["bufferViews"][val_obj["bufferView"]]
+            vbv = views[val_obj["bufferView"]]
             voff = int(vbv.get("byteOffset", 0)) + int(val_obj.get("byteOffset", 0))
-            vstride = int(vbv.get("byteStride") or (width * 4))
+            vstride = int(vbv.get("byteStride") or elem_bytes)
+            if ioff < 0 or ioff + sp_count * isz > len(bin_data):
+                raise ValueError(f"Sparse indices on accessor {acc_idx} exceed BIN chunk")
+            if voff < 0 or voff + (sp_count - 1) * vstride + elem_bytes > len(bin_data):
+                raise ValueError(f"Sparse values on accessor {acc_idx} exceed BIN chunk")
             for k in range(sp_count):
                 vi = struct.unpack_from(ifmt, bin_data, ioff + k * isz)[0]
                 if 0 <= vi < count:
-                    vals[vi] = struct.unpack_from(fmt, bin_data, voff + k * vstride)
+                    raw_r = struct.unpack_from(fmt, bin_data, voff + k * vstride)
+                    vals[vi] = raw_r if ctype == 5126 else _decode_row(raw_r, ctype, normalized)
     return vals
 
 

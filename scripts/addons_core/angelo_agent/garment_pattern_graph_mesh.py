@@ -258,7 +258,7 @@ def build_garment_mesh_from_graph(
             all_3d = np.vstack([pm["pts_3d"] for pm in panel_meshes])
     all_3d = _pushout_body_penetrations(all_3d, body_obj, view_layer=view_layer, min_clr_m=0.007)
     uv_offsets = _layout_panels_2d(panel_meshes)
-    graph_norm = {"name": g_name, "mesh_resolution_mm": res_mm, "panels": [pm["panel"] for pm in panel_meshes], "seams": seams_work}
+    graph_norm = {"name": g_name, "mesh_resolution_mm": res_mm, "panels": [pm["panel"] for pm in panel_meshes], "seams": seams_work, **({"tailor_mesh_seams": list(graph["tailor_mesh_seams"])} if graph.get("tailor_mesh_seams") else {})}
     seam_res = resolve_graph_seams(graph_norm, panel_meshes, verts_3d=all_3d)
 
     all_uv = np.vstack([pm["pts_2d_m"] + np.array(off)[None, :] for pm, off in zip(panel_meshes, uv_offsets)])
@@ -367,24 +367,53 @@ def build_garment_mesh_from_graph(
     _btn_p = seam_res.get("button_pairs")
     _zip_p = seam_res.get("zipper_pairs")
     _cls_p = seam_res.get("closure_pairs")
+    # Preserve or geometrically remap Tailor-authored mesh seams & allowances across retessellation (never bind stale global indices!).
+    from .studios.tailor.seam_remap import remap_tailor_allowances, remap_tailor_mesh_seams
+    orig_t_seams = [s for s in (graph_norm.get("tailor_mesh_seams") or ()) if isinstance(s, dict)]
+    t_seams_in = remap_tailor_mesh_seams(orig_t_seams, panel_meshes, uv_offsets, len(mesh.vertices), res_mm)
+    if orig_t_seams or t_seams_in:
+        graph_norm["tailor_mesh_seams"] = t_seams_in
+        mesh[PATTERN_GRAPH_PROP] = json.dumps(graph_norm)
+    remap_tailor_allowances(mesh, t_seams_in, seam_res, len(mesh.vertices))
+    out_sp, out_spids = [[int(a), int(b)] for a, b in weldable_st], list(seam_res.get("weldable_seam_ids") or ())
+    has_spids = (len(out_spids) == len(out_sp))
+    out_sim, out_srest, out_sscale = [[int(a), int(b)] for a, b in seam_res["stitches"]], [round(float(r), 5) for r in seam_res["stitch_rest"]], [round(float(s), 4) for s in seam_res["stitch_scale"]]
+    out_sids, out_skinds, out_trec = list(seam_res.get("stitch_seam_ids") or ()), list(seam_res.get("stitch_kinds") or ()), {}
+    if t_seams_in:
+        seen_sp = {(min(p[0], p[1]), max(p[0], p[1])) for p in out_sp}
+        seen_sim = {(min(p[0], p[1]), max(p[0], p[1])) for p in out_sim}
+        for ts in t_seams_in:
+            tid, valid_ps = str(ts.get("id") or ""), list(ts.get("pairs") or ())
+            if not valid_ps or not tid: continue
+            out_trec[tid] = dict(ts, pairs=valid_ps)
+            tkind = str(ts.get("seam_kind") or "STITCH").upper()
+            for a, b in valid_ps:
+                ek = (min(a, b), max(a, b))
+                if ek not in seen_sp:
+                    seen_sp.add(ek); out_sp.append([a, b])
+                    if has_spids: out_spids.append(tid)
+                if ek not in seen_sim:
+                    seen_sim.add(ek); out_sim.append([a, b]); out_srest.append(0.0); out_sscale.append(1.0); out_sids.append(tid); out_skinds.append(tkind)
     mesh[PATTERN_META_PROP] = json.dumps({
         "block": "CUSTOM_GRAPH", "fabric_preset": primary_fab,
         "layer_order": int(panel_meshes[0]["panel"].get("layer_order") or 1),
         "panel_names": [pm["id"] for pm in panel_meshes], "grain_angles_deg": grain_angles,
-        "seam_pairs": [[int(a), int(b)] for a, b in weldable_st],
-        "seam_pair_ids": list(seam_res.get("weldable_seam_ids") or ()),
+        "seam_pairs": out_sp,
+        "seam_pair_ids": out_spids,
         "closure_pairs": list(_cls_p) if _cls_p is not None else [],
         "button_pairs": [[int(a), int(b)] for a, b in (_btn_p if _btn_p is not None else ())],
         "zipper_pairs": [[int(a), int(b)] for a, b in (_zip_p if _zip_p is not None else ())],
-        "sim_stitches": [[int(a), int(b)] for a, b in seam_res["stitches"]],
-        "stitch_rest": [round(float(r), 5) for r in seam_res["stitch_rest"]],
-        "stitch_scale": [round(float(s), 4) for s in seam_res["stitch_scale"]],
-        "stitch_seam_ids": list(seam_res.get("stitch_seam_ids") or ()),
-        "stitch_kinds": list(seam_res.get("stitch_kinds") or ()),
+        "sim_stitches": out_sim,
+        "stitch_rest": out_srest,
+        "stitch_scale": out_sscale,
+        "stitch_seam_ids": out_sids,
+        "stitch_kinds": out_skinds,
+        "tailor_seam_records": out_trec,
         "vert_puckering": {str(k): round(float(v), 3) for k, v in seam_res["vert_puckering"].items()},
         "fold_edge_angles": {f"{a},{b}": round(float(v), 4) for (a, b), v in seam_res["fold_edge_angles"].items()},
         "fold_edge_weights": {f"{a},{b}": round(float(v), 3) for (a, b), v in (seam_res.get("fold_edge_weights") or {}).items()},
         "seam_edge_elastic": {f"{a},{b}": round(float(v), 4) for (a, b), v in seam_res["seam_edge_elastic"].items()},
+        "tailor_seams": [sm["tailor_seam"] for sm in seam_res["seam_metrics"] if sm.get("tailor_seam")],
         "uv_pack_scale": pack_scale, "seams_welded": False, "forward_xy": fwd_xy,
     })
     mesh.update()

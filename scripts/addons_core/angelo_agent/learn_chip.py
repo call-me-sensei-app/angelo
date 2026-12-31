@@ -224,7 +224,7 @@ def draw_chip(view, state, controller, x, y, width, height=40):
         if right - pill - 6 < text_x + 16:   # Narrow chip: keep body hit usable; + > This chat carries the pill.
             continue
         right -= pill + 6
-        view.shape(right, pill_y, pill, pill_h, tk.TEAL_SOFT, pill_h / 2)
+        view.shape(right, pill_y, pill, pill_h, tk.RAISED, pill_h / 2)
         text_y = pill_y + (max(2, (pill_h - 11) / 2 + 1) if compact else 7)
         view.text(label, right + 8, text_y, 11, tk.TEAL)
         state["hits"].append(((right, pill_y, pill, pill_h), action, value))

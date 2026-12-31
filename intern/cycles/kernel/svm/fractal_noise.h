@@ -68,16 +68,30 @@ ccl_device_noinline float noise_fbm(
   float maxamp = 0.0f;
   float sum = 0.0f;
 
-  for (int i = 0; i <= float_to_int(detail); i++) {
-    const float t = snoise_3d(fscale * p);
-    sum += t * amp;
-    maxamp += amp;
-    amp *= roughness;
-    fscale *= lacunarity;
-  }
+  const int octaves = float_to_int(detail);
   const float rmd = detail - floorf(detail);
+  const int last_octave = (rmd != 0.0f) ? (octaves + 1) : octaves;
+  const float max_c = fmaxf(fabsf(p.x), fmaxf(fabsf(p.y), fabsf(p.z)));
+  float t = 0.0f;
+
+  for (int i = 0; i <= last_octave; i++) {
+    float3 fp = fscale * p;
+    if (UNLIKELY(!(fabsf(fscale) * max_c < 99999.0f))) {
+      if (fabsf(fp.x) >= 100000.0f || fabsf(fp.y) >= 100000.0f || fabsf(fp.z) >= 100000.0f) {
+        const float3 precision_correction = 0.5f *
+                                            mask(fabs(fp) >= make_float3(1000000.0f), one_float3());
+        fp = fmod(fp, 100000.0f) + precision_correction;
+      }
+    }
+    t = noise_scale3(perlin_3d(fp.x, fp.y, fp.z));
+    if (i <= octaves) {
+      sum += t * amp;
+      maxamp += amp;
+      amp *= roughness;
+      fscale *= lacunarity;
+    }
+  }
   if (rmd != 0.0f) {
-    const float t = snoise_3d(fscale * p);
     const float sum2 = sum + t * amp;
     return normalize ? mix(0.5f * sum / maxamp + 0.5f, 0.5f * sum2 / (maxamp + amp) + 0.5f, rmd) :
                        mix(sum, sum2, rmd);

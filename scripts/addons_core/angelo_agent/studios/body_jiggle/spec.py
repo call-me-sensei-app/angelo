@@ -16,11 +16,23 @@ BODY_JIGGLE_OPS = (
     "REMOVE",
 )
 
-JIGGLE_MODES = ("AUTO", "MESH", "BONE")
+JIGGLE_MODES = ("AUTO", "MESH", "BONE", "COUPLED_IPC")
 JIGGLE_PRESETS = ("FIRM", "NATURAL", "SOFT", "STYLIZED")
 SUPPORT_LEVELS = ("NONE", "LIGHT", "FITTED", "TIGHT")
 EXPORT_TARGETS = ("VRM", "VRCHAT", "GODOT", "UNREAL", "ALL")
 EXPORT_MODES = ("BAKED", "RUNTIME")
+COUPLED_IPC_FABRICS = (
+    "AUTO",
+    "SILK_CHIFFON",
+    "COTTON_POPLIN",
+    "MEASURED_SILK",
+    "MEASURED_JERSEY",
+    "MEASURED_COTTON",
+    "HEAVY_DENIM",
+    "MEASURED_LEATHER",
+)
+FABRIC_ZONE_MODES = ("UNIFORM", "ANATOMICAL")
+IPC_DEVICES = ("AUTO", "CPU", "METAL", "CUDA")
 
 REGION_KEYS = ("BREAST_L", "BREAST_R", "GLUTE_L", "GLUTE_R")
 BREAST_REGIONS = ("BREAST_L", "BREAST_R")
@@ -94,73 +106,73 @@ JIGGLE_OBJ_SOCKETS = frozenset(
     for sock in (meta["anchor_socket"], meta["jiggle_socket"])
 )
 
-# Calibrated starting presets for breast tissue; glutes derive via GLUTE_MODIFIERS.
+# Calibrated starting presets for breast tissue (grounded in Scurr 2009 / Cai 2018); glutes derive via GLUTE_MODIFIERS.
 PRESET_PARAMS = {
     "FIRM": {
-        "frequency_hz": 4.2,
-        "damping_ratio": 0.42,
-        "mass_gain": 0.35,
-        "limit_out": 0.16,
+        "frequency_hz": 3.8,
+        "damping_ratio": 0.38,
+        "mass_gain": 0.58,
+        "limit_out": 0.18,
         "limit_in": 0.06,
-        "limit_up": 0.13,
-        "limit_down": 0.18,
-        "limit_lat": 0.14,
+        "limit_up": 0.15,
+        "limit_down": 0.20,
+        "limit_lat": 0.15,
         "tilt_share": 0.50,
-        "squash_strength": 0.30,
+        "squash_strength": 0.38,
     },
     "NATURAL": {
-        "frequency_hz": 2.8,
-        "damping_ratio": 0.28,
-        "mass_gain": 0.48,
+        "frequency_hz": 2.7,
+        "damping_ratio": 0.25,
+        "mass_gain": 0.75,
         "limit_out": 0.30,
-        "limit_in": 0.10,
+        "limit_in": 0.09,
         "limit_up": 0.24,
-        "limit_down": 0.34,
-        "limit_lat": 0.24,
+        "limit_down": 0.32,
+        "limit_lat": 0.22,
         "tilt_share": 0.55,
-        "squash_strength": 0.45,
+        "squash_strength": 0.52,
     },
     "SOFT": {
         "frequency_hz": 2.2,
-        "damping_ratio": 0.20,
-        "mass_gain": 0.58,
-        "limit_out": 0.44,
-        "limit_in": 0.13,
-        "limit_up": 0.34,
-        "limit_down": 0.48,
-        "limit_lat": 0.34,
-        "tilt_share": 0.60,
-        "squash_strength": 0.55,
+        "damping_ratio": 0.18,
+        "mass_gain": 0.88,
+        "limit_out": 0.40,
+        "limit_in": 0.11,
+        "limit_up": 0.30,
+        "limit_down": 0.40,
+        "limit_lat": 0.28,
+        "tilt_share": 0.58,
+        "squash_strength": 0.62,
     },
     "STYLIZED": {
-        "frequency_hz": 1.9,
-        "damping_ratio": 0.12,
-        "mass_gain": 0.70,
-        "limit_out": 0.62,
-        "limit_in": 0.16,
-        "limit_up": 0.48,
-        "limit_down": 0.65,
-        "limit_lat": 0.46,
-        "tilt_share": 0.65,
-        "squash_strength": 0.65,
+        "frequency_hz": 1.95,
+        "damping_ratio": 0.13,
+        "mass_gain": 1.00,
+        "limit_out": 0.48,
+        "limit_in": 0.13,
+        "limit_up": 0.36,
+        "limit_down": 0.46,
+        "limit_lat": 0.34,
+        "tilt_share": 0.62,
+        "squash_strength": 0.72,
     },
 }
 
 # Anatomical glute modifiers applied over base breast preset values.
 GLUTE_MODIFIERS = {
-    "freq_mult": 1.35,
-    "damping_add": 0.10,
-    "limit_mult": 0.58,
-    "tilt_mult": 0.55,
-    "squash_mult": 0.80,
+    "freq_mult": 1.15,
+    "damping_add": 0.05,
+    "limit_mult": 0.78,
+    "tilt_mult": 0.72,
+    "squash_mult": 1.00,
 }
 
 # Clothing / garment support modifiers.
 SUPPORT_MODIFIERS = {
     "NONE": {"freq_mult": 1.00, "damping_add": 0.00, "limit_mult": 1.00, "gain_mult": 1.00},
-    "LIGHT": {"freq_mult": 1.20, "damping_add": 0.08, "limit_mult": 0.75, "gain_mult": 0.85},
-    "FITTED": {"freq_mult": 1.50, "damping_add": 0.18, "limit_mult": 0.45, "gain_mult": 0.65},
-    "TIGHT": {"freq_mult": 2.00, "damping_add": 0.35, "limit_mult": 0.20, "gain_mult": 0.40},
+    "LIGHT": {"freq_mult": 1.12, "damping_add": 0.05, "limit_mult": 0.85, "gain_mult": 0.92},
+    "FITTED": {"freq_mult": 1.38, "damping_add": 0.14, "limit_mult": 0.55, "gain_mult": 0.72},
+    "TIGHT": {"freq_mult": 1.85, "damping_add": 0.30, "limit_mult": 0.25, "gain_mult": 0.45},
 }
 
 # Whole-token bone recognition tables (never substring match 'butt' inside 'button').
@@ -331,6 +343,14 @@ _REGION_OVERRIDE_SCHEMA = obj({
     "radius_scale": nullable(number(0.25, 3.0)),
 }, required=("region",))
 
+_FABRIC_ZONE_SCHEMA = obj({
+    "vertex_group": text(128),
+    "fabric_preset": nullable(enum(COUPLED_IPC_FABRICS, "SILK_CHIFFON")),
+    "stiffness_scale": number(0.05, 10.0, 1.0),
+    "bend_scale": number(0.05, 10.0, 1.0),
+    "friction": nullable(number(0.01, 1.5)),
+}, required=("vertex_group",))
+
 BODY_JIGGLE_SCHEMA = stated(obj({
     "operation": enum(BODY_JIGGLE_OPS, "INSPECT"),
     "target_object": nullable(text(128)),
@@ -356,6 +376,12 @@ BODY_JIGGLE_SCHEMA = stated(obj({
     "loop": boolean(False),
     "max_influences": integer(4, 8, 4),
     "region_overrides": array(_REGION_OVERRIDE_SCHEMA, 0, 4, []),
+    "cloth_fabric": enum(COUPLED_IPC_FABRICS, "SILK_CHIFFON"),
+    "fabric_zone_mode": enum(FABRIC_ZONE_MODES, "UNIFORM"),
+    "fabric_zones": array(_FABRIC_ZONE_SCHEMA, 0, 16, []),
+    "ipc_substeps": integer(1, 16, 4),
+    "ipc_device": enum(IPC_DEVICES, "AUTO"),
+    "measure_cushioning": boolean(True),
     "export_target": enum(EXPORT_TARGETS, "VRM"),
     "export_mode": enum(EXPORT_MODES, "RUNTIME"),
     "output_dir": nullable(text(512)),
@@ -375,13 +401,14 @@ BODY_JIGGLE_NOTES = {
     "body_jiggle_ops": (
         "Body Jiggle Studio — simple, anatomically grounded soft-tissue secondary motion for breasts and glutes "
         "(cross-platform macOS/Windows/Linux, zero Python per-frame handlers, deterministic scrubbing & Cycles/EEVEE "
-        "motion blur). Supports dual unified modes sharing one closed-form damped-oscillator solver and automatic "
-        "anatomical region detector: MESH mode (default AUTO; zero skeleton/weight edits via bone-parented Empty "
-        "proxies + compiled Geometry Nodes local-frame deformer keeping body and garments in lockstep) and BONE mode "
-        "(reuses existing Rigify/VRM/VRoid/MMD/DAZ/CC4 breast & glute bones or injects leaf bones with zero-drift "
-        "anchor weight stealing, 4-bone cap, and native Blender 5.3 Action OFFSET-layer baking). Operations: INSPECT "
-        "(read-only), SETUP, UPDATE, ADJUST_REGIONS, TEST_BOUNCE (read-only synthetic hop preview), EXPORT_PHYSICS "
-        "(VRM 1.0 VRMC_springBone, VRChat PhysBone v1.1 Unity C#, Godot 4.6+ SpringBoneSimulator3D, Unreal 5 "
-        "AnimDynamics/KawaiiPhysics experimental companion), and REMOVE (lossless weight/rig/modifier restoration)."
+        "motion blur). Supports three unified modes: MESH mode (default AUTO; zero skeleton/weight edits via "
+        "anisotropic piecewise oscillator, bone-parented Empties + Geometry Nodes local-frame deformer keeping fitted "
+        "garments in lockstep), BONE mode (reuses existing Rigify/VRM/VRoid/MMD/DAZ/CC4 bones or injects leaf bones "
+        "with zero-drift anchor weight stealing, 4-bone cap, and Blender 5.3 Action OFFSET-layer baking + runtime "
+        "export to VRM 1.0, VRChat PhysBone v1.1, Godot 4.6+, Unreal 5), and COUPLED_IPC mode (two-way Exact IPC "
+        "frictional contact between volumetric FLESH_TISSUE soft tissue and loose/multi-zone garments on Metal/CUDA/"
+        "CPU, letting sides hug the torso while center necklines drape freely and returning side/center gap and "
+        "vertical cushioning telemetry). Operations: INSPECT, SETUP, UPDATE, ADJUST_REGIONS, TEST_BOUNCE, "
+        "EXPORT_PHYSICS, and REMOVE."
     ),
 }

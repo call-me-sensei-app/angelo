@@ -167,7 +167,8 @@ class UnifiedHeadlessMcpContractTests(unittest.TestCase):
         h = external_mcp_tools.app_tools("headless")
         names = [t["name"] for t in h["tools"]]
         self.assertEqual(names, list(headless_mcp_contract.HEADLESS_TOOL_NAMES))
-        self.assertEqual(len(names), 11)
+        self.assertEqual(len(names), 12)
+        self.assertIn("angelo_call_tool", names)
         for dead in ("angelo_send", "angelo_status", "angelo_show", "angelo_answer_approval",
                      "angelo_execute_python", "angelo_inspect_preview", "angelo_accept_preview",
                      "angelo_discard_preview", "angelo_job_cancel", "angelo_scene", "angelo_viewport"):
@@ -301,7 +302,7 @@ class UnifiedHeadlessMcpContractTests(unittest.TestCase):
                 if plat == "windows":
                     self.assertIn("--config", plan["build_cmd"])
 
-    def test_unified_angelo_server_mcp_exposes_identical_11_tools_saveback_and_confinement(self):
+    def test_unified_angelo_server_mcp_exposes_identical_12_tools_saveback_and_confinement(self):
         legacy_list = angelo_server_mcp.dispatch_rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
                                                      "http://127.0.0.1:8420", mode="legacy")
         self.assertIn("angelo_server_health", {t["name"] for t in legacy_list["result"]["tools"]})
@@ -657,6 +658,7 @@ class DiscoveryBatchingAliasesAndPostTests(unittest.TestCase):
         caps = {
             "headless_gpu_probe.py": 500,
             "headless_mcp_contract.py": 500,
+            "mcp_tool_routing.py": 500,
             "headless_session_batch.py": 500,
             "headless_worker_helpers.py": 500,
             "action_shade.py": 500,
@@ -679,7 +681,7 @@ class DiscoveryBatchingAliasesAndPostTests(unittest.TestCase):
             "import sys; sys.modules['numpy'] = None; "
             f"sys.path.insert(0, {str(ADDONS_CORE)!r}); "
             "import angelo_agent.headless_gpu_probe, angelo_agent.headless_mcp_contract, "
-            "angelo_agent.headless_session_batch, angelo_agent.headless_worker_helpers, "
+            "angelo_agent.mcp_tool_routing, angelo_agent.headless_session_batch, angelo_agent.headless_worker_helpers, "
             "angelo_agent.action_shade; print('OK')"
         )
         out = subprocess.check_output([sys.executable, "-c", probe], text=True)
@@ -955,6 +957,797 @@ class DiscoveryBatchingAliasesAndPostTests(unittest.TestCase):
             self.assertTrue(action_budget._mesh_limit_exempt(ctx_t, tree))
             self.assertFalse(action_budget._mesh_limit_exempt(ctx_b, tree))
             self.assertFalse(action_budget._mesh_limit_exempt(ctx_m, mod_tree))
+
+
+class ZeroLossToolReachabilityTests(unittest.TestCase):
+    """End-to-end verification that NO MCP mode silently hides or dead-ends callable Angelo tools."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="v400-zeroloss-")).resolve()
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.state = self.root / "state"
+        self.state.mkdir()
+        self.client = AppRegistry(self.state).connect("claude_code")
+        self.blend = self.root / "scene.blend"
+        self.blend.write_bytes(SAMPLE_BLEND)
+
+    def test_headless_mode_studio_enum_auto_open_discovery_and_call_tool_reachability(self):
+        from angelo_agent import studio_profiles
+        h = external_mcp_tools.app_tools("headless")
+        by_name = {t["name"]: t for t in h["tools"]}
+        self.assertIn("angelo_call_tool", by_name)
+        self.assertEqual(
+            by_name["angelo_action_catalog_search"]["inputSchema"]["properties"]["studios"]["items"]["enum"],
+            list(studio_profiles.PROFILE_ORDER),
+        )
+        self.assertIn("family_index=true", h["instructions"])
+        self.assertIn("angelo_call_tool", h["instructions"])
+
+        srv = external_mcp.Server(self.client, self.state, stdout=io.StringIO(), mode="headless")
+        srv._background_worker_factory = lambda p, environ=None: _MockWorker(p, environ=environ)
+        self.addCleanup(srv.end_sessions)
+
+        # 1. scope=TOOL in headless returns ONLY headless-callable tools, annotates unlisted ones with call_via,
+        #    and returns actionable headless redirects for GUI-only queries (sculpt, python).
+        cat_chk = srv.call(1, {"name": "angelo_action_catalog_search", "arguments": {"scope": "TOOL", "query": "game_ready", "limit": 6}})
+        self.assertFalse(cat_chk["isError"], cat_chk)
+        sc_chk = cat_chk["structuredContent"]
+        self.assertEqual(sc_chk["mode"], "headless")
+        m_gr = next(m for m in sc_chk["matches"] if m["name"] == "angelo_game_ready_check")
+        self.assertEqual(m_gr["call_via"], "angelo_call_tool")
+
+        cat_sculpt = srv.call(2, {"name": "angelo_action_catalog_search", "arguments": {"scope": "TOOL", "query": "sculpt", "limit": 6}})
+        self.assertFalse(cat_sculpt["isError"], cat_sculpt)
+        sc_sculpt = cat_sculpt["structuredContent"]
+        self.assertFalse(any(m["name"].startswith("angelo_sculpt_") for m in sc_sculpt["matches"]))
+        self.assertTrue(sc_sculpt.get("unavailable_in_mode"), sc_sculpt)
+        self.assertIn("sculpt_layer_ops", sc_sculpt["unavailable_in_mode"][0]["use_instead"])
+
+        cat_py = srv.call(3, {"name": "angelo_action_catalog_search", "arguments": {"scope": "TOOL", "query": "execute_python", "limit": 6}})
+        self.assertFalse(any(m["name"] == "angelo_execute_python" for m in cat_py["structuredContent"]["matches"]))
+        self.assertTrue(cat_py["structuredContent"].get("unavailable_in_mode"))
+
+        # 2. angelo_call_tool invokes unlisted background-runnable tools (with zero-lifecycle auto-open + discovery hint!).
+        with mock.patch.dict(os.environ, {"ANGELO_MCP_WORKDIR": str(self.root)}):
+            r_api = srv.call(4, {"name": "angelo_call_tool", "arguments": {"tool": "angelo_blender_api", "arguments": {"domain": "RNA", "name": "Object"}}})
+        self.assertFalse(r_api["isError"], r_api)
+        so = r_api["structuredContent"]["session_opened"]
+        self.assertTrue(so["auto_opened"] and so["default_blank"])
+        self.assertEqual(so["discovery"]["available_studios"], list(studio_profiles.PROFILE_ORDER))
+
+        # 3. angelo_call_tool refuses GUI-only tools, recursive self-calls, and NEVER_FOR_APPS.
+        for bad_tool in ("angelo_execute_python", "angelo_sculpt_batch", "angelo_send", "angelo_part_open"):
+            r_bad = srv.call(5, {"name": "angelo_call_tool", "arguments": {"tool": bad_tool, "arguments": {}}})
+            self.assertTrue(r_bad["isError"], bad_tool)
+            self.assertEqual(r_bad["structuredContent"]["code"], "not_available", bad_tool)
+            self.assertTrue(r_bad["structuredContent"].get("use_instead"), bad_tool)
+        r_rec = srv.call(6, {"name": "angelo_call_tool", "arguments": {"tool": "angelo_call_tool", "arguments": {}}})
+        self.assertTrue(r_rec["isError"])
+        r_never = srv.call(7, {"name": "angelo_call_tool", "arguments": {"tool": "angelo_write_file", "arguments": {"path": "x", "content": "y"}}})
+        self.assertTrue(r_never["isError"])
+
+    def test_unified_server_mcp_call_tool_reaches_server_jobs_and_background_tools(self):
+        from angelo_server_mcp_unified import UnifiedServerBridge
+        from angelo_agent import studio_profiles
+        calls = []
+
+        def fake_srv(tool, args, base_url, **kw):
+            calls.append((tool, dict(args)))
+            if tool == "angelo_server_session_create":
+                return {"ok": True, "session_id": "srv-u1"}
+            if tool == "angelo_server_session_tool":
+                return {"ok": True, "ran": args["tool"], "args": args.get("arguments")}
+            if tool == "angelo_server_submit_job":
+                return {"ok": True, "job_id": "job-42", "op": args.get("op")}
+            if tool == "angelo_server_session_manage":
+                return {"ok": True, "action": args.get("action"), "session_id": args.get("session_id")}
+            return {"ok": True}
+
+        bridge = UnifiedServerBridge(fake_srv)
+        # 1. scope=TOOL in unified server mode includes server-only tools + background tools with call_via.
+        cat_job = bridge.call("angelo_action_catalog_search", {"scope": "TOOL", "query": "submit_job", "limit": 6}, "http://127.0.0.1:1")
+        self.assertEqual(cat_job["mode"], "server-unified")
+        m_job = next(m for m in cat_job["matches"] if m["name"] == "angelo_server_submit_job")
+        self.assertEqual(m_job["call_via"], "angelo_call_tool")
+
+        # 2. angelo_call_tool runs unlisted background-runnable tools via session_tool (auto-opening blank session + discovery).
+        r_chk = bridge.call("angelo_call_tool", {"tool": "angelo_game_ready_check", "arguments": {}}, "http://127.0.0.1:1")
+        self.assertTrue(r_chk["ok"], r_chk)
+        self.assertEqual(r_chk["ran"], "angelo_game_ready_check")
+        self.assertEqual(r_chk["session_opened"]["discovery"]["available_studios"], list(studio_profiles.PROFILE_ORDER))
+
+        # 3. angelo_call_tool reaches remote server-only async job & session park/wake (auto-filling active session_id).
+        r_job = bridge.call("angelo_call_tool", {"tool": "angelo_server_submit_job", "arguments": {"op": "cloth_sim", "payload": {}}}, "http://127.0.0.1:1")
+        self.assertEqual(r_job["job_id"], "job-42")
+        r_park = bridge.call("angelo_call_tool", {"tool": "angelo_server_session_manage", "arguments": {"action": "park"}}, "http://127.0.0.1:1")
+        self.assertEqual(r_park["session_id"], "srv-u1")
+
+        # 4. GUI-only tools refused cleanly with redirect hint.
+        r_gui = bridge.call("angelo_call_tool", {"tool": "angelo_sculpt_batch", "arguments": {}}, "http://127.0.0.1:1")
+        self.assertFalse(r_gui["ok"])
+        self.assertEqual(r_gui["code"], "not_available")
+        self.assertIn("sculpt_layer_ops", r_gui["use_instead"])
+
+    def test_compact_deferred_and_full_modes_filter_never_for_apps_and_reach_all_unlisted_tools(self):
+        for mode in ("compact", "deferred"):
+            srv = external_mcp.Server(self.client, self.state, stdout=io.StringIO(), mode=mode)
+            listed = {t["name"] for t in external_mcp_tools.app_tools(mode)["tools"]}
+            self.assertIn("angelo_call_tool", listed, mode)
+
+            # NEVER_FOR_APPS tools must never leak in scope=TOOL.
+            cat_wf = srv.call(1, {"name": "angelo_action_catalog_search", "arguments": {"scope": "TOOL", "query": "write_file", "limit": 10}})
+            self.assertFalse(any(m["name"] == "angelo_write_file" for m in cat_wf["structuredContent"]["matches"]), mode)
+
+            # Unlisted DIRECT/AGENT/PART tools ARE discoverable via scope=TOOL with call_via='angelo_call_tool'.
+            cat_sculpt = srv.call(2, {"name": "angelo_action_catalog_search", "arguments": {"scope": "TOOL", "query": "sculpt_batch", "limit": 6}})
+            m_sc = next(m for m in cat_sculpt["structuredContent"]["matches"] if m["name"] == "angelo_sculpt_batch")
+            self.assertEqual(m_sc["call_via"], "angelo_call_tool", mode)
+
+            if mode == "compact":
+                cat_part = srv.call(3, {"name": "angelo_action_catalog_search", "arguments": {"scope": "TOOL", "query": "part_open", "limit": 6}})
+                m_pt = next(m for m in cat_part["structuredContent"]["matches"] if m["name"] == "angelo_part_open")
+                self.assertEqual(m_pt["call_via"], "angelo_call_tool")
+                cat_stop = srv.call(4, {"name": "angelo_action_catalog_search", "arguments": {"scope": "TOOL", "query": "angelo_stop", "limit": 6}})
+                m_st = next(m for m in cat_stop["structuredContent"]["matches"] if m["name"] == "angelo_stop")
+                self.assertEqual(m_st["call_via"], "angelo_call_tool")
+            else:
+                cat_q = srv.call(3, {"name": "angelo_action_catalog_search", "arguments": {"scope": "TOOL", "query": "angelo_query", "limit": 6}})
+                m_q = next(m for m in cat_q["structuredContent"]["matches"] if m["name"] == "angelo_query")
+                self.assertEqual(m_q["call_via"], "angelo_call_tool")
+
+            # angelo_call_tool delegates cleanly into direct/agent dispatch and refuses NEVER_FOR_APPS.
+            with mock.patch.object(srv, "direct", return_value={"content": [{"type": "text", "text": "{}"}], "structuredContent": {"ok": True}, "isError": False}) as m_dir:
+                r_ok = srv.call(5, {"name": "angelo_call_tool", "arguments": {"tool": "angelo_sculpt_batch", "arguments": {"ops": []}}})
+                self.assertFalse(r_ok["isError"], mode)
+                self.assertEqual(m_dir.call_args.args[1], "angelo_sculpt_batch")
+            r_bad = srv.call(6, {"name": "angelo_call_tool", "arguments": {"tool": "angelo_write_file", "arguments": {}}})
+            self.assertTrue(r_bad["isError"], mode)
+
+        # Full mode includes AGENT/PART tools, excludes NEVER_FOR_APPS, and omits call_via.
+        srv_full = external_mcp.Server(self.client, self.state, stdout=io.StringIO(), mode="full")
+        cat_full = srv_full.call(7, {"name": "angelo_action_catalog_search", "arguments": {"scope": "TOOL", "query": "part_open", "limit": 6}})
+        m_fp = next(m for m in cat_full["structuredContent"]["matches"] if m["name"] == "angelo_part_open")
+        self.assertNotIn("call_via", m_fp)
+        cat_full_wf = srv_full.call(8, {"name": "angelo_action_catalog_search", "arguments": {"scope": "TOOL", "query": "write_file", "limit": 6}})
+        self.assertFalse(any(m["name"] == "angelo_write_file" for m in cat_full_wf["structuredContent"]["matches"]))
+
+        # Server-legacy (/v1/catalog) mode filters out NEVER_FOR_APPS & GUI-only tools, includes angelo_server_*,
+        # and annotates background session tools with call_via='angelo_server_session_tool'.
+        from angelo_agent import mcp_tool_routing
+        legacy_ctx = mcp_tool_routing.mode_tool_catalog_context("legacy", server_legacy=True)
+        leg_chk = v330_tools_registry.search_tool_catalog(query="game_ready", limit=6, tool_context=legacy_ctx)
+        m_leg = next(m for m in leg_chk["matches"] if m["name"] == "angelo_game_ready_check")
+        self.assertEqual(m_leg["call_via"], "angelo_server_session_tool")
+        leg_srv = v330_tools_registry.search_tool_catalog(query="submit_job", limit=6, tool_context=legacy_ctx)
+        m_srv = next(m for m in leg_srv["matches"] if m["name"] == "angelo_server_submit_job")
+        self.assertNotIn("call_via", m_srv)
+        leg_sculpt = v330_tools_registry.search_tool_catalog(query="sculpt", limit=6, tool_context=legacy_ctx)
+        self.assertFalse(any(m["name"].startswith("angelo_sculpt_") for m in leg_sculpt["matches"]))
+        self.assertTrue(leg_sculpt.get("unavailable_in_mode"))
+        # Server-legacy redirects must NEVER mention angelo_call_tool or angelo_export_file.
+        for q in ("sculpt", "execute_python", "part_open", "send", "render"):
+            lr = v330_tools_registry.search_tool_catalog(query=q, limit=6, tool_context=legacy_ctx)
+            for item in lr.get("unavailable_in_mode") or ():
+                self.assertNotIn("angelo_call_tool", item.get("use_instead", ""), q)
+                self.assertNotIn("angelo_export_file", item.get("use_instead", ""), q)
+        # Server-unified & server-legacy expose real server-only tools (cloth_sim, blockout_video, etc.) and omit session_chat.
+        for is_u, is_l in ((True, False), (False, True)):
+            ctx = mcp_tool_routing.mode_tool_catalog_context("headless" if is_u else "legacy",
+                                                             server_unified=is_u, server_legacy=is_l)
+            names = {m["name"] for m in v330_tools_registry.search_tool_catalog(query="cloth_sim", limit=6, tool_context=ctx)["matches"]}
+            self.assertIn("angelo_cloth_sim", names)
+            chat_res = v330_tools_registry.search_tool_catalog(query="session_chat", limit=6, tool_context=ctx)
+            if is_u:
+                self.assertFalse(any(m["name"] == "angelo_server_session_chat" for m in chat_res["matches"]))
+
+    def test_unified_server_nested_shapes_security_dirty_recovery_and_standalone(self):
+        import angelo_server_mcp
+        import angelo_server_mcp_unified as uni
+        from angelo_server_mcp_unified import UnifiedServerBridge
+
+        work = self.root / "work"
+        work.mkdir()
+        src_blend = work / "hero.blend"
+        src_blend.write_bytes(SAMPLE_BLEND)
+
+        # 1. Realistic nested AngeloHTTPServer response shapes: {session:{session_id}} & {result:{download_url}}.
+        seen = []
+        def nested_srv(tool, args, base_url, **kw):
+            seen.append((tool, dict(args)))
+            if tool == "angelo_server_session_create":
+                return {"ok": True, "session": {"session_id": "srv-nested-1", "preview_url": "http://127.0.0.1:1/p"}}
+            if tool == "angelo_server_session_tool":
+                return {"ok": True, "result": {"ran": args["tool"]}}
+            if tool == "angelo_server_session_export":
+                return {"ok": True, "result": {"download_url": "/v1/sessions/srv-nested-1/files/hero.glb", "bytes": 12}}
+            if tool == "angelo_server_download":
+                out = Path(args["output_path"])
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_bytes(b"glTF\x02\x00\x00\x00\x0c\x00\x00\x00")
+                return {"ok": True, "output_path": str(out), "bytes": 12}
+            if tool == "angelo_server_session_close":
+                return {"ok": True, "closed": True}
+            return {"ok": True}
+
+        with mock.patch.dict(os.environ, {"ANGELO_MCP_WORKDIR": str(work)}):
+            bridge = UnifiedServerBridge(nested_srv)
+            # Invalid studio pre-validation fails BEFORE creating a remote session!
+            r_bad_st = bridge.call("angelo_open_file", {"file": str(src_blend), "studios": ["totally_bogus"]}, "http://127.0.0.1:1")
+            self.assertFalse(r_bad_st["ok"])
+            self.assertEqual(seen, [])
+
+            # Open -> mutate via angelo_call_tool -> dirty blocks silent reopen -> export downloads locally -> close saves!
+            r_open = bridge.call("angelo_open_file", {"file": str(src_blend)}, "http://127.0.0.1:1")
+            self.assertTrue(r_open["ok"], r_open)
+            self.assertEqual(r_open["session_id"], "srv-nested-1")
+            r_mut = bridge.call("angelo_call_tool", {"tool": "angelo_create_cube", "arguments": {"name": "Box"}}, "http://127.0.0.1:1")
+            self.assertTrue(r_mut["ok"], r_mut)
+            r_busy = bridge.call("angelo_open_file", {"file": str(work / "other.blend")}, "http://127.0.0.1:1")
+            self.assertFalse(r_busy["ok"])
+            self.assertEqual(r_busy["code"], "busy")
+            r_exp = bridge.call("angelo_export_file", {"output": "out/hero.glb", "format": "GLB"}, "http://127.0.0.1:1")
+            self.assertTrue(r_exp["ok"], r_exp)
+            self.assertTrue((work / "out" / "hero.glb").is_file())
+            r_cls = bridge.call("angelo_close_file", {}, "http://127.0.0.1:1")
+            self.assertTrue(r_cls["ok"], r_cls)
+            self.assertTrue(r_cls["saved_to"])
+
+            # Auto-opened blank session gets local workdir so export & close-save work (not discarded!).
+            bridge2 = UnifiedServerBridge(nested_srv)
+            r_auto = bridge2.call("angelo_call_tool", {"tool": "angelo_cloth_sim", "arguments": {}}, "http://127.0.0.1:1")
+            self.assertTrue(r_auto["ok"], r_auto)
+            r_aexp = bridge2.call("angelo_export_file", {"output": "auto.glb", "format": "GLB"}, "http://127.0.0.1:1")
+            self.assertTrue(r_aexp["ok"], r_aexp)
+            self.assertTrue((work / "auto.glb").is_file())
+            r_acls = bridge2.call("angelo_close_file", {}, "http://127.0.0.1:1")
+            self.assertTrue(r_acls["ok"] and r_acls["saved_to"], r_acls)
+            self.assertTrue((work / "angelo_session.blend").is_file())
+
+            # Security: angelo_call_tool("angelo_server_download") enforces confinement, overwrite=False default, & symlink check.
+            bridge3 = UnifiedServerBridge(nested_srv)
+            for bad_out in ("../escape.glb", str(self.root / "outside.glb")):
+                r_esc = bridge3.call("angelo_call_tool", {"tool": "angelo_server_download",
+                                                          "arguments": {"download_url": "/v1/sessions/s1/files/a.glb", "output_path": bad_out}}, "http://127.0.0.1:1")
+                self.assertFalse(r_esc["ok"], bad_out)
+                self.assertEqual(r_esc["code"], "invalid", bad_out)
+            existing = work / "already.glb"
+            existing.write_bytes(b"keep")
+            r_ow0 = bridge3.call("angelo_call_tool", {"tool": "angelo_server_download",
+                                                      "arguments": {"download_url": "/v1/sessions/s1/files/a.glb", "output_path": "already.glb"}}, "http://127.0.0.1:1")
+            self.assertFalse(r_ow0["ok"])
+            r_ow1 = bridge3.call("angelo_call_tool", {"tool": "angelo_server_download",
+                                                      "arguments": {"download_url": "/v1/sessions/s1/files/a.glb", "output_path": "already.glb", "overwrite": True}}, "http://127.0.0.1:1")
+            self.assertTrue(r_ow1["ok"], r_ow1)
+
+            # Symlink escape rejected on both unified download and raw _download_artifact.
+            outside_dir = self.root / "outside_dir"
+            outside_dir.mkdir()
+            sym_dir = work / "sym"
+            try:
+                sym_dir.symlink_to(outside_dir, target_is_directory=True)
+            except OSError:
+                sym_dir = None
+            if sym_dir is not None:
+                r_sym = bridge3.call("angelo_call_tool", {"tool": "angelo_server_download",
+                                                          "arguments": {"download_url": "/v1/sessions/s1/files/a.glb", "output_path": "sym/pwn.glb"}}, "http://127.0.0.1:1")
+                self.assertFalse(r_sym["ok"])
+                dl_sym = angelo_server_mcp._download_artifact(
+                    "http://127.0.0.1:1", "/v1/sessions/s1/files/a.glb", str(sym_dir / "pwn.glb"),
+                )
+                self.assertFalse(dl_sym["ok"])
+                self.assertEqual(dl_sym["error_code"], "READ_ONLY")
+
+            # Fail-closed unified dispatch_rpc: raw angelo_server_download / session_close CANNOT bypass UnifiedServerBridge!
+            with mock.patch.object(angelo_server_mcp, "handle_tool_call", side_effect=AssertionError("must not fall through")):
+                rpc_resp = angelo_server_mcp.dispatch_rpc(
+                    {"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                     "params": {"name": "angelo_server_download", "arguments": {"download_url": "/v1/sessions/s1/files/a.glb", "output_path": "/tmp/x"}}},
+                    "http://127.0.0.1:1", mode="unified", bridge=bridge3,
+                )
+            self.assertTrue(rpc_resp["result"]["isError"])
+            self.assertEqual(rpc_resp["result"]["structuredContent"]["code"], "not_available")
+
+            # Dead remote session clears wedged bridge state cleanly -> subsequent open succeeds.
+            dead_calls = {"n": 0}
+            def dead_srv(tool, args, base_url, **kw):
+                if tool == "angelo_server_session_create":
+                    dead_calls["n"] += 1
+                    return {"ok": True, "session": {"session_id": f"srv-live-{dead_calls['n']}"}}
+                if tool == "angelo_server_session_tool" and args.get("session_id") == "srv-live-1":
+                    return {"ok": False, "error": "Session is closed", "http_status": 404}
+                return {"ok": True}
+            bridge4 = UnifiedServerBridge(dead_srv)
+            self.assertTrue(bridge4.call("angelo_open_file", {"file": str(src_blend)}, "http://127.0.0.1:1")["ok"])
+            r_lost = bridge4.call("angelo_query", {"queries": [{"kind": "SUMMARY"}]}, "http://127.0.0.1:1")
+            self.assertFalse(r_lost["ok"])
+            self.assertEqual(r_lost["code"], "session_lost")
+            self.assertIsNone(bridge4.session_id)
+            self.assertTrue(bridge4.call("angelo_open_file", {"file": str(src_blend)}, "http://127.0.0.1:1")["ok"])
+
+            # Standalone mode (without addons_core): non-dict arguments no TypeError, bg_direct works, catalog passes mode='unified'.
+            cat_seen = []
+            def standalone_srv(tool, args, base_url, **kw):
+                cat_seen.append((tool, dict(args)))
+                if tool == "angelo_server_session_create":
+                    return {"ok": True, "session": {"session_id": "srv-sa"}}
+                if tool == "angelo_server_session_tool":
+                    return {"ok": True, "ran": args["tool"]}
+                if tool == "angelo_server_catalog":
+                    return {"ok": True, "matches": [], "mode": args.get("mode")}
+                return {"ok": True}
+            with mock.patch.object(uni, "_ADDONS_CORE", self.root / "nonexistent_addons"):
+                sb = UnifiedServerBridge(standalone_srv)
+                r_bad_a = sb.call("angelo_call_tool", {"tool": "angelo_game_ready_check", "arguments": [1, 2]}, "http://127.0.0.1:1")
+                self.assertFalse(r_bad_a["ok"])
+                self.assertEqual(r_bad_a["code"], "invalid")
+                r_ok_bg = sb.call("angelo_call_tool", {"tool": "angelo_game_ready_check", "arguments": {}}, "http://127.0.0.1:1")
+                self.assertTrue(r_ok_bg["ok"] and r_ok_bg["ran"] == "angelo_game_ready_check")
+                r_cat = sb.call("angelo_action_catalog_search", {"scope": "TOOL", "query": "sculpt"}, "http://127.0.0.1:1")
+                self.assertEqual(r_cat["mode"], "unified")
+                self.assertTrue(any(t == "angelo_server_catalog" and a.get("mode") == "unified" for t, a in cat_seen))
+
+    def test_audit_hardening_meta_coercion_python_refusal_headless_schemas_and_worker_ops(self):
+        from angelo_agent import context_budget, server_worker_session
+        # 1. Desktop angelo_call_tool: forwards _meta.progressToken, coerces JSON-object string, rejects control/bidi & execute_python.
+        srv_c = external_mcp.Server(self.client, self.state, stdout=io.StringIO(), mode="compact")
+        captured = {}
+        def fake_direct(identity, name, arguments, params):
+            captured.update(name=name, arguments=arguments, params=params)
+            return {"content": [{"type": "text", "text": "{}"}], "structuredContent": {"ok": True}, "isError": False}
+        with mock.patch.object(srv_c, "direct", side_effect=fake_direct):
+            r_meta = srv_c.call(11, {
+                "name": "angelo_call_tool",
+                "arguments": {"tool": "angelo_sculpt_batch", "arguments": '{"ops": []}'},
+                "_meta": {"progressToken": "tok-42"},
+            })
+        self.assertFalse(r_meta["isError"], r_meta)
+        self.assertEqual(captured["name"], "angelo_sculpt_batch")
+        self.assertEqual(captured["arguments"], {"ops": []})
+        self.assertEqual(captured["params"].get("_meta"), {"progressToken": "tok-42"})
+        for bad in ("angelo_query\x7f", "angelo_query\u202e", "angelo query"):
+            r_ctl = srv_c.call(12, {"name": "angelo_call_tool", "arguments": {"tool": bad, "arguments": {}}})
+            self.assertTrue(r_ctl["isError"], repr(bad))
+            self.assertEqual(r_ctl["structuredContent"]["code"], "invalid")
+        r_nan = srv_c.call(13, {"name": "angelo_call_tool", "arguments": {"tool": "angelo_sculpt_batch", "arguments": '{"x": NaN}'}})
+        self.assertTrue(r_nan["isError"])
+        # execute_python cannot be proxied through angelo_call_tool (protects MCP client per-tool deny lists).
+        r_py_c = srv_c.call(14, {"name": "angelo_call_tool", "arguments": {"tool": "angelo_execute_python", "arguments": {"code": "1"}}})
+        self.assertTrue(r_py_c["isError"])
+        self.assertEqual(r_py_c["structuredContent"]["code"], "refused")
+
+        # 2. Headless scope=TOOL: exact headless schemas, text summary [via angelo_call_tool] & redirects, batch compaction intact,
+        #    and pure catalog angelo_scene_program honors scope=TOOL with mode filtering!
+        srv_h = external_mcp.Server(self.client, self.state, stdout=io.StringIO(), mode="headless")
+        r_job_s = srv_h.call(20, {"name": "angelo_action_catalog_search",
+                                  "arguments": {"scope": "TOOL", "query": "angelo_job_start", "include_schema": True}})
+        m_job = next(m for m in r_job_s["structuredContent"]["matches"] if m["name"] == "angelo_job_start")
+        self.assertEqual(m_job["inputSchema"]["properties"]["kind"]["enum"], ["RENDER_STILL"])
+        r_gr = srv_h.call(21, {"name": "angelo_action_catalog_search", "arguments": {"scope": "TOOL", "query": "game_ready"}})
+        self.assertIn("[via angelo_call_tool]", r_gr["content"][0]["text"])
+        r_sc = srv_h.call(22, {"name": "angelo_action_catalog_search", "arguments": {"scope": "TOOL", "query": "sculpt"}})
+        self.assertIn("sculpt_layer_ops", r_sc["content"][0]["text"])
+        r_batch = srv_h.call(23, {"name": "angelo_action_catalog_search",
+                                  "arguments": {"scope": "TOOL", "queries": ["game_ready", "sculpt", "write_file"], "limit": 6}})
+        self.assertFalse(r_batch["isError"], r_batch)
+        res_map = r_batch["structuredContent"]["results"]
+        self.assertIsInstance(res_map, dict)
+        self.assertEqual(set(res_map.keys()), {"game_ready", "sculpt", "write_file"})
+        # Pure catalog program honors scope=TOOL with headless filtering!
+        r_prog = srv_h.call(24, {"name": "angelo_scene_program", "arguments": {
+            "mode": "APPLY",
+            "operations": [{"kind": "action_catalog_search", "parameters": {"scope": "TOOL", "query": "sculpt", "limit": 6}}],
+        }})
+        self.assertFalse(r_prog["isError"], r_prog)
+        op_res = r_prog["structuredContent"]["operation_results"][0]["result"]
+        self.assertEqual(op_res["mode"], "headless")
+        self.assertFalse(any(m["name"].startswith("angelo_sculpt_") for m in op_res["matches"]))
+
+        # 3. Pre-session $res_N stored in default_store() is sliceable inside an open BackgroundSession!
+        from angelo_agent import coding_agent_dispatch
+        ref_id = context_budget.default_store().stash({"items": list(range(20))}, tag="catalog")
+        fake_sess = SimpleNamespace(environ={}, target=self.blend, client=SimpleNamespace())
+        sc_code, _sc_msg, sc_out, _hp = coding_agent_dispatch.dispatch_background_call(
+            fake_sess, "angelo_query", {"queries": [{"kind": "SLICE", "ref": ref_id, "path": "items", "offset": 2, "limit": 3}]},
+        )
+        self.assertEqual(sc_code, "ok", sc_out)
+        self.assertEqual(sc_out["results"][0]["data"]["value"], [2, 3, 4])
+
+        # 4. server_worker_session.op_session_tool handles angelo_job_start(RENDER_STILL) through REAL render_still_in_worker
+        #    (exercising h_shim.gpu for EEVEE and h_shim.ui.state_directory for staging, plus overwrite/attach_thumbnail/minutes cap!).
+        noop = lambda *a, **k: {}
+        kw_ops = dict(op_scene_program_fn=noop, op_blockout_render_fn=noop, op_cloth_sim_fn=noop,
+                      op_mesh_to_hair_fn=noop, op_batch_rig_export_fn=noop)
+        gpu_calls = []
+        fake_host = SimpleNamespace(ensure_gpu=lambda: gpu_calls.append("gpu"))
+        out_png = self.root / "renders" / "r.png"
+        fake_scene = SimpleNamespace(
+            camera=SimpleNamespace(name="Cam"),
+            render=SimpleNamespace(
+                engine="BLENDER_EEVEE", resolution_x=64, resolution_y=64, resolution_percentage=100,
+                use_multiview=False, use_compositing=False, use_sequencer=False,
+                image_settings=SimpleNamespace(file_format="PNG", use_preview=False),
+            ),
+            eevee=SimpleNamespace(taa_render_samples=8),
+            cycles=SimpleNamespace(samples=8, time_limit=0.0),
+        )
+        fake_window = SimpleNamespace(scene=fake_scene)
+        fake_bpy = SimpleNamespace(ops=SimpleNamespace(render=SimpleNamespace()))
+        def fake_render_exec(host, req):
+            # Call the exact attributes worker_render.py:368 and :371 touch!
+            host.gpu(req)
+            st_dir = Path(host.ui.state_directory())
+            self.assertTrue(st_dir.is_dir())
+            out_png.parent.mkdir(parents=True, exist_ok=True)
+            out_png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 24)
+            return {"ok": True, "status": "done", "kind": "RENDER_STILL", "output_path": str(out_png),
+                    "thumbnail_jpeg_b64": "/9j/4AAQSkZJRg==",
+                    "format": "PNG", "width": 64, "height": 64, "bytes": 32, "engine": "BLENDER_EEVEE", "seconds": 0.1}
+        with mock.patch("angelo_agent.worker_render.render_still_in_worker", side_effect=fake_render_exec) as m_ren:
+            res_job = server_worker_session.op_session_tool(
+                fake_host, fake_bpy, fake_window,
+                {"tool": "angelo_job_start", "arguments": {
+                    "kind": "RENDER_STILL", "output": "renders/r.png", "samples": 8,
+                    "overwrite": True, "attach_thumbnail": True, "minutes": 3.0, "file": "ignored.blend",
+                }},
+                self.root, [self.root], **kw_ops,
+            )
+            # Default minutes (omitted) is capped to 240s (<300s worker job_timeout); custom max_still_seconds=90 caps to 90s!
+            server_worker_session.op_session_tool(
+                fake_host, fake_bpy, fake_window,
+                {"tool": "angelo_job_start", "arguments": {"kind": "RENDER_STILL", "output": "renders/r2.png"}},
+                self.root, [self.root], **kw_ops,
+            )
+            server_worker_session.op_session_tool(
+                fake_host, fake_bpy, fake_window,
+                {"tool": "angelo_job_start", "max_still_seconds": 90.0, "arguments": {"kind": "RENDER_STILL", "output": "renders/r3.png"}},
+                self.root, [self.root], **kw_ops,
+            )
+        self.assertTrue(res_job["ok"])
+        self.assertEqual(res_job["relative_path"], "renders/r.png")
+        self.assertNotIn("png_b64", res_job)  # Compact 512px thumbnail_jpeg_b64 only (never 2x raw multi-MiB PNG!).
+        self.assertIn("thumbnail_jpeg_b64", res_job)
+        self.assertEqual(gpu_calls, ["gpu", "gpu", "gpu"])
+        self.assertEqual(m_ren.call_args_list[0].args[1]["budget_seconds"], 180.0)
+        self.assertEqual(m_ren.call_args_list[1].args[1]["budget_seconds"], 240.0)
+        self.assertEqual(m_ren.call_args_list[2].args[1]["budget_seconds"], 90.0)
+        self.assertTrue(m_ren.call_args_list[0].args[1]["overwrite"])
+        # _extract_typed_images strips thumbnail_jpeg_b64 as image/jpeg, while _extract_images stays backwards-compatible [b64]!
+        import angelo_server_mcp
+        cleaned_j, imgs_j = angelo_server_mcp._extract_typed_images(res_job)
+        self.assertNotIn("thumbnail_jpeg_b64", cleaned_j)
+        self.assertEqual(imgs_j, [("/9j/4AAQSkZJRg==", "image/jpeg")])
+        _cl_compat, imgs_compat = angelo_server_mcp._extract_images({"png_b64": "AAA", "images_b64": ["BBB"]})
+        self.assertEqual(imgs_compat, ["AAA", "BBB"])
+        # GPU routing + FrameError safety + server 4-min render cap + remote import bounds validation!
+        from angelo_agent import external_cli_protocol, server_gpu_pool, server_worker
+        self.assertTrue(server_gpu_pool.is_gpu_routed_tool("angelo_job_start", {"kind": "RENDER_STILL"}))
+        sent_frames = []
+        class _OversizeEndpoint:
+            def __init__(self): self.calls = 0
+            def send(self, frame):
+                self.calls += 1
+                if self.calls == 1: raise external_cli_protocol.FrameError("frame > 8 MiB")
+                sent_frames.append(frame)
+        fake_w = object.__new__(server_worker.ServerWorkerHost)
+        fake_w.endpoint = _OversizeEndpoint()
+        fake_w.unhealthy = False
+        fake_w._handle = lambda item: {"ok": True, "huge": "x"}
+        fake_w._dispatch_one({"seq": 7})
+        self.assertEqual(sent_frames[0]["response"]["error_code"], "LIMIT_EXCEEDED")
+        with self.assertRaises(ValueError):
+            server_worker_session.op_session_tool(
+                fake_host, fake_bpy, fake_window,
+                {"tool": "angelo_job_start", "arguments": {"kind": "RENDER_STILL", "output": "r.png", "minutes": 5.0}},
+                self.root, [self.root], **kw_ops,
+            )
+        with self.assertRaises(ValueError):
+            server_worker_session.op_session_tool(
+                fake_host, fake_bpy, fake_window,
+                {"tool": "angelo_job_start", "arguments": {"kind": "RENDER_ANIMATION", "output": "a.mp4"}},
+                self.root, [self.root], **kw_ops,
+            )
+
+        # 5. 8 long ~30-char queries in batch scope=TOOL compaction preserve 'results' dict & accurate summary text!
+        long_qs = [
+            "game_ready_mesh_validation_check", "sculpt_brush_remesh_detail_tool",
+            "render_cycles_still_output_job", "export_glb_fbx_unreal_pipeline",
+            "hair_curves_groom_vroid_anime", "write_file_local_disk_forbidden",
+            "skeleton_armature_rig_check_op", "blender_rna_api_documentation",
+        ]
+        r_big_batch = srv_h.call(25, {"name": "angelo_action_catalog_search", "arguments": {
+            "scope": "TOOL", "queries": long_qs, "limit": 6,
+        }})
+        self.assertFalse(r_big_batch["isError"], r_big_batch)
+        self.assertIsInstance(r_big_batch["structuredContent"].get("results"), dict)
+        self.assertEqual(len(r_big_batch["structuredContent"]["results"]), 8)
+        self.assertNotIn("Found 0/0 callable tools for ''", r_big_batch["content"][0]["text"])
+
+        # 6. $gres_N vs $res_N prefix isolation: pre-session global stash NEVER collides with session $res_1!
+        fresh_sess = SimpleNamespace(environ={}, target=self.blend, client=SimpleNamespace())
+        sess_st = coding_agent_dispatch.session_store(fresh_sess)
+        s_ref = sess_st.stash({"from": "session"}, tag="q")
+        g_ref = context_budget.default_store().stash({"from": "global"}, tag="cat")
+        self.assertTrue(s_ref.startswith("$res_"))
+        self.assertTrue(g_ref.startswith("$gres_"))
+        _, _, out_s, _ = coding_agent_dispatch.dispatch_background_call(
+            fresh_sess, "angelo_query", {"queries": [{"kind": "SLICE", "ref": s_ref, "path": "from"}]},
+        )
+        _, _, out_g, _ = coding_agent_dispatch.dispatch_background_call(
+            fresh_sess, "angelo_query", {"queries": [{"kind": "SLICE", "ref": g_ref, "path": "from"}]},
+        )
+        self.assertEqual(out_s["results"][0]["data"]["value"], "session")
+        self.assertEqual(out_g["results"][0]["data"]["value"], "global")
+        # Evicted/missing $res_999 must NEVER silently return a $gres_ entry!
+        _, _, out_miss, _ = coding_agent_dispatch.dispatch_background_call(
+            fresh_sess, "angelo_query", {"queries": [{"kind": "SLICE", "ref": "$res_999", "path": "from"}]},
+        )
+        self.assertFalse(out_miss["results"][0]["ok"])
+
+    def test_real_angelo_server_handler_e2e_open_import_render_bad_job_catalog_and_close(self):
+        """End-to-end test routing UnifiedServerBridge -> angelo_server_mcp -> REAL AngeloServerHandler routes."""
+        import email.message
+        import threading
+        import angelo_server
+        import angelo_server_mcp
+        import angelo_server_mcp_unified as uni
+        from angelo_agent import cas_chunk_sync, frame_store
+        from angelo_agent.server_pool_worker import stage_inline_inputs
+
+        srv_ws = self.root / "server_ws"
+        srv_ws.mkdir()
+        client_work = self.root / "client_work"
+        client_work.mkdir()
+        src_blend = client_work / "scene.blend"
+        src_blend.write_bytes(SAMPLE_BLEND)
+        imp_glb = client_work / "prop.glb"
+        imp_glb.write_bytes(b"glTF\x02\x00\x00\x00\x0c\x00\x00\x00")
+
+        # Real session object backed by real stage_inline_inputs + real session_dir on disk (no Blender process needed).
+        tool_log = []
+        class _FakeSession:
+            def __init__(self, sid, ws_root):
+                self.session_id = sid
+                self.session_dir = (ws_root / f"session-{sid}").resolve()
+                self.session_dir.mkdir(parents=True, exist_ok=True)
+                self.closed = False
+            def summary(self):
+                return {"session_id": self.session_id, "preview_url": None, "preview_version": 1, "closed": self.closed}
+            def run_tool(self, tool_name, arguments, *, refresh_preview=True):
+                args = dict(arguments or {})
+                if tool_name == "angelo_import_file" and args.get("_staged_upload_path"):
+                    args = stage_inline_inputs(args, self.session_dir)
+                    staged = self.session_dir / args["input_glb"]
+                    assert staged.is_file() and staged.read_bytes().startswith(b"glTF")
+                    tool_log.append((tool_name, args))
+                    return {"ok": True, "result": {"imported": staged.name}}
+                if tool_name == "angelo_job_start":
+                    rel = str(args.get("output") or "render.png")
+                    p = (self.session_dir / rel).resolve()
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+                    tool_log.append((tool_name, args))
+                    return {"ok": True, "result": {"output_path": str(p), "relative_path": rel, "format": "PNG", "bytes": 40}}
+                if tool_name == "angelo_scene_program" and args.get("trigger_422_not_found"):
+                    return {"ok": False, "error": "Object 'Ghost' not found", "error_code": "NOT_FOUND"}
+                tool_log.append((tool_name, args))
+                return {"ok": True, "result": {"tool": tool_name}}
+            def export(self, export_format="GLB", output_path=None, target=None, selection_only=False):
+                fname = output_path or f"out.{export_format.lower()}"
+                p = self.session_dir / fname
+                p.write_bytes(SAMPLE_BLEND if export_format == "BLEND" else b"glTF\x02\x00\x00\x00\x0c\x00\x00\x00")
+                return {"ok": True, "result": {"relative_path": fname, "bytes": p.stat().st_size}}
+            def close(self, keep_workspace=False):
+                self.closed = True
+                return {"ok": True, "closed": True}
+
+        class _FakeSessions:
+            def __init__(self, ws_root):
+                self.ws_root = ws_root
+                self._map = {}
+            def create(self, *a, **kw):
+                sid = f"s-real-{len(self._map) + 1}"
+                s = _FakeSession(sid, self.ws_root)
+                self._map[sid] = s
+                return s
+            def get(self, sid): return self._map.get(sid)
+            def close_session(self, sid, remove_workspace=True, **kw):
+                s = self._map.pop(sid, None)
+                if s is None: return False
+                s.close(keep_workspace=not remove_workspace)
+                return True
+            def delete(self, sid, keep_workspace=False):
+                return self.close_session(sid, keep_workspace=keep_workspace)
+            def list_summaries(self): return [s.summary() for s in self._map.values()]
+            def status(self): return {"active": len(self._map)}
+
+        fake_pool = SimpleNamespace(workspace_root=str(srv_ws), health=lambda: {"ok": True})
+        fake_http_srv = SimpleNamespace(
+            server_address=("127.0.0.1", 8420),
+            bind_loopback=True, auth_token="", pool=fake_pool, jobs=angelo_server.AsyncJobManager(fake_pool),
+            mode="both", sessions=_FakeSessions(srv_ws), allow_request_agent_token=False,
+            max_upload_bytes=angelo_server.MAX_UPLOAD_BYTES,
+            cas_store=cas_chunk_sync.CasChunkStore(srv_ws / "_cas_chunks"),
+            frame_store=frame_store.FrameStore(srv_ws / "_frame_store"),
+            _conform_engines={}, _conform_lock=threading.Lock(), _uploads_lock=threading.Lock(), _closing=False,
+        )
+        self.addCleanup(fake_http_srv.jobs.close)
+
+        def inproc_http_raw(base_url, path, method="GET", body_bytes=None, token="", extra_headers=None, **kw):
+            h = object.__new__(angelo_server.AngeloServerHandler)
+            h.server = fake_http_srv
+            h.path = path
+            h.command = method
+            h.client_address = ("127.0.0.1", 0)
+            h.request_version = "HTTP/1.1"
+            h.close_connection = False
+            hdrs = email.message.Message()
+            hdrs["Host"] = "127.0.0.1:8420"
+            if body_bytes is not None:
+                hdrs["Content-Length"] = str(len(body_bytes))
+            for k, v in (extra_headers or {}).items():
+                hdrs[k] = str(v)
+            h.headers = hdrs
+            h.rfile = io.BytesIO(body_bytes or b"")
+            h.wfile = io.BytesIO()
+            status_box = [200]
+            h.send_response = lambda code, msg=None: status_box.__setitem__(0, int(code))
+            h.send_header = lambda k, v: None
+            h.end_headers = lambda: None
+            getattr(h, f"do_{method}")()
+            raw = h.wfile.getvalue()
+            if status_box[0] >= 400:
+                try: err_obj = json.loads(raw.decode("utf-8"))
+                except Exception: err_obj = {"error": raw.decode("utf-8", "replace")}
+                return None, {"ok": False, "status": status_box[0], **({k: v for k, v in err_obj.items() if k != "ok"})}
+            return raw, None
+
+        with mock.patch.dict(os.environ, {"ANGELO_MCP_WORKDIR": str(client_work)}), \
+             mock.patch.object(angelo_server_mcp, "_http_raw", side_effect=inproc_http_raw):
+            bridge = uni.UnifiedServerBridge(angelo_server_mcp.handle_tool_call)
+            # 1. Pure-catalog angelo_scene_program in unified mode: NO session opened, filtered server-unified tools!
+            r_pcat = bridge.call("angelo_scene_program", {
+                "mode": "APPLY",
+                "operations": [{"kind": "action_catalog_search", "parameters": {"scope": "TOOL", "query": "sculpt"}}],
+            }, "http://127.0.0.1:8420")
+            self.assertIsNone(bridge.session_id)
+            op0 = r_pcat["operation_results"][0]["result"]
+            self.assertEqual(op0["mode"], "server-unified")
+            self.assertFalse(any(m["name"].startswith("angelo_sculpt_") for m in op0["matches"]))
+
+            # 2. Open real .blend (CAS upload -> /v1/sessions -> nested {session:{session_id}}!).
+            r_open = bridge.call("angelo_open_file", {"file": str(src_blend)}, "http://127.0.0.1:8420")
+            self.assertTrue(r_open["ok"], r_open)
+            sid = r_open["session_id"]
+            self.assertEqual(sid, "s-real-1")
+
+            # 3. Remote angelo_import_file: CAS upload -> upload_id -> stage_inline_inputs into session_dir!
+            r_imp = bridge.call("angelo_import_file", {"file": str(imp_glb)}, "http://127.0.0.1:8420")
+            self.assertTrue(r_imp["ok"], r_imp)
+            self.assertEqual(r_imp["result"]["imported"], "_uploaded_scene.glb")
+
+            # 4. Remote angelo_job_start(RENDER_STILL) -> server attaches download_url -> bridge downloads locally!
+            r_ren = bridge.call("angelo_job_start", {
+                "kind": "RENDER_STILL", "output": "shots/hero.png", "overwrite": False, "attach_thumbnail": True,
+            }, "http://127.0.0.1:8420")
+            self.assertTrue(r_ren["ok"], r_ren)
+            self.assertTrue((client_work / "shots" / "hero.png").is_file())
+
+            # 5. Mistyped job_id (404 NOT_FOUND "Job not found") AND HTTP 422 tool NOT_FOUND MUST NOT wipe live dirty session!
+            r_bad_job = bridge.call("angelo_call_tool", {
+                "tool": "angelo_server_job_status", "arguments": {"job_id": "nonexistent-job"},
+            }, "http://127.0.0.1:8420")
+            self.assertFalse(r_bad_job["ok"])
+            self.assertEqual(bridge.session_id, sid)
+            self.assertTrue(bridge._dirty)
+
+            r_422 = bridge.call("angelo_scene_program", {
+                "mode": "APPLY", "operations": [], "trigger_422_not_found": True,
+            }, "http://127.0.0.1:8420")
+            self.assertFalse(r_422["ok"])
+            self.assertEqual(bridge.session_id, sid)
+
+            # 6. Standalone batch queries over REAL /v1/catalog?mode=unified&queries=[...] works!
+            with mock.patch.object(uni, "_ADDONS_CORE", self.root / "nonexistent_addons"):
+                sb = uni.UnifiedServerBridge(angelo_server_mcp.handle_tool_call)
+                r_bcat = sb.call("angelo_action_catalog_search", {
+                    "scope": "TOOL", "queries": ["game_ready", "sculpt"], "compact": True,
+                }, "http://127.0.0.1:8420")
+                self.assertTrue(r_bcat.get("batch"), r_bcat)
+                self.assertEqual(set(r_bcat["results"].keys()), {"game_ready", "sculpt"})
+                self.assertEqual(r_bcat["results"]["game_ready"]["mode"], "server-unified")
+
+            # 7. Cross-platform security guards: Windows NTFS ADS ':', strict overwrite bool, private angelo-agent dir.
+            with self.assertRaises(ValueError):
+                uni.resolve_confined_output(client_work, "out.glb:stream")
+            r_ow_str = bridge.call("angelo_call_tool", {
+                "tool": "angelo_server_download",
+                "arguments": {"download_url": "/v1/sessions/s1/files/a.glb", "output_path": "x.glb", "overwrite": "false"},
+            }, "http://127.0.0.1:8420")
+            self.assertFalse(r_ow_str["ok"])
+            priv_dir = self.root / "cfg" / "angelo-agent"
+            priv_dir.mkdir(parents=True)
+            with self.assertRaises(ValueError):
+                with mock.patch.object(uni, "_ADDONS_CORE", self.root / "nonexistent_addons"):
+                    uni._reject_private_path(priv_dir / "keys.json")
+            custom_sd = self.root / "custom_state_dir"
+            custom_sd.mkdir()
+            with mock.patch.dict(os.environ, {"ANGELO_STATE_DIR": str(custom_sd)}):
+                with self.assertRaises(ValueError):
+                    uni._reject_private_path(custom_sd / "secret.blend")
+            # Unified angelo_close_file advertises discard=true; local headless does NOT advertise discard and rejects discard=true!
+            close_tool = next(t for t in bridge.tools() if t["name"] == "angelo_close_file")
+            self.assertIn("discard", close_tool["inputSchema"]["properties"])
+            local_close = next(t for t in external_mcp_tools.app_tools("headless")["tools"] if t["name"] == "angelo_close_file")
+            self.assertNotIn("discard", local_close["inputSchema"]["properties"])
+            srv_loc = external_mcp.Server(self.client, self.state, stdout=io.StringIO(), mode="headless")
+            r_loc_disc = srv_loc.call(33, {"name": "angelo_close_file", "arguments": {"discard": True}})
+            self.assertTrue(r_loc_disc["isError"])
+            self.assertEqual(r_loc_disc["structuredContent"]["code"], "invalid")
+            # server_worker_session.op_session_tool("angelo_import_file") forwards format/scale/max_objects/max_vertices!
+            from angelo_agent import server_worker_session
+            noop = lambda *a, **k: {}
+            kw_ops = dict(op_scene_program_fn=noop, op_blockout_render_fn=noop, op_cloth_sim_fn=noop,
+                          op_mesh_to_hair_fn=noop, op_batch_rig_export_fn=noop)
+            with mock.patch("angelo_agent.worker_import.import_into_scene", return_value={"ok": True}) as m_imp:
+                server_worker_session.op_session_tool(
+                    SimpleNamespace(), SimpleNamespace(), SimpleNamespace(),
+                    {"tool": "angelo_import_file", "arguments": {
+                        "input_glb": imp_glb.name, "format": "GLB", "scale": 2.5, "max_objects": 50, "max_vertices": 5000,
+                    }},
+                    client_work, [client_work], **kw_ops,
+                )
+            self.assertEqual(m_imp.call_args.kwargs, {"asset_format": "GLB", "scale": 2.5, "max_objects": 50, "max_vertices": 5000})
+            for bad_imp in ({"input_glb": imp_glb.name, "scale": 0}, {"input_glb": imp_glb.name, "max_vertices": 999_999_999}):
+                with self.assertRaises(ValueError):
+                    server_worker_session.op_session_tool(
+                        SimpleNamespace(), SimpleNamespace(), SimpleNamespace(),
+                        {"tool": "angelo_import_file", "arguments": bad_imp}, client_work, [client_work], **kw_ops,
+                    )
+
+            # 8. Close saves dirty .blend back locally and closes cleanly!
+            r_cls = bridge.call("angelo_close_file", {}, "http://127.0.0.1:8420")
+            self.assertTrue(r_cls["ok"], r_cls)
+            self.assertTrue(Path(r_cls["saved_to"]).is_file())
+            self.assertIsNone(bridge.session_id)
+
+            # 9. Close retry recovery: if save-back succeeds then remote close fails once, retrying close succeeds (no FILE_EXISTS deadlock)!
+            flaky = {"fail_once": True}
+            def flaky_close(tool, args, base_url, **kw):
+                if tool == "angelo_server_session_close" and flaky["fail_once"]:
+                    flaky["fail_once"] = False
+                    return {"ok": False, "error": "transient 503"}
+                return angelo_server_mcp.handle_tool_call(tool, args, base_url, **kw)
+            b_retry = uni.UnifiedServerBridge(flaky_close)
+            self.assertTrue(b_retry.call("angelo_open_file", {"file": str(src_blend)}, "http://127.0.0.1:8420")["ok"])
+            self.assertTrue(b_retry.call("angelo_scene_program", {"mode": "APPLY", "operations": []}, "http://127.0.0.1:8420")["ok"])
+            r_c1 = b_retry.call("angelo_close_file", {}, "http://127.0.0.1:8420")
+            self.assertFalse(r_c1["ok"])
+            self.assertTrue(r_c1.get("saved_to"))
+            r_c2 = b_retry.call("angelo_close_file", {}, "http://127.0.0.1:8420")
+            self.assertTrue(r_c2["ok"], r_c2)
+            self.assertIsNone(b_retry.session_id)
+
+            # 10. Dirty auto-opened session with NO writable work_dir refuses silent discard unless discard=True!
+            with mock.patch.object(uni, "_safe_default_work_dir", return_value=None):
+                b_nowd = uni.UnifiedServerBridge(angelo_server_mcp.handle_tool_call)
+                self.assertTrue(b_nowd.call("angelo_scene_program", {"mode": "APPLY", "operations": []}, "http://127.0.0.1:8420")["ok"])
+                r_ref = b_nowd.call("angelo_close_file", {}, "http://127.0.0.1:8420")
+                self.assertFalse(r_ref["ok"])
+                self.assertEqual(r_ref["code"], "save_failed")
+                r_disc = b_nowd.call("angelo_close_file", {"discard": True}, "http://127.0.0.1:8420")
+                self.assertTrue(r_disc["ok"], r_disc)
+
+            # 11. discard=True unblocks closing even when save_target already exists on disk!
+            stuck_blend = client_work / "stuck_new.blend"
+            b_stuck = uni.UnifiedServerBridge(angelo_server_mcp.handle_tool_call)
+            self.assertTrue(b_stuck.call("angelo_open_file", {"file": str(stuck_blend)}, "http://127.0.0.1:8420")["ok"])
+            stuck_blend.write_bytes(SAMPLE_BLEND)  # Collision created externally before close!
+            r_col = b_stuck.call("angelo_close_file", {}, "http://127.0.0.1:8420")
+            self.assertFalse(r_col["ok"])
+            self.assertEqual(r_col["code"], "save_failed")
+            r_unstick = b_stuck.call("angelo_close_file", {"discard": True}, "http://127.0.0.1:8420")
+            self.assertTrue(r_unstick["ok"] and r_unstick["discarded"], r_unstick)
+            self.assertIsNone(b_stuck.session_id)
 
 
 if __name__ == "__main__":

@@ -45,6 +45,7 @@ MEASURE_KINDS = (
     "CLEARANCE",
     "ALL_PAIRS_OVERLAP",
     "UV_AUDIT",
+    "TRAVERSAL",
 )
 ASSERT_OPS = ("LT", "LE", "EQ", "GE", "GT")
 _ASSERT_OP_ALIASES = {"<": "LT", "<=": "LE", "==": "EQ", ">=": "GE", ">": "GT"}
@@ -84,7 +85,10 @@ _MEASUREMENT_ITEM_SCHEMA = {
             "uniqueItems": True,
         },
         "origin": dict(_VEC3),
+        "destination": {"type": "array", "items": {"type": "number"}},
         "direction": dict(_VEC3),
+        "player_profile": {"type": "string"},
+        "sprinting": {"type": "boolean"},
         "max_distance": {"type": "number", "minimum": 1e-6, "maximum": MAX_DISTANCE_LIMIT, "default": DEFAULT_MAX_DISTANCE},
         "space": {"type": "string", "enum": list(SPACES), "default": "WORLD"},
         "evaluated": {"type": "boolean", "default": True},
@@ -116,7 +120,7 @@ MEASURE_TOOLS = [
         "description": (
             "Compute 1-16 read-only evaluated 3D geometry measurements on observed handles: "
             "BOUNDS, DIMENSIONS, DISTANCE, GAP_OVERLAP, CONTACT, RAY_CAST, MANIFOLD, AREA, VOLUME, "
-            "CLEARANCE, ALL_PAIRS_OVERLAP, UV_AUDIT. Separates BBOX vs MESH_BVH methods; supports "
+            "CLEARANCE, ALL_PAIRS_OVERLAP, UV_AUDIT, TRAVERSAL. Separates BBOX vs MESH_BVH methods; supports "
             "optional frame_range sampling, assert_op/assert_value checks, and precision rounding."
         ),
         "inputSchema": {
@@ -238,8 +242,19 @@ def _validate_item(item, index):
 
     if "origin" in item:
         out["origin"] = _vec3(item["origin"], prefix + ".origin")
+    if "destination" in item:
+        out["destination"] = _vec3(item["destination"], prefix + ".destination")
     if "direction" in item:
         out["direction"] = _vec3(item["direction"], prefix + ".direction", nonzero=True)
+    if "player_profile" in item:
+        pp = str(item["player_profile"]).upper()
+        if pp not in ("FPS_STANDARD", "THIRD_PERSON", "PLATFORMER", "CUSTOM"):
+            raise ValueError("%s.player_profile invalid" % prefix)
+        out["player_profile"] = pp
+    if "sprinting" in item:
+        if type(item["sprinting"]) is not bool:
+            raise ValueError("%s.sprinting must be boolean" % prefix)
+        out["sprinting"] = item["sprinting"]
     if "max_distance" in item:
         out["max_distance"] = _finite_number(item["max_distance"], 1e-6, MAX_DISTANCE_LIMIT, prefix + ".max_distance")
     if "tolerance" in item:
@@ -307,6 +322,11 @@ def _validate_item(item, index):
         out.setdefault("max_pairs", DEFAULT_MAX_PAIRS)
     if kind == "UV_AUDIT":
         out.setdefault("texel_resolution", DEFAULT_TEXEL_RES)
+    elif kind == "TRAVERSAL":
+        has_pts = "origin" in out and "destination" in out
+        has_objs = "target" in out and "target_b" in out
+        if not (has_pts or has_objs):
+            raise ValueError("%s (TRAVERSAL) requires (origin + destination) or (target + target_b)" % prefix)
 
     if space == "LOCAL" and (
         kind in ("GAP_OVERLAP", "CLEARANCE", "RAY_CAST", "ALL_PAIRS_OVERLAP")

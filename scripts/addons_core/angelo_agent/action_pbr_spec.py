@@ -10,6 +10,14 @@ transmissive presets, and Solid-view display synchronization.
 
 from .action_schema_types import INDICES, array, enum, integer, nullable, number, obj, text
 from .material_rules import ALSO
+from .matsynth_pbr_spec import (
+    CLOTH_FAMILY_ENUM,
+    EARTH_TYPE_ENUM,
+    MATSYNTH_PBR_PRESETS,
+    SNOW_PRESET_ENUM,
+    SOLID_FACE_MODES,
+    SOLID_MATTER_ENUM,
+)
 
 PBR_PRESETS = (
     'STEEL_BRUSHED',
@@ -207,8 +215,10 @@ PBR_PRESET_SPECS = _read_only.frozen(PBR_PRESET_SPECS)
 
 _RGBA = nullable(array(number(0, 1), 4, 4))
 
+ALL_PBR_PRESETS = PBR_PRESETS + tuple(MATSYNTH_PBR_PRESETS.keys())
+
 MATERIAL_PBR_PRESET_SCHEMA = obj({
-    'preset': enum(PBR_PRESETS),
+    'preset': enum(ALL_PBR_PRESETS),
     'name': nullable(text()),
     'color': _RGBA,
     'secondary_color': _RGBA,
@@ -217,6 +227,16 @@ MATERIAL_PBR_PRESET_SCHEMA = obj({
     'scale': number(0.01, 1000, 1.0),
     'bump_strength': nullable(number(0, 1)),
     'wear': number(0, 1, 0.0),
+    'burn': nullable(number(0, 1)),
+    'wet': nullable(number(0, 1)),
+    'seed': nullable(number(0, 10000)),
+    'tint_strength': nullable(number(0, 1)),
+    'face_mode': nullable(enum(SOLID_FACE_MODES)),
+    'matter': nullable(enum(SOLID_MATTER_ENUM)),
+    'earth_type': nullable(enum(EARTH_TYPE_ENUM)),
+    'snow_preset': nullable(enum(SNOW_PRESET_ENUM)),
+    'cloth_family': nullable(enum(CLOTH_FAMILY_ENUM)),
+    'cloth_preset': nullable(integer(0, 27)),
     'emission_strength': nullable(number(0, 100)),
     'slot': integer(-1, 31, -1),
     'face_indices': dict(INDICES, minItems=0, default=[]),
@@ -236,11 +256,26 @@ PBR_NOTE = (
 
 def default_preset_name(preset):
     """Default datablock name when ``name`` is omitted on ``material_pbr_preset``."""
+    if preset in MATSYNTH_PBR_PRESETS:
+        return MATSYNTH_PBR_PRESETS[preset]['label']
     return PBR_PRESET_SPECS[preset]['label']
 
 
 def resolved_preset_values(params):
     """Merge explicit user overrides onto preset defaults (pure Python, deterministic)."""
+    if params['preset'] in MATSYNTH_PBR_PRESETS:
+        ms = MATSYNTH_PBR_PRESETS[params['preset']]
+        color = tuple(float(c) for c in params['color']) if params.get('color') is not None else ms['color']
+        return {
+            'preset': params['preset'], 'pattern': 'MICRO_NOISE', 'color': color,
+            'secondary': tuple(c * 0.72 for c in color[:3]) + (color[3],),
+            'metallic': float(params['metallic']) if params.get('metallic') is not None else ms['metallic'],
+            'roughness': float(params['roughness']) if params.get('roughness') is not None else ms['roughness'],
+            'scale': float(params.get('scale', 1.0)), 'bump_strength': 0.15, 'wear': float(params.get('wear', 0.0)),
+            'emission_strength': float(params.get('emission_strength') or 0.0), 'ior': 1.5, 'specular': 0.5,
+            'transmission': 0.0, 'coat_weight': float(ms.get('coat_weight', 0.0)), 'coat_roughness': 0.15,
+            'sheen_weight': float(ms.get('sheen_weight', 0.0)), 'anisotropic': 0.0, 'transmissive': False,
+        }
     spec = PBR_PRESET_SPECS[params['preset']]
     color = tuple(float(c) for c in params['color']) if params.get('color') is not None else spec['color']
     if params.get('secondary_color') is not None:
@@ -281,6 +316,8 @@ def resolved_preset_values(params):
 
 def pbr_bsdf_facts(params):
     """Principled BSDF facts matching ``action_pbr_ops.build_pbr_preset_graph`` for obligation replay."""
+    if params['preset'] in MATSYNTH_PBR_PRESETS:
+        return {'count': 1, 'name': 'Principled BSDF', 'linked': ['Base Color', 'Roughness'], 'shown': True}
     spec = PBR_PRESET_SPECS[params['preset']]
     pattern = spec['pattern']
     wear = float(params.get('wear', 0.0))

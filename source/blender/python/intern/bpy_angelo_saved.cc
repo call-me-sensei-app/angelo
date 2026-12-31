@@ -121,6 +121,188 @@ static PyObject *read_file(PyObject * /*self*/, PyObject * /*args*/)
   return identity_tuple(path, identity);
 }
 
+static bool parse_identity_tuple(PyObject *obj, FileIdentity *r_identity)
+{
+  if (obj == nullptr || obj == Py_None) {
+    return false;
+  }
+  PyObject *seq = PySequence_Fast(obj, "original_file must be a 5-tuple or None");
+  if (seq == nullptr) {
+    return false;
+  }
+  if (PySequence_Fast_GET_SIZE(seq) != 5) {
+    Py_DECREF(seq);
+    PyErr_SetString(PyExc_ValueError, "original_file must have 5 integer fields");
+    return false;
+  }
+  PyObject *dev_obj = PySequence_Fast_GET_ITEM(seq, 0);
+  PyObject *ino_obj = PySequence_Fast_GET_ITEM(seq, 1);
+  PyObject *size_obj = PySequence_Fast_GET_ITEM(seq, 2);
+  PyObject *mtime_obj = PySequence_Fast_GET_ITEM(seq, 3);
+  PyObject *ctime_obj = PySequence_Fast_GET_ITEM(seq, 4);
+  if (!PyLong_Check(dev_obj) || !PyLong_Check(ino_obj) || !PyLong_Check(size_obj) ||
+      !PyLong_Check(mtime_obj) || !PyLong_Check(ctime_obj))
+  {
+    Py_DECREF(seq);
+    PyErr_SetString(PyExc_TypeError, "original_file fields must be integers");
+    return false;
+  }
+  FileIdentity id{};
+  int overflow = 0;
+  long long dev_signed = PyLong_AsLongLongAndOverflow(dev_obj, &overflow);
+  if (overflow == 0 && !PyErr_Occurred() && dev_signed < 0) {
+    id.device = static_cast<uint64_t>(dev_signed);
+    id.device_signed = true;
+  }
+  else {
+    PyErr_Clear();
+    unsigned long long dev_unsigned = PyLong_AsUnsignedLongLong(dev_obj);
+    if (PyErr_Occurred()) {
+      Py_DECREF(seq);
+      return false;
+    }
+    id.device = static_cast<uint64_t>(dev_unsigned);
+    id.device_signed = false;
+  }
+  /* Extract unsigned 128-bit file index (`(index_high << 64) | index_low`). */
+  PyObject *zero = PyLong_FromLong(0);
+  const int is_neg = zero ? PyObject_RichCompareBool(ino_obj, zero, Py_LT) : -1;
+  Py_XDECREF(zero);
+  if (is_neg != 0) {
+    Py_DECREF(seq);
+    if (is_neg > 0) {
+      PyErr_SetString(PyExc_ValueError, "original_file inode must be non-negative");
+    }
+    return false;
+  }
+  PyObject *mask = PyLong_FromUnsignedLongLong(UINT64_MAX);
+  PyObject *shift = PyLong_FromLong(64);
+  PyObject *low_obj = (mask) ? PyNumber_And(ino_obj, mask) : nullptr;
+  PyObject *high_obj = (shift) ? PyNumber_Rshift(ino_obj, shift) : nullptr;
+  const unsigned long long low = low_obj ? PyLong_AsUnsignedLongLong(low_obj) : 0;
+  const unsigned long long high = (high_obj && !PyErr_Occurred()) ?
+                                      PyLong_AsUnsignedLongLong(high_obj) :
+                                      0;
+  Py_XDECREF(mask);
+  Py_XDECREF(shift);
+  Py_XDECREF(low_obj);
+  Py_XDECREF(high_obj);
+  if (PyErr_Occurred()) {
+    Py_DECREF(seq);
+    return false;
+  }
+  id.index_low = static_cast<uint64_t>(low);
+  id.index_high = static_cast<uint64_t>(high);
+  id.size = PyLong_AsLongLong(size_obj);
+  id.modified_ns = PyLong_AsLongLong(mtime_obj);
+  id.created_ns = PyLong_AsLongLong(ctime_obj);
+  Py_DECREF(seq);
+  if (PyErr_Occurred()) {
+    return false;
+  }
+  *r_identity = id;
+  return true;
+}
+
+static PyObject *set_document_id(PyObject * /*self*/, PyObject *args)
+{
+  PyObject *id_obj = nullptr;
+  int stamped = 0;
+  PyObject *orig_obj = Py_None;
+  if (!PyArg_ParseTuple(args, "O|pO:set_document_id", &id_obj, &stamped, &orig_obj)) {
+    return nullptr;
+  }
+  if (!BLI_thread_is_main()) {
+    PyErr_SetString(PyExc_RuntimeError, "set_document_id: main thread only");
+    return nullptr;
+  }
+  if (BPY_angelo_guard_thread_confined()) {
+    BPY_angelo_guard_raise("a confined script can't change the open document's identity",
+                           "_bpy._angelo_saved.set_document_id");
+    return nullptr;
+  }
+  if (id_obj == Py_None) {
+    WM_angelo_document_id_set(nullptr);
+    Py_RETURN_NONE;
+  }
+  if (!PyUnicode_Check(id_obj)) {
+    PyErr_SetString(PyExc_TypeError, "set_document_id: expected a 32-hex string or None");
+    return nullptr;
+  }
+  Py_ssize_t len = 0;
+  const char *text = PyUnicode_AsUTF8AndSize(id_obj, &len);
+  if (text == nullptr) {
+    return nullptr;
+  }
+  if (len == 0) {
+    WM_angelo_document_id_set(nullptr);
+    Py_RETURN_NONE;
+  }
+  if (len != 32) {
+    PyErr_SetString(PyExc_ValueError, "set_document_id: expected 32 lowercase hex characters");
+    return nullptr;
+  }
+  for (Py_ssize_t i = 0; i < 32; i++) {
+    const char ch = text[i];
+    if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) {
+      PyErr_SetString(PyExc_ValueError, "set_document_id: expected 32 lowercase hex characters");
+      return nullptr;
+    }
+  }
+  FileIdentity orig_identity{};
+  bool has_orig = false;
+  if (orig_obj != nullptr && orig_obj != Py_None) {
+    if (!parse_identity_tuple(orig_obj, &orig_identity)) {
+      return nullptr;
+    }
+    has_orig = true;
+  }
+  WM_angelo_document_id_set(text, stamped != 0, has_orig ? &orig_identity : nullptr);
+  Py_RETURN_NONE;
+}
+
+static PyObject *recovered_document(PyObject * /*self*/, PyObject * /*args*/)
+{
+  if (!BLI_thread_is_main()) {
+    PyErr_SetString(PyExc_RuntimeError, "recovered_document: main thread only");
+    return nullptr;
+  }
+  if (BPY_angelo_guard_thread_confined()) {
+    BPY_angelo_guard_raise("a confined script can't read the recovered document's identity",
+                           "_bpy._angelo_saved.recovered_document");
+    return nullptr;
+  }
+  std::string doc_id;
+  std::string original_path;
+  bool stamped = false;
+  FileIdentity orig_identity{};
+  bool orig_identity_valid = false;
+  if (!WM_angelo_recovered_document(
+          &doc_id, &original_path, &stamped, &orig_identity, &orig_identity_valid))
+  {
+    Py_RETURN_NONE;
+  }
+  PyObject *py_id = PyUnicode_FromStringAndSize(doc_id.data(), Py_ssize_t(doc_id.size()));
+  PyObject *py_path = PyUnicode_DecodeFSDefault(original_path.c_str());
+  PyObject *py_stamped = PyBool_FromLong(stamped ? 1 : 0);
+  PyObject *py_orig = nullptr;
+  if (orig_identity_valid) {
+    py_orig = identity_tuple(original_path, orig_identity);
+  }
+  else {
+    Py_INCREF(Py_None);
+    py_orig = Py_None;
+  }
+  if (py_id == nullptr || py_path == nullptr || py_stamped == nullptr || py_orig == nullptr) {
+    Py_XDECREF(py_id);
+    Py_XDECREF(py_path);
+    Py_XDECREF(py_stamped);
+    Py_XDECREF(py_orig);
+    return nullptr;
+  }
+  return Py_BuildValue("(NNNN)", py_id, py_path, py_stamped, py_orig);
+}
+
 static PyObject *write_only(PyObject * /*self*/, PyObject *args)
 {
   PyObject *path_object = nullptr, *ids_object = nullptr;
@@ -589,6 +771,18 @@ static PyMethodDef methods[] = {
      "read_file(): (path, st_dev, st_ino, st_size, st_mtime_ns, st_birthtime_ns) of the file the "
      "last document load read, identified on the descriptor it read through; None when there is "
      "none."},
+    {"set_document_id",
+     set_document_id,
+     METH_VARARGS,
+     "set_document_id(id, stamped=False, original_file=None): record the open document's 32-hex "
+     "identity, stamped flag, and optional 5-tuple OS file identity (or None to clear) for "
+     "Auto Save and quit.blend private receipts; refused to confined scripts."},
+    {"recovered_document",
+     recovered_document,
+     METH_NOARGS,
+     "recovered_document(): while a recovered file's load_post handlers run, return "
+     "(doc_id, original_path, stamped, original_file_or_None) from its verified private receipt; "
+     "None otherwise; main-thread only and refused to confined scripts."},
     {"write_only",
      write_only,
      METH_VARARGS,

@@ -477,7 +477,7 @@ def _draw_bubble(controller, state, item, width, top, size, line_height):
         if right - w >= 0 and right <= width:
             rect = (right - w, controls_y, w, CONTROL_H)
             ui_kit_controls.draw_segmented(view, rect, 1.0, ui, segments, item.mode, action="pending_mode")
-            for hit_rect, _, mode in ui_kit_controls.segmented_hits(rect, segments, "pending_mode"):
+            for hit_rect, _, mode in ui_kit_controls.segmented_hits(rect, segments, "pending_mode", view, 1.0):
                 state["hits"].append((hit_rect, "pending_mode", (item.id, mode)))
                 drawn[("pending_mode", (item.id, mode))] = hit_rect
             right -= w + 8

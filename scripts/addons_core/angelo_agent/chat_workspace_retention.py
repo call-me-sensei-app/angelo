@@ -6,6 +6,7 @@ import atexit
 import os
 import sys
 import threading
+import unicodedata
 from bisect import bisect_left
 from functools import cache, cached_property, lru_cache
 from pathlib import Path
@@ -36,7 +37,9 @@ _log = _LazyLog()
 
 def _path_key(path):
     key = os.path.normcase(os.path.normpath(path))
-    return key.casefold() if sys.platform == "darwin" else key
+    if sys.platform == "darwin":
+        key = unicodedata.normalize("NFC", key).casefold()
+    return key
 
 
 def _keep_record(workspace):
@@ -244,7 +247,8 @@ def saved_document(ui, target):
     if not target:
         return False   # Save Startup File has no target.
     path = ui.bpy.data.filepath or ""
-    is_open = bool(path) and os.path.normcase(os.path.abspath(target)) == os.path.normcase(os.path.abspath(path))
+    from . import document_continuity
+    is_open = bool(path) and document_continuity.canonical(target) == document_continuity.canonical(path)
     confined = script_confinement.confined()
     try:
         state = Path(ui.state_directory(create=False) if confined else ui.state_directory()).absolute()

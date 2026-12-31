@@ -24,6 +24,12 @@
    - License: MIT License (reproduced below)
    - Scope: Clean-room cross-platform (macOS/Windows/Linux, CPU/Metal/CUDA) adaptations of exact directional tri-vs-tri prism witness inter-layer projection with monotone Lipschitz slope-limited feathering, in-place O(N) BVH refitting, active-set ping-pong strain wake masks, and opt-in deterministic local sleep certificates for settled analytical sessions.
 
+5. **Physika Cloth, Volumetric Soft-Body & Cosserat Hair Solver (`voyager-so/physika` `cloth/`)**
+   - Copyright (c) 2026 Nullframe, Inc.
+   - Upstream Source: https://github.com/voyager-so/physika (`cloth/` at commit `8afe868`, Ravi Parikh / Voyager)
+   - License: Dual-licensed under MIT License or Apache License 2.0 (`intern/angelo_deformable/ipc_cloth/LICENSE-MIT`, `LICENSE-APACHE`); integrated into Angelo under the **MIT License** option for GPL-2.0-or-later compatibility.
+   - Scope: Implicit Incremental Potential Contact (IPC) cloth & volumetric Finite-Cell/Virtual-Node soft-body solver (`solver.cpp`, `solid.h`, `lids.h`, `schwarz.h`, `tangle.h`), ideal-gas closed-shell pressure, Metal (`kernels.metal`/`apple.mm`) & CUDA (`kernels.cu`/`cuda.h`) GPU kernels, and direct banded $O(N)$ Cosserat rod hair/fur solver (`hair/strand.h`, `hair/hair.cpp`). Adapted for cross-platform MSVC/Clang/GCC builds with portable C++20 `std::atomic_ref` and 8-lane fallback.
+
 ```
 MIT License
 

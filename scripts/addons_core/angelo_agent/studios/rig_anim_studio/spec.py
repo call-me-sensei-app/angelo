@@ -3,6 +3,7 @@
 """Pure-stdlib schema & constants for Angelo v4.0.0 Procedural Rigging, Shot Sculpt & Live Cage Studio (NO_NUMPY_OK)."""
 
 from ...action_schema_types import array, boolean, enum, integer, nullable, number, obj, stated, text, vector
+from ..parametric_character.spec import SECONDARY_CHAIN_LAYOUTS, SECONDARY_SPRING_PRESET_NAMES
 
 RIG_ANIM_STUDIO_OPS = (
     "INSPECT",
@@ -22,6 +23,9 @@ RIG_ANIM_STUDIO_OPS = (
     "CAGE_CACHE_EXPORT",
     "PLAYBACK_CACHE_OP",
     "SEQUENCE_SHOT_OP",
+    "SECONDARY_CHAIN_BUILD",
+    "SECONDARY_CHAIN_INSPECT",
+    "SECONDARY_CHAIN_REMOVE",
 )
 
 RIG_MODULE_KINDS = (
@@ -184,6 +188,15 @@ _RAW_SCHEMA = obj({
     "take_name": nullable(text(64)),
     "notes": nullable(text(256)),
     "sync_markers": boolean(True),
+    # Radial skirt, coat-tail, ribbon & ponytail secondary spring-bone chains + colliders
+    "body_object": nullable(text(128)),
+    "chain_layout": enum(SECONDARY_CHAIN_LAYOUTS, "AUTO"),
+    "chain_count": integer(1, 16, 8),
+    "segments_per_chain": integer(2, 8, 4),
+    "spring_preset": enum(SECONDARY_SPRING_PRESET_NAMES, "BOUNCY_IDOL"),
+    "add_colliders": boolean(True),
+    "parent_bone": nullable(text(64)),
+    "remove_all": boolean(False),
 }, required=("operation",))
 
 # Stated schema: omitted optional parameters stay absent so per-op allow-lists and partial updates
@@ -247,6 +260,12 @@ RIG_ANIM_ALLOWED_KEYS = {
         "sequence_op", "shot_name", "camera_object", "frame_start", "frame_end",
         "take_name", "notes", "sync_markers",
     }),
+    "SECONDARY_CHAIN_BUILD": frozenset({
+        "armature", "target_mesh", "body_object", "alias", "chain_layout", "chain_count",
+        "segments_per_chain", "spring_preset", "add_colliders", "parent_bone",
+    }),
+    "SECONDARY_CHAIN_INSPECT": frozenset({"armature", "target_mesh"}),
+    "SECONDARY_CHAIN_REMOVE": frozenset({"armature", "target_mesh", "remove_all"}),
 }
 
 RIG_ANIM_STUDIO_SCHEMAS = {"rig_anim_studio_ops": RIG_ANIM_STUDIO_SCHEMA}
@@ -264,6 +283,8 @@ RIG_ANIM_STUDIO_NOTES = {
         "posing with active-IK bridging (DIRECT_MESH_POSE, world coords); feathered rest-space Shot Sculpt & multi-frame "
         "Sticky Pin layers (SHOT_SCULPT_*, STICKY_PIN_APPLY, world brush centers); live Unreal pre-Subsurf AGCD cage "
         "streaming + portable AGCD/Alembic/USD cage export (CAGE_STREAM_CONFIG/EXPORT); zero-mutation playback cache "
-        "(PLAYBACK_CACHE_OP) & multi-shot sequences (SEQUENCE_SHOT_OP)."
+        "(PLAYBACK_CACHE_OP), multi-shot sequences (SEQUENCE_SHOT_OP); and one-click radial skirt, coat-tail, ribbon & "
+        "ponytail secondary spring-bone chains with thigh colliders & VRM 1.0 VRMC_springBone export "
+        "(SECONDARY_CHAIN_BUILD/INSPECT/REMOVE)."
     ),
 }

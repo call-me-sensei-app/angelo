@@ -281,7 +281,12 @@ class ANGELO_OT_hair_turnaround_compare(bpy.types.Operator):
     sheet_angles_csv: bpy.props.StringProperty(name="Sheet Angles (CSV)", default="FRONT,LEFT,BACK")
     render_mode: bpy.props.EnumProperty(
         name="Render Mode",
-        items=(("FAST_CLAY", "Fast Clay", ""), ("OUTLINE_DIFF", "Outline Diff", ""), ("CYCLES", "Cycles", "")),
+        items=(
+            ("FAST_CLAY", "Fast Clay", ""),
+            ("OUTLINE_DIFF", "Outline Diff", ""),
+            ("SEMANTIC_DIFF", "Semantic cm² Diff", ""),
+            ("CYCLES", "Cycles", ""),
+        ),
         default="FAST_CLAY",
     )
     layout: bpy.props.EnumProperty(

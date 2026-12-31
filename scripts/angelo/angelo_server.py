@@ -580,9 +580,36 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"ok": False, "error": "Invalid limit parameter", "error_code": "BAD_REQUEST"})
                 return
             from angelo_agent.agent_catalog_ux import search_action_catalog
+            from angelo_agent import mcp_tool_routing, v330_tools_registry
+            cat_mode = str((qs.get("mode") or ["legacy"])[0]).strip().lower()
+            comp_vals = qs.get("compact")
+            compact_val = (str(comp_vals[0]).strip().lower() in ("1", "true", "yes")) if comp_vals else None
+            if scope == "TOOL":
+                tool_ctx = (mcp_tool_routing.mode_tool_catalog_context("headless", server_unified=True)
+                            if cat_mode == "unified" else mcp_tool_routing.mode_tool_catalog_context("legacy", server_legacy=True))
+            else:
+                tool_ctx = None
+            raw_queries = qs.get("queries")
+            q_list = None
+            if raw_queries:
+                if len(raw_queries) == 1 and raw_queries[0].strip().startswith("["):
+                    try:
+                        parsed_q = json.loads(raw_queries[0])
+                        if isinstance(parsed_q, list) and all(isinstance(x, str) and x.strip() for x in parsed_q):
+                            q_list = [x.strip() for x in parsed_q[:8]]
+                    except ValueError:
+                        q_list = None
+                else:
+                    q_list = [x.strip() for x in raw_queries if isinstance(x, str) and x.strip()][:8]
+            if q_list:
+                batch_args = {"queries": q_list, "scope": scope, "limit": lim, "include_schema": include_schema}
+                if category: batch_args["category"] = category
+                if compact_val is not None: batch_args["compact"] = compact_val
+                self._send_json(200, v330_tools_registry.execute_catalog_search(batch_args, tool_context=tool_ctx))
+                return
             self._send_json(200, search_action_catalog(
-                query=q, category=category, limit=lim, include_schema=include_schema,
-                scope=scope, family_index=family_index,
+                query=q, category=category, limit=lim, compact=compact_val, include_schema=include_schema,
+                scope=scope, family_index=family_index, tool_context=tool_ctx,
             ))
             return
         if path == "/v1/sessions":
@@ -904,7 +931,7 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
                 return
             call_args = dict(args_obj or {})
             try:
-                if tool_name == "angelo_session_load" and call_args.get("upload_id"):
+                if tool_name in ("angelo_session_load", "angelo_import_file"):
                     self._resolve_upload_id_in_payload(call_args)
                 out = sess.run_tool(
                     tool_name, call_args,
@@ -921,6 +948,11 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
                     self._send_json(500, {"ok": False, "error": str(exc), "error_code": "INTERNAL_ERROR"})
                 return
             out = dict(out)
+            if out.get("ok") and isinstance(out.get("result"), dict):
+                rel = out["result"].get("relative_path")
+                if isinstance(rel, str) and rel and not rel.startswith("/") and ".." not in rel.split("/"):
+                    encoded_rel = "/".join(urllib.parse.quote(seg, safe="") for seg in rel.split("/") if seg)
+                    out["result"] = dict(out["result"], download_url=f"/v1/sessions/{sess.session_id}/files/{encoded_rel}")
             out["preview_url"] = sess.summary().get("preview_url")
             out["preview_version"] = sess.summary().get("preview_version")
             self._send_json(200 if out.get("ok") else 422, out)

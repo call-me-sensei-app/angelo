@@ -85,10 +85,13 @@ v3.3.0 Character Production Additions (Pillars 14–17)
 * **Khronos glTF 2.0 Conformance & Mechanical Sanitizer** (``gltf_conformance_check``): separates Khronos spec errors
   from game-profile warnings (typed-numeric-only NaN/Inf scan, sparse bounds, ``CUBICSPLINE``-safe quaternion checks) and
   optionally writes a mechanically sanitized copy to a new output file.
-* **Mesh-to-Hair v2 & UE5 Groom Alembic v1.5** (``mesh_to_hair_groom``, ``angelo.export_groom_abc``): adds 5-zone head
-  and facial hair (``head_hair``, ``mustache``, ``beard``, ``stubble``, ``eyebrows``) with FUE acute-angle root emergence,
-  watertight scalp-dome closure + matrix-free PCG Dirichlet dermal reconstruction, 3-stage linear despill, and verified
-  UE5 Groom v1.5 Ogawa ``.abc`` export.
+* **Mesh-to-Hair v2, Native C++20 Volumetric Groom, Anime 3D Blades & Maya XGen** (``mesh_to_hair_groom``,
+  ``groom_stack_ops`` ``FIT_PREFAB_SCALP`` / ``EXPORT_XGEN``, ``angelo.export_groom_abc``, ``angelo.export_groom_xgen``,
+  ``angelo.fit_prefab_scalp``): pairs Angelo's 5-zone
+  chroma-key pipeline with the cross-platform C++20 native volumetric head/beard groom and Hair Cards v2 solver
+  (``bf_intern_angelo_anyhair``, up to 64k curves, VRoid ``ANIME_BLADES`` & MetaHuman ``REALISTIC_LAYERS``,
+  under-scalp root cap, Hair Dynamics scalp binding), 5 um adaptive cubic UE5 Groom v1.5 ``.abc``, and Maya XGen
+  Classic cubic B-spline guides / Interactive Groom bundle export.
 
 v4.0.0 Dynamic Foot Ground-Contact Deformation
 ----------------------------------------------
@@ -132,3 +135,17 @@ v4.0.0 Strand Hair Dynamics & Deforming-Mesh Collision
     ``GOOD`` / ``FINAL`` quality tiers, ``Custom Force`` wind, a one-click **Hand-Sweep Collision
     Test** fixture, and verified ``SimCacheStore('HAIR')`` ``.blob`` disk baking with staleness
     fingerprinting.
+
+v4.1.0 Coupled Parametric Character Recipe & Millimeter Cross-Section Spec
+--------------------------------------------------------------------------
+
+* **Coupled Character Cascade** (``char_measure`` ``include_cross_sections=True`` &
+  ``char_proportion_sculpt`` ``body_fat``, ``cross_section_table_mm``, ``cascade_garments``,
+  ``cascade_trims``, ``cascade_hair``, ``skirt_length_scale``, ``hair_length_scale``,
+  ``hair_hue_shift``, ``cascade_armature``; operator ``angelo.char_coupled_recipe``):
+  * Captures an immutable ``_Angelo_ParamBase`` rest key so repeated ``body_fat`` and proportion
+    edits evaluate cleanly from rest without compounding drift.
+  * Extracts and fits 2D-art millimeter cross-section profiles (``width_mm`` / ``depth_mm`` along
+    height ``z_ratio``), cascades body edits onto bound garments with clearance clamping, re-seats
+    barycentric-Darboux-anchored trims & face curves at ``0.00 mm`` drift, scales/hues hair, and
+    refits armature joints while saving ``angelo_char_recipe_v1`` metadata.

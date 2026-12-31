@@ -13,11 +13,12 @@ from dataclasses import dataclass
 from . import card_fold, card_keep_clear as keep, card_kit as kit, studio_command_palette as pal
 from .studios.painterly import card_section as paint_sec
 from .studios.painterly_foliage import card_section as pf_sec
+from .studios.parametric_character import card_section as param_sec
 from .studios.puppet_25d import card_section as p25_sec
 from .ui_kit_field import FieldState
 from .ui_text import iface_, is_rtl, join, list_join, language, n_
 
-ALL_TAB_CHOICES = (*p25_sec.TAB_CHOICES, ("PAINTERLY_FOLIAGE", pf_sec.TAB_PAINTERLY))
+ALL_TAB_CHOICES = (*p25_sec.TAB_CHOICES, ("PAINTERLY_FOLIAGE", pf_sec.TAB_PAINTERLY), ("FACE_CURVES", param_sec.TAB_FACE_CURVES))
 
 KIND = "anime_toolkit"
 WIDTH = 408
@@ -34,6 +35,7 @@ OUTLINE_LABEL = n_("Inverted-Hull Outline")
 APPLY_OUTLINE = n_("Apply Outline")
 NORMALS_LABEL = n_("Ellipsoidal Face Normals")
 APPLY_NORMALS = n_("Apply Normals")
+APPLY_FACE_SDF = n_("Face SDF Shadow")
 EXTRAS_SECTION = n_("Line Art, Hair & Lighting")
 ADD_LINEART = n_("GPv3 Line Art")
 ADD_HAIR = n_("Stylized Hair Strand")
@@ -49,6 +51,7 @@ STYLES = (
     ("NPR_LIGHT", n_("NPR Light")),
     ("EEVEE_CEL", n_("EEVEE Cel")),
     ("CYCLES_TOON", n_("Cycles Toon")),
+    ("TOUMEIKAN", n_("Translucent Film")),
 )
 BANDS = ((2, "2"), (3, "3"), (4, "4"))
 OUTLINE_PRESETS = (
@@ -58,6 +61,7 @@ OUTLINE_PRESETS = (
 )
 NORMALS_MODES = (
     ("modifier", n_("Modifier")),
+    ("bone_radial", n_("Bone-Radial GN")),
     ("bake", n_("Bake Apply")),
 )
 ENGINE_LABELS = {
@@ -112,6 +116,31 @@ class Snapshot:
     cheat_style: str = ""
     cheat_strength: float = 1.0
     cheat_flatten: float = 0.12
+    flatten_name: str = ""
+    flatten_target: str = ""
+    flatten_enabled: bool = True
+    flatten_effective: float = 0.0
+    flatten_linked: int = 0
+    flatten_mode: str = "AUTO_FOV"
+    flatten_region: str = "HEAD"
+    flatten_target_focal: float = 85.0
+    flatten_amount: float = 0.80
+    flatten_axis: str = "CAMERA_Z"
+    flatten_feather: float = 0.38
+    flatten_preserve_normals: bool = True
+    flatten_camera_focal: float = 0.0
+    flatten_camera_ortho: bool = False
+    flatten_camera_pano: bool = False
+    flatten_is_painting: bool = False
+    tb_name: str = ""
+    tb_enabled: bool = True
+    tb_parts: str = "LASHES_BROWS"
+    tb_opacity: float = 0.48
+    tb_fade_start: float = 45.0
+    tb_fade_end: float = 78.0
+    tb_hair: str = ""
+    tb_eye: str = ""
+    tb_overlay: str = ""
     has_camera: bool = True
     pf_name: str = ""
     pf_can_bake: bool = False
@@ -146,16 +175,19 @@ class AnimeCard(kit.BaseCard):
     kind, modal, priority, cancel_action, outside_dismisses = KIND, False, 30, "done", False
     drag_action = "move"
     scene_actions = frozenset({
-        "apply_cel", "apply_outline", "apply_normals", "add_lineart", "add_hair",
+        "apply_cel", "apply_outline", "apply_normals", "apply_face_sdf", "add_lineart", "add_hair",
         "apply_hair_highlight", "open_hair_toolkit", "add_lighting",
         "puppet_decompose", "puppet_build", "puppet_attach_body", "puppet_bake_sway",
         "puppet_export_psd", "puppet_remove",
         "cheat_apply", "cheat_tune", "cheat_reset", "cheat_bake_orbit",
         "cheat_export_scripts", "cheat_remove",
+        "flatten_apply", "flatten_tune", "flatten_toggle", "flatten_paint_mask", "flatten_export_shaders", "flatten_remove",
+        "tb_apply", "tb_tune", "tb_toggle", "tb_export_shaders", "tb_remove",
         "pf_create_tree", "pf_dress_proxy", "pf_restyle_mesh",
         "pf_tune", "pf_reroll_seed", "pf_bake_game_ready", "pf_fix_bounces", "pf_remove",
         "painterly_apply", "painterly_water", "painterly_relight", "painterly_animate_tod",
         "painterly_toggle_paper", "painterly_export_glb", "painterly_remove",
+        *param_sec.ANIME_FACE_CURVE_ACTIONS,
     })
 
     def __init__(self, source):
@@ -170,17 +202,31 @@ class AnimeCard(kit.BaseCard):
         self.puppet_coupling = "HEAD_TURN_DRIVER"
         self.puppet_source_field = FieldState()
         self._fields = {"puppet_source": self.puppet_source_field}
+        self.cheat_subtab = "FLATTEN"
         self.cheat_style = "ANIME_2D"
         self.cheat_strength = "1.0"
         self.cheat_flatten = "0.12"
+        self.flatten_preset = "AUTO_85"
+        self.flatten_region = "HEAD"
+        self.flatten_axis = "CAMERA_Z"
+        self.flatten_feather = "0.38"
+        self.flatten_normals = "KEEP"
+        self._hydrated_flatten_name = ""
+        self.tb_parts = "LASHES_BROWS"
+        self.tb_opacity = "0.48"
+        self.tb_fade = "STD"
+        self._hydrated_tb_name = ""
         pf_sec.init_state(self)
+        param_sec.init_anime_face_curves_state(self)
         self.painterly_style = "GOUACHE"
         self.painterly_lighting = "PAINTED"
         self.painterly_flow = "AUTO"
         self.painterly_tod = "0.0"
-        # P1-33: Seed Painterly controls from the current scene snapshot so existing setups are never clobbered
+        # Seed Painterly, Camera Flatten & Through-Bangs controls from live scene snapshot so existing setups are never clobbered
         try:
             init_snap = source.snapshot()
+            self._hydrate_flatten_from_snapshot(init_snap)
+            self._hydrate_tb_from_snapshot(init_snap)
             if getattr(init_snap, "painterly_strokes", 0) > 0 or getattr(init_snap, "painterly_paper", False):
                 if getattr(init_snap, "painterly_style", None):
                     self.painterly_style = str(init_snap.painterly_style).upper()
@@ -206,16 +252,66 @@ class AnimeCard(kit.BaseCard):
         self.confirm_remove = None
         self._version += 1
 
+    def _hydrate_flatten_from_snapshot(self, state):
+        fl_name = str(getattr(state, "flatten_name", "") or "")
+        if not fl_name or fl_name == self._hydrated_flatten_name:
+            if not fl_name:
+                self._hydrated_flatten_name = ""
+            return
+        self._hydrated_flatten_name = fl_name
+        self.flatten_preset = p25_sec.infer_cam_flatten_preset(
+            getattr(state, "flatten_mode", "AUTO_FOV"),
+            getattr(state, "flatten_target_focal", 85.0),
+            getattr(state, "flatten_amount", 0.80),
+        )
+        reg = str(getattr(state, "flatten_region", "HEAD") or "HEAD").upper()
+        if reg in ("HEAD", "WHOLE", "CUSTOM_VGROUP"):
+            self.flatten_region = reg
+        ax = str(getattr(state, "flatten_axis", "CAMERA_Z") or "CAMERA_Z").upper()
+        if ax in ("CAMERA_Z", "TO_CAMERA"):
+            self.flatten_axis = ax
+        self.flatten_feather = p25_sec.infer_cam_flatten_feather(getattr(state, "flatten_feather", 0.38))
+        self.flatten_normals = "KEEP" if bool(getattr(state, "flatten_preserve_normals", True)) else "RECOMPUTE"
+
+    def _hydrate_tb_from_snapshot(self, state):
+        tb_name = str(getattr(state, "tb_name", "") or "")
+        if not tb_name or tb_name == self._hydrated_tb_name:
+            if not tb_name:
+                self._hydrated_tb_name = ""
+            return
+        self._hydrated_tb_name = tb_name
+        parts = str(getattr(state, "tb_parts", "LASHES_BROWS") or "LASHES_BROWS").upper()
+        if parts in ("LASHES_BROWS", "LASHES_ONLY", "EYES_AND_BROWS"):
+            self.tb_parts = parts
+        self.tb_opacity = p25_sec.infer_tb_opacity(getattr(state, "tb_opacity", 0.48))
+        self.tb_fade = p25_sec.infer_tb_fade(
+            getattr(state, "tb_fade_start", 45.0),
+            getattr(state, "tb_fade_end", 78.0),
+        )
+
     def select_target_tab(self, target_tab):
         tok = str(target_tab or "").strip().upper()
         if tok in ("PUPPET_25D", "PUPPET", "25D", "LIVE2D"):
             self.active_tab = "PUPPET_25D"
+        elif tok in ("THROUGH_BANGS", "BANGS", "SEE_THROUGH", "EYE_THROUGH_HAIR"):
+            self.active_tab = "VIEW_CHEAT"
+            self.cheat_subtab = "THROUGH_BANGS"
+        elif tok in ("CAMERA_FLATTEN", "FLATTEN", "WIDE_ANGLE", "GUILTY_GEAR", "USO_PARSE"):
+            self.active_tab = "VIEW_CHEAT"
+            self.cheat_subtab = "FLATTEN"
         elif tok in ("VIEW_CHEAT", "CHEAT", "2D_LOOK", "LOOK_2D"):
             self.active_tab = "VIEW_CHEAT"
+            if tok in ("CHEAT", "2D_LOOK", "LOOK_2D"):
+                self.cheat_subtab = "ANGLE_CHEAT"
         elif tok in ("PAINTERLY_FOLIAGE", "TREE", "CANOPY"):
             self.active_tab = "PAINTERLY_FOLIAGE"
+        elif tok in ("FACE_CURVES", "PUPILS", "IDOL_EYES", "EYE_KIT"):
+            self.active_tab = "FACE_CURVES"
         elif tok in ("PAINTERLY", "PAINTERLY_STUDIO", "WATERCOLOR", "GOUACHE", "BRUSHSTROKE", "OIL"):
             self.active_tab = "PAINTERLY"
+        elif tok in ("TOUMEIKAN", "TRANSLUCENT", "TRANSLUCENT_ANIME"):
+            self.active_tab = "SHADING"
+            self.style = "TOUMEIKAN"
         elif tok in ("SHADING", "CEL", "HAIR"):
             self.active_tab = "SHADING"
         self.open_choice = None
@@ -224,8 +320,8 @@ class AnimeCard(kit.BaseCard):
         self.error = ""
         self._version += 1
 
-    def _puppet_options(self):
-        return {
+    def _puppet_options(self, *, changed_field=None):
+        opts = {
             "puppet_preset": self.puppet_preset,
             "puppet_shading": self.puppet_shading,
             "puppet_coupling": self.puppet_coupling,
@@ -233,7 +329,18 @@ class AnimeCard(kit.BaseCard):
             "cheat_style": self.cheat_style,
             "cheat_strength": float(self.cheat_strength),
             "cheat_flatten": float(self.cheat_flatten),
+            "flatten_preset": self.flatten_preset,
+            "flatten_region": self.flatten_region,
+            "flatten_axis": self.flatten_axis,
+            "flatten_feather": float(self.flatten_feather),
+            "flatten_normals": self.flatten_normals,
+            "tb_parts": self.tb_parts,
+            "tb_opacity": float(self.tb_opacity),
+            "tb_fade": self.tb_fade,
         }
+        if changed_field:
+            opts["changed_field"] = changed_field
+        return opts
 
     def _pf_options(self, state=None):
         return pf_sec.options(self, state)
@@ -252,14 +359,24 @@ class AnimeCard(kit.BaseCard):
         return (state.names, state.engine, state.character_only, state.keep_clear,
                 state.active_name, state.has_armature, state.puppet_name, state.puppet_layers,
                 state.cheat_name, state.cheat_style, state.cheat_strength, state.cheat_flatten, state.has_camera,
+                state.flatten_name, state.flatten_target, state.flatten_enabled, state.flatten_effective,
+                state.flatten_linked, state.flatten_mode, state.flatten_region, state.flatten_target_focal,
+                state.flatten_amount, state.flatten_axis, state.flatten_feather, state.flatten_preserve_normals,
+                state.flatten_camera_focal, state.flatten_camera_ortho, state.flatten_camera_pano,
+                state.flatten_is_painting,
+                state.tb_name, state.tb_enabled, state.tb_parts, state.tb_opacity,
+                state.tb_fade_start, state.tb_fade_end, state.tb_hair, state.tb_eye, state.tb_overlay,
                 pf_sec.version_key(self, state),
                 state.painterly_strokes, state.painterly_style, state.painterly_paper,
                 state.painterly_waters, state.painterly_tod,
-                self.active_tab, self.style, self.bands, self.outline, self.normals_mode,
+                self.active_tab, self.cheat_subtab, self.style, self.bands, self.outline, self.normals_mode,
                 self.puppet_preset, self.puppet_shading, self.puppet_coupling,
                 self.puppet_source_field.text, self.puppet_source_field.editing,
                 self.cheat_style, self.cheat_strength, self.cheat_flatten,
+                self.flatten_preset, self.flatten_region, self.flatten_axis, self.flatten_feather, self.flatten_normals,
+                self.tb_parts, self.tb_opacity, self.tb_fade,
                 self.painterly_style, self.painterly_lighting, self.painterly_flow, self.painterly_tod,
+                param_sec.anime_face_curves_version_key(self),
                 self.confirm_remove,
                 self.open_choice, self.status, self.error, self.fold.folded,
                 SESSION["anchor"], self._version, language())
@@ -274,6 +391,8 @@ class AnimeCard(kit.BaseCard):
 
     def layout(self, view, region_w, region_h, scale, ui):
         state = self.source.snapshot()
+        self._hydrate_flatten_from_snapshot(state)
+        self._hydrate_tb_from_snapshot(state)
         self.screen = state.keep_clear
         self.region_h = region_h
         anchor = SESSION["anchor"]
@@ -338,12 +457,13 @@ class AnimeCard(kit.BaseCard):
             pf_sec.build_painterly_foliage_tab(self, b, state)
         elif self.active_tab == "PAINTERLY":
             paint_sec.build_painterly_tab(self, b, state)
+        elif self.active_tab == "FACE_CURVES":
+            param_sec.build_anime_face_curves_tab(self, b, kit, state)
         else:
             _section_label(b, CEL_SECTION)
             b.choice("style", [(key, iface_(lbl)) for key, lbl in STYLES], self.style,
                      "choice_open", open=lambda: not self.fold.folded and self.open_choice == "style",
                      close_action="choice_close")
-            b.gap(8)
             _label(b, BANDS_LABEL)
             b.segmented("bands", BANDS, self.bands, width=b.inner)
             b.gap(8)
@@ -364,7 +484,10 @@ class AnimeCard(kit.BaseCard):
                      "choice_open", open=lambda: not self.fold.folded and self.open_choice == "normals_mode",
                      close_action="choice_close")
             b.gap(8)
-            b.buttons([("apply_normals", None, iface_(APPLY_NORMALS), "secondary", state.has_meshes)], align="left")
+            b.buttons([
+                ("apply_normals", None, iface_(APPLY_NORMALS), "secondary", state.has_meshes),
+                ("apply_face_sdf", None, iface_(APPLY_FACE_SDF), "secondary", state.has_meshes),
+            ], align="left")
             b.gap(12)
             b.rule()
             b.gap(10)
@@ -376,7 +499,7 @@ class AnimeCard(kit.BaseCard):
                 ("open_hair_toolkit", None, iface_(OPEN_HAIR_TOOLKIT), "secondary", True),
                 ("add_lighting", None, iface_(ADD_LIGHTING), "secondary", True),
             ], align="left")
-        b.gap(14)
+        b.gap(16)
         b.buttons([("done", None, iface_(DONE), "primary", True)])
         b.collapse_button("collapse", False)
         b.close_button("done")
@@ -392,13 +515,17 @@ class AnimeCard(kit.BaseCard):
     def _run_scene_action(self, action, options, host):
         self.open_choice = None
         self.error = ""
-        ok, message = self.source.apply(action, options, host)
+        res = self.source.apply(action, options, host)
+        if isinstance(res, tuple) and len(res) >= 3:
+            ok, message, notice_kind = bool(res[0]), res[1], res[2]
+        else:
+            ok, message, notice_kind = bool(res[0]), res[1], SUCCESS_KIND
         if ok and action == "open_hair_toolkit":
             self.status = None
             host.close("open_hair_toolkit")
             return True
         if ok:
-            self.status, self.error = ((SUCCESS_KIND, message, "") if message else None), ""
+            self.status, self.error = ((notice_kind, message, "") if message else None), ""
         else:
             self.error, self.status = message, None
         return False
@@ -411,7 +538,7 @@ class AnimeCard(kit.BaseCard):
             host.redraw()
             return
         pal.card_field_blur(self._fields)
-        if action not in ("puppet_remove", "cheat_remove", "pf_remove", "painterly_remove"):
+        if action not in ("puppet_remove", "cheat_remove", "flatten_remove", "tb_remove", "pf_remove", "painterly_remove"):
             self.confirm_remove = None
         if action in ("collapse", "expand"):
             self.open_choice = None
@@ -479,7 +606,36 @@ class AnimeCard(kit.BaseCard):
             state = self.source.snapshot()
             if state.cheat_name:
                 self._run_scene_action("cheat_tune", self._puppet_options(), host)
+        elif action == "cheat_subtab":
+            self.cheat_subtab = str(value)
+            self.open_choice = None
+        elif action in ("flatten_preset", "flatten_region", "flatten_axis", "flatten_feather", "flatten_normals"):
+            if action == "flatten_preset":
+                self.flatten_preset, self.open_choice = value, None
+            elif action == "flatten_region":
+                self.flatten_region = str(value)
+            elif action == "flatten_axis":
+                self.flatten_axis = str(value)
+            elif action == "flatten_feather":
+                self.flatten_feather = str(value)
+            else:
+                self.flatten_normals = str(value)
+            state = self.source.snapshot()
+            if state.flatten_name:
+                self._run_scene_action("flatten_tune", self._puppet_options(changed_field=action), host)
+        elif action in ("tb_parts", "tb_opacity", "tb_fade"):
+            if action == "tb_parts":
+                self.tb_parts, self.open_choice = str(value), None
+            elif action == "tb_opacity":
+                self.tb_opacity = str(value)
+            else:
+                self.tb_fade = str(value)
+            state = self.source.snapshot()
+            if state.tb_name:
+                self._run_scene_action("tb_tune", self._puppet_options(changed_field=action), host)
         elif pf_sec.handle_action(self, action, value, host):
+            pass
+        elif param_sec.handle_anime_face_curves_ui_action(self, action, value):
             pass
         elif action == "painterly_style":
             self.painterly_style, self.open_choice = value, None
@@ -500,7 +656,7 @@ class AnimeCard(kit.BaseCard):
             else:
                 self.confirm_remove = None
                 self._run_scene_action("painterly_remove", self._painterly_options(), host)
-        elif action in ("puppet_remove", "cheat_remove", "pf_remove"):
+        elif action in ("puppet_remove", "cheat_remove", "flatten_remove", "tb_remove", "pf_remove"):
             if self.confirm_remove != action:
                 self.confirm_remove = action
                 self.status = (INFO_KIND, iface_(CONFIRM_REMOVE_HINT), "")
@@ -515,25 +671,37 @@ class AnimeCard(kit.BaseCard):
         elif action in self.scene_actions:
             if action.startswith("pf_"):
                 options = self._pf_options(self.source.snapshot())
+            elif action in param_sec.ANIME_FACE_CURVE_ACTIONS:
+                options = param_sec.anime_face_curves_options(self)
             elif action.startswith("painterly_"):
                 options = self._painterly_options()
-            elif action.startswith(("puppet_", "cheat_")):
+            elif action.startswith(("puppet_", "cheat_", "flatten_", "tb_")):
                 options = self._puppet_options()
+            elif action == "apply_face_sdf":
+                options = {
+                    "look_preset": "TOUMEIKAN" if self.style == "TOUMEIKAN" else "CEL",
+                    "multi_elevation": True,
+                }
             else:
                 options = {
                     "style": self.style, "bands": self.bands,
                     "thickness": outline_thickness(self.outline),
                     "apply_bake": self.normals_mode == "bake",
                 }
+                if self.normals_mode == "bone_radial":
+                    options["normal_mode"] = "BONE_RADIAL"
+                if action == "apply_hair_highlight" and self.style == "TOUMEIKAN":
+                    options["hair_preset"] = "TOUMEIKAN_POM"
             if self._run_scene_action(action, options, host):
                 return
         self._version += 1
         host.redraw()
 
 
-def _section_label(b, label):
-    b.paragraph(iface_(label), 13.5, kit.TEXT, x=b.pad)
+def _section_label(b, label):   # A sub-section's title: 16 px under the rule or notice above it, 4-8 over its content.
     b.gap(6)
+    b.paragraph(iface_(label), 13.5, kit.TEXT, x=b.pad, leading=1.4)
+    b.gap(4)
 
 
 def _label(b, label):

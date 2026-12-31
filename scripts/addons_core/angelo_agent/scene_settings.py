@@ -229,7 +229,7 @@ def observe(window):
             "values": values, "unavailable_in_build": [path for path in SCENE_PATHS if path not in values],
             "world": summary(world, image), "world_users": world.users if world is not None else 0,
             "world_graph": world_graph_names(world), "world_shows": _world_shows(scene),
-            "images": images(), **_markers(scene), **_available_engines(scene), **_installed_engines(), **_v250(scene),
+            "images": images(), **_markers(scene), **_available_engines(scene), **_exact_ipc_physics(), **_jolt_rigid_body(), **_anyhair_volumetric(), **_installed_engines(), **_v250(scene),
             "note": ("Bind scene edits with this handle and revision in an angelo_scene_program write_set; "
                      "property_set and world_configure take the scene handle as target. An environment or a TEX_IMAGE node uses an image "
                      "ID listed here. Values are the bound scene's current settings, not a render.")}
@@ -269,6 +269,86 @@ def _available_engines(scene):
                 ),
             },
         ]
+    }
+
+
+def _exact_ipc_physics():
+    """Live Exact IPC cloth/soft-body/inflatable & Cosserat hair availability (``system_readiness``)."""
+    from . import system_readiness
+    try:
+        info = system_readiness._exact_ipc_physics_info()
+    except Exception:  # noqa: BLE001
+        info = {
+            "available": False, "hair_available": False,
+            "recommended_device": "unavailable", "recommended_hair_device": "unavailable",
+            "has_gpu": False, "has_metal": False, "has_cuda": False, "gpu_name": "", "preparing": False,
+        }
+    try:
+        air = system_readiness._coupled_airflow_native_info()
+    except Exception:  # noqa: BLE001
+        air = {"available": False, "recommended_backend": "UNAVAILABLE", "has_metal": False, "has_cuda": False, "has_hip": False, "has_oneapi": False}
+    air_avail = bool(air.get("available"))
+    air_backends = list(air.get("backends") or ())
+    if not air_backends and air_avail:
+        air_backends = ["CPU"] + [b for b, k in (("METAL", "has_metal"), ("CUDA", "has_cuda"), ("HIP", "has_hip"), ("ONEAPI", "has_oneapi")) if air.get(k)]
+    return {
+        "exact_ipc_physics": {
+            "available": bool(info.get("available")),
+            "hair_available": bool(info.get("hair_available")),
+            "recommended_device": str(info.get("recommended_device") or "unavailable"),
+            "recommended_hair_device": str(info.get("recommended_hair_device") or "unavailable"),
+            "has_gpu": bool(info.get("has_gpu")),
+            "has_metal": bool(info.get("has_metal")),
+            "has_cuda": bool(info.get("has_cuda")),
+            "gpu_name": str(info.get("gpu_name") or ""),
+            "preparing": bool(info.get("preparing")),
+        },
+        "coupled_airflow_native": {
+            "available": air_avail,
+            "recommended_backend": str(air.get("recommended_backend") or ("CPU" if air_avail else "UNAVAILABLE")),
+            "backends": air_backends,
+            "has_metal": bool(air.get("has_metal")),
+            "has_cuda": bool(air.get("has_cuda")),
+            "has_hip": bool(air.get("has_hip")),
+            "has_oneapi": bool(air.get("has_oneapi")),
+        },
+    }
+
+
+def _jolt_rigid_body():
+    """Live Jolt 5.6.0 rigid-body & bonded destruction availability (``system_readiness``)."""
+    from . import system_readiness
+    try:
+        info = system_readiness._jolt_rigid_body_info()
+    except Exception:  # noqa: BLE001
+        info = {"available": False, "version": "", "double_precision": False, "deterministic": False, "cpu_threads": 0}
+    return {
+        "jolt_rigid_body": {
+            "available": bool(info.get("available")),
+            "abi_version": int(info.get("abi_version") or 0),
+            "version": str(info.get("version") or ""),
+            "double_precision": bool(info.get("double_precision")),
+            "deterministic": bool(info.get("deterministic")),
+            "cpu_threads": int(info.get("cpu_threads") or 0),
+        }
+    }
+
+
+def _anyhair_volumetric():
+    """Live native C++20 volumetric hair, beard & Cards v2 availability (``system_readiness``)."""
+    from . import system_readiness
+    try:
+        info = system_readiness._anyhair_volumetric_info()
+    except Exception:  # noqa: BLE001
+        info = {"available": False, "groom_abi": 0, "cards_v2_abi": 0, "cpu_threads": 0}
+    return {
+        "anyhair_volumetric": {
+            "available": bool(info.get("available")),
+            "groom_abi": int(info.get("groom_abi") or 0),
+            "cards_v2_abi": int(info.get("cards_v2_abi") or 0),
+            "cpu_threads": int(info.get("cpu_threads") or 0),
+            "deterministic_cpu_bvh4": bool(info.get("deterministic_cpu_bvh4", False)),
+        }
     }
 
 

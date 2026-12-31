@@ -114,6 +114,7 @@ REVIEWED = {
     ('card_host.py', '_redraw', 'timer', '_animate'): UI,
     ('card_host_area.py', 'recheck', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): UI,   # Moves the shown card to an area with room, after the draw.
     ('card_host_cover.py', '_clear_after_script', 'timer', 'clear_cover'): UI,   # A closed card's cover cleared once no script runs.
+    ('chat_dock_fallback.py', '_schedule_retry', 'timer', 'ui._layout_timer'): LAYOUT,
     ('chat_drop.py', 'defer_console_drop', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(w'): CLICK,
     ('chat_hide.py', 'request_hide', 'timer', 'ui._layout_timer'): LAYOUT,
     ('chat_hide.py', 'after_move', 'timer', '_apply_presses'): LAYOUT,
@@ -121,6 +122,7 @@ REVIEWED = {
     ('chat_launcher.py', '_open', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): UI,
     ('chat_launcher.py', 'register', 'handler:load_post', '_load_post'): LIFECYCLE,
     ('chat_launcher.py', 'update', 'timer', '_idle'): UI,
+    ('chat_composer.py', '_wake_caret_blink', 'timer', 'callback'): UI,
     ('chat_paint.py', 'finish_dock', 'timer', 'ui._layout_timer'): LAYOUT,
     ('chat_scrollbar.py', '_fade_later', 'timer', '_fade'): UI,
     ('chat_toggle.py', 'register', 'handler:load_post', 'loaded'): LIFECYCLE,

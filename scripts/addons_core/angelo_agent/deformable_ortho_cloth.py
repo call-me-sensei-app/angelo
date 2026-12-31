@@ -359,12 +359,14 @@ def numpy_stitch_grad(x, stitches, stitch_k, stitch_rest, stitch_scale, grad, di
     rest = np.asarray(stitch_rest[:ns], dtype=np.float64)[active] if (stitch_rest is not None and len(stitch_rest) >= ns) else np.zeros(len(a), dtype=np.float64)
     dist = np.linalg.norm(d, axis=1)
     zero_r = rest <= 1e-6
-    factor = np.where(zero_r, keff, np.where(dist > 1e-6, keff * (dist - rest) / np.maximum(dist, 1e-6), 0.0))
+    engaged = zero_r | ((dist > rest) & (dist > 1e-6))
+    factor = np.where(zero_r, keff, np.where(engaged, keff * (dist - rest) / np.maximum(dist, 1e-6), 0.0))
+    keff_h = np.where(engaged, keff, 0.0)
     gs = d * factor[:, None]
     np.add.at(grad, a, -gs)
     np.add.at(grad, b, gs)
-    np.add.at(diag_h, a, 2.0 * keff)
-    np.add.at(diag_h, b, 2.0 * keff)
+    np.add.at(diag_h, a, 2.0 * keff_h)
+    np.add.at(diag_h, b, 2.0 * keff_h)
 
 
 def configure_session_aniso(
@@ -390,19 +392,37 @@ def configure_session_aniso(
             tri_ortho=None if clear_ortho else sess.tri_ortho,
             stitch_rest=sess.stitch_rest,
             stitch_scale=sess.stitch_scale,
-            bend_nonlinear=sess.bend_nonlinear,
+            bend_nonlinear=-1.0 if clear_ortho else sess.bend_nonlinear,
         )
+
+
+def read_mesh_seam_data(mesh, num_verts):
+    """Return ``(pairs, stitch_rest, stitch_scale)`` from ``angelo_garment_pattern`` (incl. GATHER seams)."""
+    if mesh is None or PATTERN_META_PROP not in mesh:
+        return [], [], []
+    try:
+        meta = json.loads(str(mesh[PATTERN_META_PROP]))
+    except (TypeError, ValueError):
+        return [], [], []
+    raw_pairs = meta.get("sim_stitches") or meta.get("seam_pairs") or ()
+    raw_rest = meta.get("stitch_rest") or ()
+    raw_scale = meta.get("stitch_scale") or ()
+    has_r = len(raw_rest) >= len(raw_pairs)
+    has_s = len(raw_scale) >= len(raw_pairs)
+    pairs, rests, scales = [], [], []
+    for idx, item in enumerate(raw_pairs):
+        if isinstance(item, dict):
+            a, b = (int(item["a"]), int(item["b"])) if ("a" in item and "b" in item) else ((int(item["button_vert"]), int(item["hole_vert"])) if ("button_vert" in item and "hole_vert" in item) else (-1, -1))
+        elif isinstance(item, (list, tuple)) and len(item) >= 2: a, b = int(item[0]), int(item[1])
+        else: continue
+        if 0 <= a < num_verts and 0 <= b < num_verts and a != b:
+            pairs.append((a, b)); rests.append(float(raw_rest[idx]) if has_r else 0.0); scales.append(float(raw_scale[idx]) if has_s else 1.0)
+    return pairs, rests, scales
 
 
 def read_mesh_seam_pairs(mesh, num_verts):
     """Return validated ``(va, vb)`` seam pairs stored in ``angelo_garment_pattern`` metadata, if any."""
-    if mesh is None or PATTERN_META_PROP not in mesh:
-        return []
-    try:
-        meta = json.loads(str(mesh[PATTERN_META_PROP]))
-    except (TypeError, ValueError):
-        return []
-    return [(int(a), int(b)) for a, b in (meta.get("seam_pairs") or ()) if 0 <= int(a) < num_verts and 0 <= int(b) < num_verts and int(a) != int(b)]
+    return read_mesh_seam_data(mesh, num_verts)[0]
 
 
 def extract_metric_uv_verts(mesh):
@@ -425,7 +445,54 @@ def extract_metric_uv_verts(mesh):
     return acc
 
 
-def apply_mesh_panel_fabrics_to_session(sess, obj, *, fallback_preset="COTTON_POPLIN", vert_offset=0, tri_offset=0):
+def merge_coupled_panel_buffers(
+    sess, *, dm_inv, areas, vert_mass, uv_shrunk, tri_ortho, meta,
+    vert_offset, end_v, tri_offset, end_t, stitch_offset, strain_limit,
+):
+    """Slice-safely merge one target's KES buffers into a single or coupled ``DeformableSimSession``."""
+    is_partial = (vert_offset > 0 or end_v < len(sess.pos) or tri_offset > 0 or end_t < len(sess.tris))
+    if is_partial and sess._tri_dm_inv is not None and len(sess._tri_dm_inv) == len(dm_inv):
+        dm_k, ar_k = sess._tri_dm_inv.copy(), sess._tri_area.copy()
+        dm_k[tri_offset:end_t], ar_k[tri_offset:end_t] = dm_inv[tri_offset:end_t], areas[tri_offset:end_t]
+        dm_inv, areas = dm_k, ar_k
+    sess._tri_dm_inv, sess._tri_area = dm_inv, areas
+    sess._base_tri_dm_inv, sess._base_tri_area = dm_inv.copy(), areas.copy()
+    if vert_mass is not None:
+        vm = vert_mass.copy()
+        if is_partial and hasattr(sess, "mass") and len(sess.mass) == len(vm):
+            mk = np.asarray(sess.mass, dtype=np.float32).copy()
+            mk[vert_offset:end_v] = vm[vert_offset:end_v]
+            vm = mk
+        sess.set_vertex_mass(vm)
+    if uv_shrunk is not None and len(sess.edges):
+        e0, e1 = sess.edges[:, 0], sess.edges[:, 1]
+        in_o = (e0 >= vert_offset) & (e0 < end_v) & (e1 >= vert_offset) & (e1 < end_v)
+        uv_d = np.linalg.norm(uv_shrunk[e1] - uv_shrunk[e0], axis=1)
+        ok_e = in_o & (uv_d > 1e-5)
+        if np.any(ok_e):
+            sess.rest_lens = np.where(ok_e, uv_d, sess.rest_lens)
+            sess._base_rest_lens = sess.rest_lens.copy()
+    ns = len(sess.stitches)
+    sr_raw = np.asarray(meta["stitch_rest"], dtype=np.float32) if meta.get("stitch_rest") else None
+    sc_raw = np.asarray(meta["stitch_scale"], dtype=np.float32) if meta.get("stitch_scale") else None
+    s_rest = sess.stitch_rest.copy() if (sess.stitch_rest is not None and len(sess.stitch_rest) == ns) else None
+    s_scale = sess.stitch_scale.copy() if (sess.stitch_scale is not None and len(sess.stitch_scale) == ns) else None
+    if sr_raw is not None and ns > 0 and stitch_offset + len(sr_raw) <= ns:
+        s_rest = np.zeros(ns, dtype=np.float32) if s_rest is None else s_rest
+        s_rest[stitch_offset:stitch_offset + len(sr_raw)] = sr_raw
+    if sc_raw is not None and ns > 0 and stitch_offset + len(sc_raw) <= ns:
+        s_scale = np.ones(ns, dtype=np.float32) if s_scale is None else s_scale
+        s_scale[stitch_offset:stitch_offset + len(sc_raw)] = sc_raw
+    if not is_partial and sess.strain_limit <= 0.0:
+        sess.strain_limit = float(strain_limit)
+    if is_partial and sess.tri_ortho is not None and len(sess.tri_ortho) == len(tri_ortho):
+        to_k = sess.tri_ortho.copy()
+        to_k[tri_offset:end_t] = tri_ortho[tri_offset:end_t]
+        tri_ortho = to_k
+    return dm_inv, areas, tri_ortho, s_rest, s_scale
+
+
+def apply_mesh_panel_fabrics_to_session(sess, obj, *, fallback_preset="COTTON_POPLIN", vert_offset=0, tri_offset=0, stitch_offset=0):
     """Apply per-panel KES fabrics, metric UVs, GSM mass, directional hinges & puckering from ``obj`` to ``sess``."""
     from .garment_pattern_sim import apply_mesh_panel_fabrics_to_session as _apply
-    return _apply(sess, obj, fallback_preset=fallback_preset, vert_offset=vert_offset, tri_offset=tri_offset)
+    return _apply(sess, obj, fallback_preset=fallback_preset, vert_offset=vert_offset, tri_offset=tri_offset, stitch_offset=stitch_offset)

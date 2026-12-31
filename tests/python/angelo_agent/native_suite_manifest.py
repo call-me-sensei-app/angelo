@@ -5097,6 +5097,14 @@ SUITES = (
           "motion_ref_deck_ops security sniffer, annotations, CONTACT_SHEET, EXPORT_FRAMES & rollback",
           marker="ANGELO_MOTION_PIVOT_REF_E2E_OK", timeout=240,
           notes="No provider, account or network."),
+    Suite("test_blender_v410_animator_handkey_e2e.py", BACKGROUND,
+          "v4.1.0 Hand-Keying Animator Pack E2E: cycle-free Simple-Expression Live Soft-IK (scale invariance, "
+          "FK->IK snap & straight-limb asymptote bypass, staged commit/rollback, empty-scope refusal), Limb Anti-Pop "
+          "v2 (ARMS/ALL, mid-clip IK<->FK auto-segmentation preserving BLEND & FK channels, animated Soft-IK "
+          "double-compression guard, HUD scope/IK), Pose-Mode Pivot Bank (MESH_SOLE chirality on rotated rig, "
+          "zero-mode-switch rotate <0.1mm slip, SPARSE_FIT in BASE & OFFSET_LAYER), and Ref Deck grayscale/plumb/TEXT",
+          marker="ANGELO_ANIMATOR_V410_HANDKEY_E2E_OK", timeout=240,
+          notes="No provider, account or network."),
     Suite("test_blender_v400_cornea_eye_e2e.py", BACKGROUND,
           "v4.0.0 Real-Time Cornea & Eye Studio E2E: parametric eyeball pair analytic normals & non-overlapping UVs, "
           "flattened EEVEE/Cycles node-graph lighting-rule validation, synthetic GNM dual-shell UPGRADE & RESTORE, "
@@ -5222,6 +5230,183 @@ SUITES = (
           "with lookdev_turntable, rigged Shape Key + Subsurf rebind fallback, broken-clay guards, GLB/UV export & restore",
           Report("painterly-e2e.json"), marker="ANGELO_PAINTERLY_E2E_OK", timeout=240,
           notes="No provider, account or network."),
+    Suite("test_blender_v410_sewing_gather_folds.py", BACKGROUND,
+          "v4.1.0 Sewing-Driven Gather Folds E2E: garment_procedural_shell SEW_GATHER_FOLDS (SKIRT_GATHER, BRIDGE_RIMS, "
+          "SURFACE_TUCKS), LiveDrapeSession loose-edge sewing extraction & progressive ramping, deformable_physics_sim "
+          "ramp_seams & remove_loose_edges, and garment_pattern_graph planned_ba_ratio with gather-safe welding",
+          Report("sewing-gather-folds.json"), marker="SEWING_GATHER_FOLDS_E2E_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v410_flex_folds.py", BACKGROUND,
+          "v4.1.0 Dynamic Flex Folds E2E: flex_folds_ops QUICK_SETUP, post-armature GN anisotropic strain & pure-C "
+          "Simple Expression drivers, CONFIGURE (DARKEN/MULTIPLY/REPLACE on black + sheer stockings), 3D zone gizmos, "
+          "STAMP_DRAWN_CREASES, RESTING_WRINKLES AUTO_FIND/patch, safe PREVIEW_BEND SET/RESET, MIT EXPORT_RUNTIME "
+          "(VRChat/Unity/UE5/Godot/Three.js/Quest PNGs), and verbatim REMOVE material restoration",
+          Report("flex-folds.json", "ok"), marker="FLEX_FOLDS_E2E_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v410_cine_camera.py", BACKGROUND,
+          "v4.1.0 Weighted Cinematic Camera Studio E2E: cine_camera_ops 18 physical supports (incl. LOW_STABILIZER, "
+          "TRINITY, ARM_CAR + kerb lift), shot-size framing (ECU..WIDE/OTS), 120 Hz spring/gait/FPV solver, mid-shot "
+          "pass handoffs, lagged TRAIL/FOLLOW, overshooting whip pans, diopter focus pulls, log-focal zooms, 96 Hz BVH "
+          "collision/pan-stutter/framing/CoC AUDIT_CAMERA, verified bisection AUTO_FIX, 7 Cinema Lens Kits + Camera "
+          "Look focus breathing, footstep markers, rig proxies, Storyboard batch & cut continuity audit, BAKE_SHOT & "
+          "lossless REMOVE_SHOT",
+          Report("cine-camera.json"), marker="CINE_CAMERA_E2E_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v410_procedural_traversal.py", BACKGROUND,
+          "v4.1.0 Goal-Directed Procedural Traversal, Scene-BVH Stair Foot Placement & Ballistic Jump E2E: "
+          "proc_motion_ops COMPOSE_TRAVERSAL (arrive -> level_blockout stairs -> ballistic jump) with real Blender "
+          "BVHTree terrain queries, object/marker waypoint resolution, dry_run Traversal Critic, multi-elevation "
+          "retarget_feet planting (zero Z=0 crushing), Angelo_Step_* timeline markers & arrival GENERATE_GAIT",
+          Report("procedural-traversal.json"), marker="ANGELO_PROC_TRAVERSAL_E2E_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v410_camera_flatten.py", BACKGROUND,
+          "v4.1.0 Dynamic 360° Camera-Axis Perspective Flattening E2E: puppet_25d_ops SETUP_CAMERA_FLATTEN / "
+          "TOGGLE_CAMERA_FLATTEN compiled Blender 5.3 Geometry Nodes Angelo_CameraFlatten_GN, live Active Camera "
+          "360° orbit + Auto-FOV telephoto equivalence + ortho/telephoto/null-camera auto-bypass, multi-mesh Head+Hair+"
+          "Eyes lockstep with Head-bone collar exclusion, 0.0-drift CORNER normal preservation over AngeloAnimeFaceNormals "
+          "& Solidify outlines, TO_CAMERA radial mode, WHOLE body mode, coexistence with SETUP_3D_VIEW_CHEAT, MIT "
+          "Unity/UE5/Godot/Three.js shader export, EEVEE Next Before/After render proof & scoped REMOVE cleanup",
+          Report("camera-flatten.json", "ok"), marker="ANGELO_CAMERA_FLATTEN_E2E_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v410_node_auto_layout.py", BACKGROUND,
+          "v4.1.0 Default Left-to-Right Non-Overlapping Node Editor Auto-Layout E2E: default auto_arrange_nodes=True "
+          "preference, node_graph_patch (MATERIAL, GEOMETRY with Repeat zone, COMPOSITOR, WORLD), material_pbr_setup "
+          "with socket-ordered PBR textures, material_pbr_preset triplanar brick, ScriptPass for angelo_execute_python, "
+          "artist NodeFrame preservation, angelo.node_graph_arrange & angelo.node_graph_coauthor_tidy operators + Undo",
+          Report("node-auto-layout.json"), marker="ANGELO_NODE_AUTO_LAYOUT_E2E_OK", timeout=180,
+          notes="No provider, account or network."),
+    Suite("test_blender_v410_ipc_physics.py", BACKGROUND,
+          "v4.1.0 Exact IPC Cloth, Volumetric Finite-Cell Soft Bodies, Ideal-Gas Inflatables, Drop-In Modifier Baking "
+          "& Cosserat Hair E2E: read-only INSPECT_IPC, zero-self-intersection IPC cloth drape, open-hole Finite-Cell "
+          "GUMMY_BEAR volumetric soft body, AUTO-routed closed-shell PILLOW_PLUMP inflatable, live angelo.ipc_bake_modifier "
+          ".bphys point-cache bake for Blender Cloth & Soft Body modifiers + staged SHAPE_KEYS fallback, two-way "
+          "multiphysics_coupled_sim(IPC_EXACT), and hair_dynamics_sim(BAKE_COSSERAT) Cosserat rod hair",
+          Report("ipc-physics.json"), marker="ANGELO_IPC_PHYSICS_E2E_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v410_jolt_physics.py", BACKGROUND,
+          "v4.1.0 Jolt 5.6.0 Multi-Threaded Rigid Bodies & Bonded Structural Destruction E2E: live SYSTEM_READINESS "
+          "& scene_settings telemetry, read-only INSPECT_JOLT, drop-in RigidBodyWorld .bphys POINT_CACHE bake with "
+          "auto-decomposed concave dynamic MESH + native Blender timeline playback, Free/Restore cache, KEYFRAMES "
+          "bake + Reset Rest, Jolt-backed material_fracture_sim bonded destruction, and staged multiphysics_coupled_sim(JOLT)",
+          Report("jolt-physics.json", "ok"), marker="ANGELO_JOLT_PHYSICS_E2E_OK", timeout=180,
+          notes="No provider, account or network."),
+    Suite("test_blender_v410_interactive_lessons_and_hair_panels.py", BACKGROUND,
+          "v4.1.0 Offline Interactive Guided Lessons, Studio Card Control Spotlighting & Stylized Hair Artist "
+          "Ergonomics E2E: 6 built-in starter-scene lessons in Learn, Watch/Takeover/< Back rollback, "
+          "angelo_coach_guide LIST_LESSONS & highlight_control, stylized_hair_panel SKETCH_PLAN, SHAPE_POINTS, "
+          "PAINT_STRAND (stroke + outline flood-fill + X-mirror + Trunk/Branch hierarchy), ERASE_STRAND, "
+          "COMPILE_LOCKS (Strip UV + spec writeback + strand gizmo), MIGRATE_SUBASSEMBLY (procedural + .blend "
+          "auto-refit), HEAD_PROXY patch overlap, and read-only INSPECT",
+          Report("interactive-lessons-hair-panels.json"), marker="ANGELO_V410_INTERACTIVE_LESSONS_HAIR_PANELS_OK",
+          timeout=240, notes="No provider, account or network."),
+    Suite("test_blender_v410_face_smooth.py", BACKGROUND,
+          "v4.1.0 Adaptive Zero-Phase Facial Temporal Smoothing & GNM Capture Stabilization E2E: "
+          "gnm_head_studio STABILIZE_FACE (raw Action preservation + blink-peak exactness + saccade-safe eye bones) "
+          "& VIDEO_FACE_CAPTURE (frames_weights + external GNM OpenXR params_npz_path), mocap_studio_ops CLEAN "
+          "(CHECK face telemetry, standalone FACE_ADAPTIVE, and combined body+face FIX), angelo.face_capture "
+          "Adaptive (Blink-Safe) CSV import, and .blend save round-trip",
+          Report("face-smooth.json"), marker="ANGELO_FACE_SMOOTH_E2E_OK",
+          timeout=180, notes="No provider, account or network."),
+    Suite("test_blender_v410_apic_fluid.py", BACKGROUND,
+          "v4.1.0 Sparse 8x8x8-Tiled GPU APIC Liquids, 3-Part Surface Bubbles & GPU BFECC Steam E2E: "
+          "read-only INSPECT_APIC, live Metal/CPU APIC espresso pour into lathe vessel + animated .usdc "
+          "MeshSequenceCache + GN Angelo_PoolSmooth + Crema SSS/Voronoi material, chained fluid_whitewater_sim "
+          "SURFACE_BUBBLES animated .usdc with dual Fresnel shader, chained fluid_vdb_sequence BFECC steam "
+          "coupled to rising liquid + fast Cycles volume shading, SimCacheStore .usdc/.vdb inspection, and "
+          "legacy PBF backward compatibility",
+          Report("apic-fluid.json"), marker="ANGELO_APIC_FLUID_E2E_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v410_gnm_portrait_head.py", BACKGROUND,
+          "v4.1.0 GNM Portrait PBR Bake, 31-mm Anatomical Sliders & Anchored 3D Facial Hair E2E: "
+          "multi-photo PHOTO_TO_HEAD + neutralize_expression + automatic 4-map UDIM 1001 PBR skin bake "
+          "(BaseColor/Normal/Roughness/glTF AO), read-only LIST_SLIDERS & INSPECT_HEAD, standalone "
+          "barycentric-anchored 3D GROOM_FACIAL_HAIR (CURVES & MESH_STRANDS), millimeter EDIT_SLIDERS_MM "
+          "with L/R asymmetry, coupled keep_sliders decoupling & 0.00 mm hair lock, exact HISTORY_REVERT, "
+          "GLB export round-trip, and Character Studio card live actions",
+          Report("gnm-portrait-head.json", "ok"), marker="ANGELO_GNM_PORTRAIT_HEAD_E2E_OK", timeout=180,
+          notes="No provider, account or network."),
+    Suite("test_blender_v410_anisotropic_scratches.py", BACKGROUND,
+          "v4.1.0 Anisotropic Micro-Scratches E2E: native C++/BSL/SVM/OSL ShaderNodeTexAngeloScratches, "
+          "Cycles directional specular highlight orientation check (0 vs 90 deg), shared-material multi-object "
+          "isolation & exact SHA-256 fingerprint restoration on independent REMOVE(effect='SCRATCHES'), honest "
+          "Coat refusal vs explicit ALLOW_APPROXIMATION, double-angle EXR preconversion, and EEVEE honesty badges",
+          marker="ANGELO_ANISOTROPIC_SCRATCHES_E2E_OK", timeout=180,
+          notes="No provider, account or network."),
+    Suite("test_blender_v410_yarn_tailoring.py", BACKGROUND,
+          "v4.1.0 Folded Pleats, Render-Time 3D Yarn Weave & Cloth Sweep E2E: crossing-free 9-pleat KNIFE "
+          "flat-strip skirt drafting, Exact IPC localized crease fold_memory vs no-memory retention proof, "
+          "Blender 5.3 GeometryNodeSampleUVSurface 3D yarn weave live cloth-follow depsgraph verification, "
+          "read-only YARN_WEAVE_INSPECT, lossless removal, and 2x2 stiffness x fold_memory sweep 3D grid + apply/clear",
+          Report("yarn-tailoring.json"), marker="ANGELO_YARN_TAILORING_E2E_OK", timeout=300,
+          notes="No provider, account or network."),
+    Suite("test_blender_v410_toumeikan_anime.py", BACKGROUND,
+          "v4.1.0 Translucent Anime Film ('Toumeikan'), Through-Bangs & Bone-Radial GN E2E: puppet_25d_ops "
+          "SETUP_THROUGH_BANGS / TOGGLE_THROUGH_BANGS compiled Blender 5.3 Angelo_ThroughBangs_GN with 0.0 px "
+          "camera-ray alignment, profile fade, CameraFlatten coexistence & MIT shader export; anime_face_normals "
+          "BONE_RADIAL Angelo_BoneRadialNormals_GN posed Head rotation tracking & angelo_smooth_normal storage; "
+          "AngeloNPRStylized v2 ridge-safe rim & backlit wrap; TOUMEIKAN cel look, TOUMEIKAN_POM parallax hair "
+          "luster + skin bleed, 3-elevation RGB Face SDF & live EEVEE Next + Cycles renders",
+          Report("toumeikan-anime.json", "ok"), marker="ANGELO_TOUMEIKAN_ANIME_E2E_OK", timeout=240, needs_opengl=True,
+          notes="No provider, account or network."),
+    Suite("test_blender_v410_parametric_character.py", BACKGROUND,
+          "v4.1.0 Coupled Parametric Character Recipe, Art-Traced Face Curves, Multi-Tier Skirts, Costume Trims & "
+          "Radial Secondary Spring-Bone Chains E2E: anime_eye_kit IDOL_STAR face curves + STAR pupils with Darboux "
+          "anchoring, char_measure millimeter cross-sections + cross_section_table_mm fit, 4-tier crossing-free "
+          "IDOL_4_TIER pleated skirt + Darboux-anchored trims (0.00 mm drift across coupled body_fat/skirt/hair/rig "
+          "cascade & non-compounding _Angelo_ParamBase reset), radial 8x4 secondary spring-bone chains + thigh "
+          "colliders + VRM/VRChat/Godot/UE5 descriptors, PREVIEW non-mutation, and direct undoable operators",
+          Report("parametric-character.json", "ok"), marker="ANGELO_PARAMETRIC_CHARACTER_E2E_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_weight_transfer.py", BACKGROUND,
+          "v4.1.0 Robust Skin Weight Transfer via Harmonic Weight Inpainting E2E: double-walled open sleeveless vest "
+          "(outer shell + inward-facing inner lining + open lapels + detached fur collar) + turtleneck over rigged "
+          "humanoid body, NATIVE_EIGEN_LDLT exact 1-to-1 hard lining ties, zero geometry/shape-key mutation, posed "
+          "double-wall thickness preservation, tight I-pose armpit anatomy isolation, Transfer/Inpaint masks, locked & "
+          "garment-only deform bone preservation, Weight Paint mode, multi-target atomic rollback, 1-step Undo, and "
+          "staged skin_weight_layer(TRANSFER) + cloth_refit_avatar/multilayer(ROBUST_INPAINT)",
+          Report("weight-transfer.json", "ok"), marker="ANGELO_WEIGHT_TRANSFER_E2E_OK", timeout=180,
+          notes="No provider, account or network."),
+    Suite("test_blender_v410_pose_gallery.py", BACKGROUND,
+          "v4.1.0 3D Pose Gallery (84 Starter Poses + Duo), Runtime Collision & ROM Guards, Control Ref Pack & "
+          "Photo-to-Pose E2E: full-body sculpted CC0 studio mannequin + CORRECTIVE_SMOOTH + auto Angelo_PoseROM "
+          "LIMIT_ROTATION/IK constraints, pose_library_ops SEARCH_BANK/APPLY_BANK/INSPECT_POSE/SET_LIMITS, "
+          "live backward-knee/owl-neck stop & artist-constraint preservation, 72-pose zero gimbal drift & mesh "
+          "clearance sweep, bulky +8.5 cm armor & 50% mid-blend collision push-out, bulky +9 cm Duo separation, "
+          "MULTI_ANGLE_PACK Clay/LineArt/high-contrast Depth export, and corrupted noisy PHOTO_TO_POSE auto-repair",
+          Report("pose-gallery.json", "ok"), marker="ANGELO_POSE_GALLERY_E2E_OK", timeout=180,
+          notes="No provider, account or network."),
+    Suite("test_blender_v410_hair_guide_cage.py", BACKGROUND,
+          "v4.1.0 Coupled 6-Group Hair Guide Cage & Overlap-Order Solver E2E: read-only GUIDE_CAGE_INSPECT, "
+          "6 anatomical groups (37 color-coded 3D guide curves + all-quad Stylized Hair locks + Hair Card glTF), "
+          "bounded mm/% parameter coupling, 0-violation curve overlap-order solver, group visibility toggle, "
+          "baseline ghost overlay, Salon half-up bun + Zone Dye composition, Entry #6 lock patch, direct operators, "
+          "and 2x2 Front/Right/Back/Top orthographic 4-view sheets",
+          Report("hair-guide-cage.json", "ok"), marker="ANGELO_HAIR_GUIDE_CAGE_E2E_OK", timeout=180,
+          notes="No provider, account or network."),
+    Suite("test_blender_v410_tailor_airflow_ipc.py", BACKGROUND,
+          "v4.1.0 Two-Way Coupled Airflow, Tailor Mode Craft & Multi-Pass Adaptive IPC E2E: live Metal/CPU staggered-MAC "
+          "coupled airflow + CONE/MESH nozzles + Exact IPC cloth & Cosserat hair + AGAF cache + BAKE_FLOW_VIEW streamlines "
+          "& slice heatmaps + declarative recipe evaluation; Tailor SUGGEST_SEAMS ease bands + multi-ply seam allowances "
+          "& explicit 0 deg fold + START_FROM_FRAME immutable flat-rest / BACK_TO_FIRST_START 0.000 mm restore + "
+          "CHECK_FIT_SLIDE + HOLD_WAIST + TOPSTITCH_ADD + TRIM_TACK_ADD + Blender 5.3 GeometryNodeMergePoints "
+          "FINISHED_VIEW_BUILD (authorized closed seams welded, unsewn panels separate) & lossless REMOVE; and "
+          "conforming red-green Multi-Pass Adaptive IPC Refinement (passes=2, 0 T-junctions) + exact RESTORE_COARSE_MESH",
+          Report("tailor-airflow-ipc.json", "ok", env="ANGELO_E2E_REPORT"), marker="ANGELO_TAILOR_AIRFLOW_IPC_E2E_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v410_anyhair_groom.py", BACKGROUND,
+          "v4.1.0 Native C++20 Volumetric Mesh-to-Hair, Sculpted Beard Groom, Hair Cards v2 (VRoid ANIME_BLADES & "
+          "MetaHuman REALISTIC_LAYERS), Realistic Curves-to-Anime-Blades, Prefab Quad Scalp, 5 um Cubic UE5 .abc & "
+          "Maya XGen E2E: real Blender 5.3 CURVES bound to UV scalp + Angelo Hair Dynamics attach compatibility, "
+          "verified glTF 2.0 export, staged commit/rollback cleanliness, and live anyhair_volumetric readiness",
+          Report("anyhair-groom.json", "ok", env="ANGELO_E2E_REPORT"), marker="ANGELO_ANYHAIR_GROOM_E2E_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v410_view_diagnostics.py", BACKGROUND,
+          "v4.1.0 Native Visual Diagnostics on angelo_view E2E: 4-angle turnaround contact sheets with 45-deg axes, "
+          "pure B&W SILHOUETTE shading + metrics, read-only target isolate preserving lights/selection/active/dirty=False "
+          "and refusing excluded Edit Mode, before/after against STRIP/HEATMAP/sheet-to-sheet diff with camera_matched "
+          "& ranked hotspots, auto-hotspot defect magnification (crop=HOTSPOT), and reference compare=HEATMAP",
+          Report("view-diagnostics.json", "ok"), marker="ANGELO_VIEW_DIAGNOSTICS_E2E_OK", timeout=180,
+          needs_opengl=True, notes="No provider, account or network."),
 )
 # The suites on production_jobs_harness, which discounts Cycles' kernel loads (test_native_kernel_load keeps it whole).
 KERNEL_LOAD_CAPPED = ("test_blender_disk_simulation.py", "test_blender_fluid_jobs.py", "test_blender_fluid_varied.py",

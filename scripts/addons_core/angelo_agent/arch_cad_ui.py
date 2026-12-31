@@ -17,7 +17,6 @@ from . import (
     card_keep_clear,
     card_scene,
     chat_destinations,
-    node_graph_coauthor,
     sculpt_proc_ops as proc_ops,
     semantic_asset_agent,
     semantic_asset_index,
@@ -794,7 +793,7 @@ class ANGELO_OT_arch_cad_card(bpy.types.Operator):
         return {"FINISHED"}
 
 
-CLASSES = (ANGELO_OT_arch_cad_pick_file, ANGELO_OT_arch_cad_card, *node_graph_coauthor.COAUTHOR_CLASSES, *visual_3d_diff.DIFF_CLASSES, *semantic_asset_index.SEMANTIC_CLASSES, *semantic_asset_agent.SEMANTIC_AGENT_CLASSES)
+CLASSES = (ANGELO_OT_arch_cad_pick_file, ANGELO_OT_arch_cad_card, *visual_3d_diff.DIFF_CLASSES, *semantic_asset_index.SEMANTIC_CLASSES, *semantic_asset_agent.SEMANTIC_AGENT_CLASSES)
 
 
 def register():

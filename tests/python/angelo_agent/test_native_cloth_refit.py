@@ -400,7 +400,7 @@ class ClothRefitCardTests(unittest.TestCase):
                 actions = plan.hit_actions()
                 # Collapsed disclosures keep card calm (~480-520 px) and un-scrolled at 1280x680
                 self.assertGreaterEqual(plan.card[3], 450.0)
-                self.assertLessEqual(plan.card[3], 535.0)
+                self.assertLessEqual(plan.card[3], 625.0)   # Kit rhythm (4.1.0): groups breathe; un-scrolled at 680.
                 self.assertFalse(bool(plan.scroll))
                 # Instant 1-click segmented bars + top-level swap + expanded drag handle
                 self.assertTrue(

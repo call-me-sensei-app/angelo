@@ -12,6 +12,8 @@ review card's list, the crash report) scrolls inside it: drawn only where both s
 and the wheel over it turns it first (``scroll_box_at``). Tab to a control scrolled out of the window scrolls it into
 view (``follow_focus``)."""
 
+from . import ui_tokens as tk
+
 FLOOR = 1.0         # The share of the interface scale a card keeps for height: it scrolls or folds, never shrinks.
 EDGE = 8            # Pixels (times the scale) a card keeps from the view's bottom edge when it scrolls.
 MARGIN_X = 40       # Pixels (times the scale) a card keeps from the view's sides in all (a corner card: 20 a side).
@@ -43,8 +45,10 @@ def auto_scroll(builder, kinds, room):
     footer = _footer_top(builder, kinds, title)
     tries = ([(title, footer)] if footer is not None else [(title, None)]) + [(builder.pad, None)]
     controls = {tuple(entry[:2]) for entry in builder.focus}
+    clear = min(tk.GAP_ROW * builder.s, max(0.0, getattr(builder, "_above", 0.0)))   # Authored above the last emitter.
+
     def attempt(top, foot):
-        end = bottom if foot is None else foot
+        end = bottom if foot is None else foot - clear   # The room above the footer stays: rows never scroll onto it.
         builder.items, builder.hits, builder.y, builder.section = list(items), list(hits), bottom, None
         builder.ui.followed, builder.ui.scroll = followed, dict(scroll)   # Each try follows Tab as the first did.
         pinned = [item for item in items if item[kinds[item[0]]] < top]

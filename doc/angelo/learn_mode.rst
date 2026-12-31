@@ -242,6 +242,28 @@ Validation
   a key that also turns something else on is not shown; one card's cost, cold and kept; a command Angelo ran by
   name ends its path with the header menu's own text, translated, not its label.
 
+Offline Interactive Guided Lessons & Card Control Spotlighting (v4.1.0)
+=======================================================================
+
+In addition to AI-guided Coach Mode and passive Watch & Learn cards, **Learn** registers 6 built-in offline
+interactive lessons via ``learn_ui.add_rows`` (``learn_lessons_spec.py`` + ``learn_lessons_runner.py``) with
+zero LLM or network dependency across macOS, Windows, and Linux:
+
+* **Watch, or take over at any moment**: ``angelo.learn_lesson_start`` spawns a session-scoped procedural starter
+  scene in the ``Angelo_Lesson`` collection (preserving prior artist work and restoring ``scene.camera`` on exit) and
+  opens a responsive, RTL-aware bottom-center viewport lesson bar (registered with ``card_keep_clear``) with step
+  progress dots, 1-line hint + shortcut keycap, **< Back**, **Show Me / Pause**, **Next >**, and **Exit**. Live
+  **Show Me** playback animates 3D ghost stroke tracers and runs real studio operations across all 6 lessons; clicking
+  in the viewport, pressing modeling keys, or clicking a studio card control transitions to ``TAKEOVER`` without
+  dropping input, distinct per-step predicates mark manual steps **Done**, and **< Back** restores reversible per-step
+  checkpoints cleanly.
+* **Validated Studio Card Control Spotlighting**: both offline lessons (via per-card ``reveal_control`` auto-expand)
+  and AI Coach Mode (``angelo_coach_guide`` with ``action="LIST_CONTROLS"`` or ``action="SHOW"``,
+  ``highlight_control="<card_kind>:<action>"``, ``spotlight_hint="..."``) draw an animated, scroll-safe external focus
+  halo and wrapped micro-hint over matching controls (``card_draw.draw_spotlight`` + ``card_host._draw``), returning
+  live visibility status (``VISIBLE`` | ``SECTION_CLOSED`` | ``CARD_CLOSED`` | ``UNKNOWN_CONTROL`` + ``did_you_mean``).
+  Read-only ``angelo_coach_guide(action="LIST_LESSONS")`` lists all 6 built-in lessons.
+
 Not built yet
 =============
 

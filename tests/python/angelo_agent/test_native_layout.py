@@ -170,5 +170,137 @@ class PlanMatchesTheExecutorTests(unittest.TestCase):
         self.assertEqual(neighbour_room(half + column, column), 0)
 
 
+class ChatDockFallbackTests(unittest.TestCase):
+    """Fallback routing when docking fails for workspace geometry (chat_dock_fallback)."""
+
+    def _setup_env(self):
+        import importlib
+        import types
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        def make_ws(uid, name, area_types=("VIEW_3D",)):
+            areas = [SimpleNamespace(type=t) for t in area_types]
+            return SimpleNamespace(session_uid=uid, name=name, screens=[SimpleNamespace(areas=areas)])
+
+        sculpt = make_ws(10, "Sculpting", ("VIEW_3D",))
+        director_ws = make_ws(11, "Layout Director", ("VIEW_3D",))
+        no_view = make_ws(12, "Layout Empty", ("PROPERTIES",))
+        layout = make_ws(13, "Layout", ("VIEW_3D",))
+
+        class WorkspaceCollection(list):
+            def get(self, name, default=None):
+                return next((ws for ws in self if ws.name == name), default)
+
+        workspaces = WorkspaceCollection([sculpt, director_ws, no_view, layout])
+        window = SimpleNamespace(session_uid=101, workspace=sculpt, screen=sculpt.screens[0])
+        registered = []
+        fake_bpy = types.ModuleType("bpy")
+        fake_bpy.data = SimpleNamespace(workspaces=workspaces)
+        fake_bpy.context = SimpleNamespace(window_manager=SimpleNamespace(windows=[window]))
+        fake_bpy.app = SimpleNamespace(timers=SimpleNamespace(register=lambda fn, **kw: registered.append((fn, kw))))
+        fake_director = SimpleNamespace(is_director_workspace=lambda ws: ws is director_ws)
+        fake_studios = SimpleNamespace(tab_kind=lambda ws: None)
+        fake_policy = SimpleNamespace(layout_blocking=lambda w: False)
+        dock_calls = []
+        fake_ui = SimpleNamespace(
+            _layout_timer=None,
+            request_chat_dock=Mock(side_effect=lambda *a, **kw: dock_calls.append((a, kw))),
+        )
+        return SimpleNamespace(
+            sculpt=sculpt, layout=layout, director_ws=director_ws, window=window, registered=registered,
+            fake_bpy=fake_bpy, fake_director=fake_director, fake_studios=fake_studios,
+            fake_policy=fake_policy, fake_ui=fake_ui, dock_calls=dock_calls, importlib=importlib,
+        )
+
+    def test_retries_opposite_side_then_layout_workspace_then_restores_origin_and_error(self):
+        from unittest.mock import Mock, patch
+        env = self._setup_env()
+        package = sys.modules["angelo_agent"]
+        modules = {
+            "bpy": env.fake_bpy,
+            "angelo_agent.director": env.fake_director,
+            "angelo_agent.studio_workspaces": env.fake_studios,
+            "angelo_agent.input_policy": env.fake_policy,
+            "angelo_agent.ui": env.fake_ui,
+        }
+        with patch.dict(sys.modules, modules), \
+                patch.object(package, "director", env.fake_director, create=True), \
+                patch.object(package, "studio_workspaces", env.fake_studios, create=True), \
+                patch.object(package, "input_policy", env.fake_policy, create=True), \
+                patch.object(package, "ui", env.fake_ui, create=True):
+            sys.modules.pop("angelo_agent.chat_dock_fallback", None)
+            mod = env.importlib.import_module("angelo_agent.chat_dock_fallback")
+            self.addCleanup(lambda: sys.modules.pop("angelo_agent.chat_dock_fallback", None))
+
+            origin_err = ValueError("Need at least 240px on RIGHT")
+            second_err = RuntimeError("Not enough space beside Properties for a separate chat column")
+            fallback = {"origin": "Sculpting", "side": "RIGHT", "tried": {(10, "RIGHT")}}
+            failed = Mock()
+            on_complete, on_error = Mock(), Mock()
+            draft_state = ("hello", 5, 18)
+
+            # 1. Non-room error is never retried.
+            self.assertFalse(mod.retry(RuntimeError("Window closed"), 101, "RIGHT", {}, draft_state,
+                                       on_complete, on_error, failed))
+            self.assertEqual(env.registered, [])
+
+            # 2. First room error on Sculpting/RIGHT schedules Sculpting/LEFT keeping draft & callbacks.
+            self.assertTrue(mod.retry(origin_err, 101, "RIGHT", fallback, draft_state,
+                                      on_complete, on_error, failed))
+            self.assertIs(env.window.workspace, env.sculpt)
+            self.assertEqual(len(env.registered), 1)
+            timer_fn, _ = env.registered.pop()
+            self.assertIsNone(timer_fn())
+            self.assertEqual(len(env.dock_calls), 1)
+            args, kwargs = env.dock_calls.pop()
+            self.assertEqual((args[0], args[1], kwargs["draft_override"], kwargs["on_complete"], kwargs["on_error"]),
+                             (env.window, "LEFT", draft_state, on_complete, on_error))
+
+            # 3. Second room error on Sculpting/LEFT switches to Layout (skipping Director & no-VIEW_3D)
+            # and tries the originally preferred side (RIGHT) first.
+            self.assertTrue(mod.retry(second_err, 101, "LEFT", fallback, draft_state,
+                                      on_complete, on_error, failed))
+            self.assertIs(env.window.workspace, env.layout)
+            timer_fn, _ = env.registered.pop()
+            self.assertIsNone(timer_fn())
+            args, kwargs = env.dock_calls.pop()
+            self.assertEqual((args[0], args[1]), (env.window, "RIGHT"))
+
+            # 4. Layout/RIGHT fails -> tries Layout/LEFT.
+            self.assertTrue(mod.retry(ValueError("Narrow right"), 101, "RIGHT", fallback, draft_state,
+                                      on_complete, on_error, failed))
+            timer_fn, _ = env.registered.pop()
+            self.assertIsNone(timer_fn())
+            args, _ = env.dock_calls.pop()
+            self.assertEqual((args[0], args[1]), (env.window, "LEFT"))
+
+            # 5. Layout/LEFT fails -> restores Sculpting and preserves origin_err via final_error.
+            tail_err = ValueError("Narrow left")
+            self.assertFalse(mod.retry(tail_err, 101, "LEFT", fallback, draft_state,
+                                       on_complete, on_error, failed))
+            self.assertIs(env.window.workspace, env.sculpt)
+            self.assertIs(mod.final_error(fallback, tail_err, True), origin_err)
+
+            # 6. Non-room error after switching to Layout still restores Sculpting and keeps that error.
+            env.window.workspace = env.layout
+            closed_err = RuntimeError("The conversation changed")
+            self.assertFalse(mod.retry(closed_err, 101, "RIGHT", fallback, draft_state,
+                                       on_complete, on_error, failed))
+            self.assertIs(env.window.workspace, env.sculpt)
+            self.assertIs(mod.final_error(fallback, closed_err, True), closed_err)
+
+            # 7. Workspace-switch timeout restores Sculpting and calls failed(..., False).
+            env.window.workspace = env.layout
+            mod._schedule_retry(101, "RIGHT", fallback, draft_state, on_complete, on_error, failed, after=999)
+            timer_fn, _ = env.registered.pop()
+            for _ in range(40):
+                self.assertEqual(timer_fn(), 0.05)
+            self.assertIsNone(timer_fn())
+            self.assertIs(env.window.workspace, env.sculpt)
+            failed.assert_called_once()
+            self.assertFalse(failed.call_args.args[1])
+
+
 if __name__ == "__main__":
     unittest.main()

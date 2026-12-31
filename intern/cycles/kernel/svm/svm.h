@@ -33,6 +33,11 @@
 
 /* Nodes */
 
+#include "kernel/svm/angelo_cloth.h"
+#include "kernel/svm/angelo_earth.h"
+#include "kernel/svm/angelo_scratches.h"
+#include "kernel/svm/angelo_snow.h"
+#include "kernel/svm/angelo_solid.h"
 #include "kernel/svm/aov.h"
 #include "kernel/svm/attribute.h"
 #include "kernel/svm/blackbody.h"
@@ -497,6 +502,14 @@ ccl_device void svm_eval_nodes(KernelGlobals kg,
       SVM_CASE(NODE_TEX_VORONOI)
       svm_node_tex_voronoi<node_feature_mask>(stack, svm_node_get<SVMNodeTexVoronoi>(kg, &offset));
       break;
+      SVM_CASE(NODE_TEX_VORONOI_3TAP)
+      {
+        const ccl_global auto &node = svm_node_get<SVMNodeTexVoronoi3Tap>(kg, &offset);
+        IF_NOT_KERNEL_NODES_FEATURE (VOLUME) {
+          svm_node_tex_voronoi_3tap(stack, node);
+        }
+      }
+      break;
       SVM_CASE(NODE_TEX_GABOR)
       svm_node_tex_gabor(stack, svm_node_get<SVMNodeTexGabor>(kg, &offset));
       break;
@@ -514,6 +527,26 @@ ccl_device void svm_eval_nodes(KernelGlobals kg,
       break;
       SVM_CASE(NODE_TEX_WHITE_NOISE)
       svm_node_tex_white_noise(stack, svm_node_get<SVMNodeTexWhiteNoise>(kg, &offset));
+      break;
+      SVM_CASE(NODE_TEX_ANGELO_SOLID)
+      svm_node_tex_angelo_solid(
+          sd, path_flag, stack, svm_node_get<SVMNodeTexAngeloSolid>(kg, &offset));
+      break;
+      SVM_CASE(NODE_TEX_ANGELO_EARTH)
+      svm_node_tex_angelo_earth(
+          sd, path_flag, stack, svm_node_get<SVMNodeTexAngeloEarth>(kg, &offset));
+      break;
+      SVM_CASE(NODE_TEX_ANGELO_SNOW)
+      svm_node_tex_angelo_snow(
+          sd, path_flag, stack, svm_node_get<SVMNodeTexAngeloSnow>(kg, &offset));
+      break;
+      SVM_CASE(NODE_TEX_ANGELO_CLOTH)
+      svm_node_tex_angelo_cloth(
+          sd, path_flag, stack, svm_node_get<SVMNodeTexAngeloCloth>(kg, &offset));
+      break;
+      SVM_CASE(NODE_TEX_ANGELO_SCRATCHES)
+      svm_node_tex_angelo_scratches(
+          sd, path_flag, stack, svm_node_get<SVMNodeTexAngeloScratches>(kg, &offset));
       break;
       SVM_CASE(NODE_NORMAL)
       svm_node_normal(stack, svm_node_get<SVMNodeNormal>(kg, &offset));

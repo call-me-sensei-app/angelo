@@ -376,7 +376,8 @@ def validate_program(name, arguments=None, *, derive_checks=False):
         normalized["post_views"] = validate_post_views(arguments["post_views"], aliases=aliases, consumed=consumed)
     if "post" in arguments:
         from .post_review import validate_post
-        normalized["post"] = validate_post(arguments["post"], rollback=bool(normalized.get("rollback")))
+        normalized["post"] = validate_post(
+            arguments["post"], rollback=bool(normalized.get("rollback")), aliases=aliases, consumed=consumed)
     if MEASURED in arguments:
         normalized[MEASURED] = validate_measured(arguments[MEASURED], aliases)
     from .program_checks import admit_obligations

@@ -529,7 +529,7 @@ class ContractTests(unittest.TestCase):
         capture = (Path(view_looks.__file__).parent / "view_capture.py").read_text()
         self.assertIn("from .view_looks import", capture)   # view_capture draws these very looks (bpy: not here).
         self.assertNotIn("\nSHADING = ", capture)
-        for shading in set(SHADINGS) - {"RENDERED", "WEIGHT", "DEPTH"}:   # Drawn by the host, not the viewport.
+        for shading in set(SHADINGS) - {"RENDERED", "WEIGHT", "DEPTH", "SILHOUETTE"}:   # Drawn by the host, not the viewport.
             with self.subTest(shading=shading):
                 self.assertEqual(SHADING[shading][0][0], "type")
                 self.assertIn(("View3DShading", "type"), display_keys(shading))

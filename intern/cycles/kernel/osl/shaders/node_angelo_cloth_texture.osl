@@ -1,0 +1,108 @@
+/* SPDX-FileCopyrightText: 2026 Andreas Xirtus (xirtus/Matsynth)
+ * SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+ *
+ * SPDX-License-Identifier: MPL-2.0 */
+
+#include "stdcycles.h"
+
+point angelo_cloth_to_yup(vector v)
+{
+  return point(v[0], v[2], -v[1]);
+}
+
+normal angelo_cloth_to_zup(vector v)
+{
+  return normalize(normal(v[0], -v[2], v[1]));
+}
+
+shader node_angelo_cloth_texture(
+    int use_mapping = 0,
+    matrix mapping = matrix(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+    int cloth_family = 0,
+    int cloth_preset = 3,
+    point Vector = P,
+    normal NormalIn = N,
+    color Tint = color(1.0),
+    float TintStrength = 0.0,
+    float Scale = 1.0,
+    float Seed = 1.0,
+    float Width = 0.65,
+    float Wear = 0.0,
+    float Rip = 0.0,
+    float MinFootprint = 0.00005,
+    output color Color = color(0.55, 0.48, 0.36),
+    output normal NormalOut = N,
+    output float Roughness = 0.85,
+    output float Height = 0.0,
+    output float Metallic = 0.0,
+    output float Alpha = 1.0,
+    output vector Tangent = vector(1.0, 0.0, 0.0))
+{
+  point co = Vector;
+  if (use_mapping) {
+    co = transform(mapping, co);
+  }
+  float sc = max(fabs(Scale), 1e-4);
+  point p_yup = angelo_cloth_to_yup(vector(co) * sc);
+  vector n_yup = normalize(vector(angelo_cloth_to_yup(vector(NormalIn))));
+  vector up_ref = (fabs(n_yup[0]) < 0.8) ? vector(1.0, 0.0, 0.0) : vector(0.0, 1.0, 0.0);
+  vector tu = normalize(up_ref - n_yup * dot(up_ref, n_yup));
+  vector tv = cross(n_yup, tu);
+  float ts = clamp(TintStrength, 0.0, 1.0);
+  float wr = clamp(Wear, 0.0, 1.0);
+
+  color c = color(0.52, 0.45, 0.33);
+  float r = 0.86;
+  float h = 0.0;
+  float m = 0.0;
+  float a = 1.0;
+  vector n_out = n_yup;
+  vector t_out = tu;
+
+  if (cloth_family == 1) {
+    /* Pile (velvet, velour, towel, fleece, plush). */
+    float n1 = noise("perlin", p_yup * 14.0 + vector(Seed));
+    c = mix(color(0.18, 0.04, 0.08), Tint, ts) * (0.9 + 0.2 * n1);
+    n_out = normalize(n_yup + tu * 0.3 + tv * (0.25 * n1));
+    r = 0.58;
+    h = 0.0004 * n1;
+  }
+  else if (cloth_family == 2) {
+    /* Hide (leather, old leather, suede, vinyl). */
+    float grain = noise("perlin", p_yup * 180.0 + vector(Seed));
+    float cloud = noise("perlin", p_yup * 11.0 + vector(Seed));
+    c = mix(color(0.24, 0.13, 0.07), Tint, ts) * (0.88 + 0.18 * cloud - 0.12 * fabs(grain));
+    r = (cloth_preset == 2) ? 0.86 : ((cloth_preset == 3) ? 0.32 : 0.48);
+    r = mix(r, 0.26, 0.7 * wr);
+    h = -0.00025 * fabs(grain);
+    n_out = normalize(n_yup + tu * (0.2 * grain));
+  }
+  else {
+    /* Woven / Knitted fabrics (28 presets). */
+    float pitch = (cloth_preset >= 10 && cloth_preset <= 14) ? 0.0046 : 0.0008;
+    float wu = (co[0] * sc) / pitch;
+    float wv = (co[1] * sc) / pitch;
+    float weave = sin(wu * 3.14159265) * sin(wv * 3.14159265);
+    color warp = (cloth_preset == 20 || cloth_preset == 21) ? color(0.03, 0.055, 0.125)
+                 : ((cloth_preset == 7) ? color(0.42, 0.035, 0.055) : color(0.52, 0.45, 0.33));
+    color weft = (cloth_preset == 20 || cloth_preset == 21) ? color(0.58, 0.57, 0.53) : warp * 1.06;
+    c = mix(warp, weft, 0.5 + 0.5 * weave);
+    c = mix(c, c * Tint, ts);
+    h = 0.00025 * weave;
+    r = (cloth_preset == 7 || cloth_preset == 16 || cloth_preset == 17) ? 0.36 : 0.88;
+    if (cloth_preset >= 25) {
+      float hole = max(fabs(sin(wu * 1.5708)), fabs(sin(wv * 1.5708)));
+      a = smoothstep(0.65, 0.82, hole);
+      if (cloth_preset >= 26) m = 0.85;
+    }
+    n_out = normalize(n_yup + tu * (0.25 * cos(wu * 3.14159265)) + tv * (0.25 * cos(wv * 3.14159265)));
+  }
+
+  Color = clamp(c, color(0.003), color(1.0));
+  NormalOut = angelo_cloth_to_zup(n_out);
+  Roughness = clamp(r, 0.08, 1.0);
+  Height = h;
+  Metallic = clamp(m, 0.0, 1.0);
+  Alpha = clamp(a, 0.0, 1.0);
+  Tangent = vector(angelo_cloth_to_zup(t_out));
+}

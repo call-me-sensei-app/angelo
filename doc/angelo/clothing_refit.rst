@@ -191,13 +191,22 @@ Agent Scene-Program Verbs
 -------------------------
 
 All four workflows are exposed as typed transactional ``angelo_scene_program`` operations with Undo and linked-data
-refusal:
+refusal, alongside standalone Robust Skin Weight Transfer:
 
-* ``cloth_refit_avatar``: profile-free alignment, cited-fabric XPBD cloth collision refit, alterations, anti-leak
-  geodesic weight repainting, and optional spring-bone hem tagging.
+* ``skin_weight_layer(operation="TRANSFER")`` (and ``bpy.ops.angelo.weight_transfer`` / **Geodesic Skinning & Playback**
+  > **Transfer** tab / **Clothing Refit** > **Transfer Weights**): standalone, zero-geometry-edit harmonic skin weight
+  transfer powered by bundled C++17 Eigen ``SimplicialLDLT`` with automatic pure-NumPy Jacobi-PCG fallback
+  (``inpaint_mode="POINT"|"SURFACE"``, ``anatomy_guard="AUTO"|"ON"|"OFF"``, ``transfer_mask``, ``inpaint_mask``,
+  ``invert_transfer_mask``, ``invert_inpaint_mask``, ``inpaint_threshold``, ``max_distance``, ``max_normal_angle``,
+  ``smooth_strength``, ``max_influences``, ``preserve_rigid_islands``, ``bind_armature="AUTO"|"MATCH_SOURCE"|"WEIGHTS_ONLY"``).
+  Couples double-walled garment shells to reduce lining drift, bridges detached trims/collars, mitigates armpit/thigh
+  bleed on humanoid rigs, preserves locked & garment-only deform groups, and commits multi-target transfers atomically.
+* ``cloth_refit_avatar``: profile-free alignment, cited-fabric XPBD cloth collision refit, alterations, Robust Inpaint
+  (``weight_transfer_mode="ROBUST_INPAINT"``) or anti-leak geodesic weight repainting, and optional spring-bone hem
+  tagging.
 * ``cloth_refit_multilayer``: simultaneous coupled multi-layer drape (``L0 Underwear`` .. ``L4 Straps & Trim``) with
   real textile properties, spatial-hash self-collision, layer-priority outward separation, deterministic seeded
-  variants, and anti-leak geodesic weight transfer.
+  variants, and shared-source Robust Inpaint or anti-leak geodesic weight transfer.
 * ``cloth_refit_clipping_fix``: multi-pose clipping detection (``STANDARD``, ``UPPER_BODY``, ``LOWER_BODY``,
   ``FULL``, and ``EXTENDED`` with seated, squat, cross-reach, and overhead poses), automatic repair, and quantitative
   penetration receipt.

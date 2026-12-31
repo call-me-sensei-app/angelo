@@ -278,9 +278,8 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         self._request_generation += 1
         self.turn_started = (self._request_generation, time.monotonic())  # The live row's clock (live_progress).
         if new_request:
-            self.recovery_barrier.clear()
-            self.recovery_barrier.observe(self._initial_recovery_evidence)
-            self._initial_recovery_evidence = {}
+            from . import session_inherit; session_inherit.ensure_barrier(self)
+            self.recovery_barrier.clear(); self.recovery_barrier.observe(self._initial_recovery_evidence); self._initial_recovery_evidence = {}
         self._request_message_index = None
         self._request_text = ""   # The current request's own words (``_start_turn``).
         warm_probe = getattr(self.provider, "has_warm_runtime", None)
@@ -1406,9 +1405,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         key = self.context_key()
         entry = self.state["runtime_sessions"].get(key, {})
         if entry.get("rebase_pending") and not self.state.get("native_id"):
-            # The rebased context has not received a message yet (an earlier
-            # send failed before reaching it): seed it again.
-            return context_rebase.seed(self.state["messages"], self.native_previews())
+            return context_rebase.seed(self.state["messages"], self.native_previews(), handoff=self.state.get("session_handoff"))
         tokens = context_rebase.measured(entry)
         if not context_rebase.controller_due(self):
             return None
@@ -1421,7 +1418,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         self.state["runtime_sessions"][key] = dict({"native_id": None, "synced_length": 0,
                                                     "toolset_version": TOOLSET_VERSION, "rebase_pending": True},
                                                    **({"model": entry["model"]} if entry.get("model") else {}))
-        seed = context_rebase.seed(self.state["messages"], self.native_previews())
+        seed = context_rebase.seed(self.state["messages"], self.native_previews(), handoff=self.state.get("session_handoff"))
         self._append_row({"role": "system", **ui_text.notice("Started a fresh model context for this chat: the previous one reached about {tokens} tokens. "
             "The host carried over the task memory, your requests, recent results and open previews.", tokens=tokens), "context_rebase": {"previous_tokens": tokens}})
         self.version += 1

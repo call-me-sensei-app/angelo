@@ -117,6 +117,12 @@ def remap_garment_meta_after_weld(garment_obj, meta, old_to_new):
                         continue
                     item = dict(entry)
                     item["a"], item["b"] = na, nb
+                elif isinstance(entry, dict) and "button_vert" in entry and "hole_vert" in entry:
+                    na, nb = _map_v(entry["button_vert"]), _map_v(entry["hole_vert"])
+                    if na is None or nb is None or na == nb:
+                        continue
+                    item = dict(entry)
+                    item["button_vert"], item["hole_vert"] = na, nb
                 elif isinstance(entry, (list, tuple)) and len(entry) >= 2:
                     na, nb = _map_v(entry[0]), _map_v(entry[1])
                     if na is None or nb is None or na == nb:
@@ -131,18 +137,31 @@ def remap_garment_meta_after_weld(garment_obj, meta, old_to_new):
             if has_ids:
                 meta["seam_pair_ids"] = new_ids
 
+        def _remap_pair_entry(pair):
+            if isinstance(pair, dict) and "a" in pair and "b" in pair:
+                na, nb = _map_v(pair["a"]), _map_v(pair["b"])
+                if na is not None and nb is not None and na != nb:
+                    d = dict(pair); d["a"], d["b"] = na, nb; return d
+            elif isinstance(pair, dict) and "button_vert" in pair and "hole_vert" in pair:
+                na, nb = _map_v(pair["button_vert"]), _map_v(pair["hole_vert"])
+                if na is not None and nb is not None and na != nb:
+                    d = dict(pair); d["button_vert"], d["hole_vert"] = na, nb; return d
+            elif isinstance(pair, (list, tuple)) and len(pair) >= 2:
+                na, nb = _map_v(pair[0]), _map_v(pair[1])
+                if na is not None and nb is not None and na != nb:
+                    return [na, nb, *pair[2:]]
+            return None
+
         if "sim_stitches" in meta and isinstance(meta["sim_stitches"], list):
             pkeys = ("stitch_rest", "stitch_scale", "stitch_seam_ids", "stitch_kinds")
             present = {k: meta[k] for k in pkeys if isinstance(meta.get(k), list)}
             new_st = []
             new_par = {k: [] for k in present}
             for idx, pair in enumerate(meta["sim_stitches"]):
-                if not isinstance(pair, (list, tuple)) or len(pair) < 2:
+                rem_p = _remap_pair_entry(pair)
+                if rem_p is None:
                     continue
-                na, nb = _map_v(pair[0]), _map_v(pair[1])
-                if na is None or nb is None or na == nb:
-                    continue
-                new_st.append([na, nb])
+                new_st.append(rem_p)
                 for k, src in present.items():
                     if idx < len(src):
                         new_par[k].append(src[idx])
@@ -150,29 +169,14 @@ def remap_garment_meta_after_weld(garment_obj, meta, old_to_new):
             for k, vals in new_par.items():
                 meta[k] = vals
 
-        for key in ("button_pairs", "zipper_pairs"):
+        for key in ("button_pairs", "zipper_pairs", "closure_pairs"):
             if key in meta and isinstance(meta[key], list):
                 rem = []
                 for pair in meta[key]:
-                    if isinstance(pair, (list, tuple)) and len(pair) >= 2:
-                        na, nb = _map_v(pair[0]), _map_v(pair[1])
-                        if na is not None and nb is not None and na != nb:
-                            rem.append([na, nb])
+                    rem_p = _remap_pair_entry(pair)
+                    if rem_p is not None:
+                        rem.append(rem_p)
                 meta[key] = rem
-        if "closure_pairs" in meta and isinstance(meta["closure_pairs"], list):
-            rem_c = []
-            for c in meta["closure_pairs"]:
-                if isinstance(c, dict) and "a" in c and "b" in c:
-                    na, nb = _map_v(c["a"]), _map_v(c["b"])
-                    if na is not None and nb is not None and na != nb:
-                        cc = dict(c)
-                        cc["a"], cc["b"] = na, nb
-                        rem_c.append(cc)
-                elif isinstance(c, (list, tuple)) and len(c) >= 2:
-                    na, nb = _map_v(c[0]), _map_v(c[1])
-                    if na is not None and nb is not None and na != nb:
-                        rem_c.append([na, nb])
-            meta["closure_pairs"] = rem_c
 
         if isinstance(meta.get("fold_edge_angles"), dict):
             meta["fold_edge_angles"] = _remap_edge_dict(

@@ -367,10 +367,16 @@ def publish_character_exports(stage, live_scene, disk_journal):
     if pending_abc and bpy is not None:
         from .groom_abc_export import export_groom_abc
         for item in pending_abc:
-            obj = bpy.data.objects.get(item.get("object_name") or "")
+            uid = item.get("object_uid")
+            obj = _find_by_uid(bpy.data.objects, uid) if (uid is not None and int(uid) >= 0) else bpy.data.objects.get(item.get("object_name") or "")
             raw_path = item.get("export_abc_path")
-            if obj is None or obj.type != "CURVES" or not raw_path:
+            if not raw_path:
                 continue
+            if obj is None or obj.type != "CURVES":
+                raise RefusalError(
+                    f"publish_character_exports: UE5 Groom .abc target '{item.get('object_name')}' is missing or not CURVES",
+                    code="VALIDATION",
+                )
             canon_path = str(require_write_path(raw_path, forbid_symlinks=True))
             existed = os.path.isfile(canon_path)
             from . import shared_replace
@@ -389,7 +395,49 @@ def publish_character_exports(stage, live_scene, disk_journal):
                 ue5_scale=float(item.get("ue5_scale", 1.0)),
                 ue5_offset_cm=tuple(item.get("ue5_offset_cm", (0.0, 0.0, 0.0))),
                 export_groups=item.get("export_groups"),
+                cubic_bezier=bool(item.get("export_abc_cubic", False)),
                 verify=True,
+                enforce_path_guard=True,
+            )
+
+    pending_xg = ex.get("v330_pending_groom_xgens") or ()
+    if pending_xg and bpy is not None:
+        from .studios.anyhair.export_xgen import export_groom_xgen
+        from .studios.anyhair.xgen_io import xgen_bundle_paths
+        from . import shared_replace
+        for item in pending_xg:
+            uid = item.get("object_uid")
+            # Require an exact UID match whenever a stable UID was recorded so a same-name replacement cannot be published.
+            if uid is not None and int(uid) >= 0:
+                obj = _find_by_uid(bpy.data.objects, uid)
+            else:
+                obj = bpy.data.objects.get(item.get("object_name") or "")
+            raw_path = item.get("export_xgen_path") or item.get("filepath")
+            if not raw_path:
+                continue
+            if obj is None or obj.type != "CURVES":
+                raise RefusalError(
+                    f"publish_v330_character_exports: Maya XGen target '{item.get('object_name')}' is missing or not CURVES",
+                    code="VALIDATION",
+                )
+            canon_abc, canon_scalp, canon_py = xgen_bundle_paths(
+                raw_path, include_scalp=True, include_script=True, enforce_path_guard=True,
+            )
+            sibs = [p for p in (canon_abc, canon_scalp, canon_py) if p]
+            snaps = [(p, os.path.isfile(p), shared_replace.read_bytes(p) if os.path.isfile(p) else None) for p in sibs]
+            if disk_journal is not None:
+                def _rb_xg(sn=snaps):
+                    for p, had, pb in sn:
+                        if had and pb is not None:
+                            _atomic_restore_bytes(p, pb)
+                        elif os.path.exists(p):
+                            os.remove(p)
+                disk_journal.append(_rb_xg)
+            export_groom_xgen(
+                obj, canon_abc,
+                profile=item.get("xgen_profile") or item.get("profile") or "GUIDES",
+                scale_mode=item.get("xgen_scale_mode") or item.get("scale_mode") or "SCENE_METERS_TO_CM",
+                custom_scale_cm=float(item.get("xgen_scale_cm") or item.get("custom_scale_cm") or 100.0),
                 enforce_path_guard=True,
             )
 

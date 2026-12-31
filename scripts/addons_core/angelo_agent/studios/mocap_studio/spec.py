@@ -24,6 +24,7 @@ MOCAP_STUDIO_OPS = (
     "STATUS",
     "IMPORT",
     "VIDEO",
+    "PHOTO_TO_POSE",
     "TRIANGULATE",
     "RETARGET",
     "CALIBRATE",
@@ -55,7 +56,7 @@ GRANT_CLASSES = frozenset({
 
 LIVE_ACTIONS = ("STATUS", "REQUEST", "START", "STOP", "RECORD_START", "RECORD_STOP", "TICK", "REPLAY_CAPFILE")
 IMPORT_FORMATS = ("AUTO", "C3D", "BVH", "FBX", "AMCAP", "KEYPOINTS_JSON")
-CLEAN_MODES = ("CHECK", "FIX", "ONE_EURO", "SAVGOL", "POP_REPAIR", "UNWRAP")
+CLEAN_MODES = ("CHECK", "FIX", "ONE_EURO", "SAVGOL", "POP_REPAIR", "UNWRAP", "FACE_ADAPTIVE", "REVERT_FACE")
 CONTACT_MODES = ("DETECT", "PIN", "CLEAR", "EXPORT_STRIPS")
 VCAM_MODES = ("STATUS", "REQUEST", "START", "STOP", "APPLY_FRAME", "BAKE", "REMOVE")
 LAYER_MODES = ("CREATE_OFFSET", "BAKE_OFFSET", "TOGGLE_OFFSET", "LIST")
@@ -126,6 +127,8 @@ MOCAP_OP_HELP = {
             "backend": "AUTO | MEDIAPIPE_HOLISTIC | KEYPOINTS_JSON | ANGELO_SERVER",
             "include_hands": "bool (default True)",
             "include_face": "bool (default True): runs GLR-Small 729-pt OpenXR-68/gaze/tongue when installed",
+            "face_smoothing": "ADAPTIVE (default, blink-safe zero-phase) | LIGHT | STRONG | NONE",
+            "face_smoothing_strength": "float (0.0..1.0, default 1.0)",
             "include_audio_lipsync": "bool (default True): speech-gated convex Audaspace/WAV mouth fusion (tongue stays visual-only)",
             "gnm_preview": "bool (default False): spawn green GNM Body preview mannequin driven alongside target",
             "finish": "Optional list from ['CLEAN', 'CONTACTS', 'BALANCE', 'SPRINGS'] (deterministic VRM SpringBone bake)",
@@ -141,6 +144,24 @@ MOCAP_OP_HELP = {
             "queue": "bool (default False): queue behind an active job instead of refusing",
             "surface_objects": "Optional list of floor/prop mesh names for CONTACTS finish pass",
             "use_retarget": "bool (default False): force clip-retarget pipeline on blender_space keypoints JSON",
+        },
+    },
+    "PHOTO_TO_POSE": {
+        "summary": "Lift a single still image (.png/.jpg/.webp, or single-frame keypoints .json) into an editable 3D body + 42-joint hand pose on any humanoid rig (or auto-spawned studio mannequin) with automatic floor grounding and biomechanical quality check.",
+        "grant": "model_download (user click) for Apache-2.0 video_capture pack on real photos; local keypoints JSON needs no pack",
+        "args": {
+            "filepath": "Still photo path (.png/.jpg/.jpeg/.webp) or single-frame keypoints .json",
+            "target": "Optional primary target armature name (auto-selects active/first rig or spawns mannequin when spawn_mannequin=True)",
+            "targets": "Optional list of armatures [ArmA, ArmB] for multi-person photos",
+            "include_hands": "bool (default True): lift 42-joint left/right hands from wrist crops",
+            "lock_ground": "bool (default True): snap lowest evaluated mesh/foot contact cleanly to ground_z",
+            "ground_z": "float (default 0.0): floor plane Z height in meters",
+            "enforce_limits": "bool (default True): clamp lifted joints to AAOS anatomical ROM (no backward knees/elbows)",
+            "avoid_collisions": "bool (default True): push arms/limbs cleanly out of target character's deformed mesh & partner bodies",
+            "install_constraints": "bool (default True): install live toggleable Angelo_PoseROM LIMIT_ROTATION constraints",
+            "spawn_mannequin": "bool (default False): spawn a full-body sculpted Reference Studio mannequin if no armature target exists",
+            "max_actors": "int (1..6, default 2)",
+            "keyframe": "bool (default False): insert keyframes at current scene frame",
         },
     },
     "TRIANGULATE": {
@@ -189,16 +210,21 @@ MOCAP_OP_HELP = {
         },
     },
     "CLEAN": {
-        "summary": "MoCap Doctor: inspect take for jitter, occlusion limb-pops, gimbal flips & foot slide; run repair -> One-Euro/SavGol filter.",
+        "summary": "MoCap Doctor: inspect take for body pops/jitter & facial shape-key/control-board jitter; run repair -> One-Euro/SavGol on body + blink-safe zero-phase adaptive smoothing (or REVERT_FACE) on face & eye gaze.",
         "grant": None,
         "args": {
-            "target": "Target armature name",
-            "mode": "CHECK | FIX | ONE_EURO | SAVGOL | POP_REPAIR | UNWRAP",
+            "target": "Target armature name OR face mesh / control-board name",
+            "mode": "CHECK | FIX | ONE_EURO | SAVGOL | POP_REPAIR | UNWRAP | FACE_ADAPTIVE | REVERT_FACE",
+            "include_face": "bool (default True on CHECK/FIX): also inspect or stabilize linked/child face mesh(es) & eye gaze",
+            "face_mesh": "Optional explicit face mesh name (auto-discovers child mesh(es) with face animation if omitted)",
+            "face_preset": "ADAPTIVE (default) | LIGHT | STRONG | NONE (alias: face_smoothing)",
+            "face_strength": "float (0.0..1.0, default 1.0; alias: face_smoothing_strength)",
+            "source": "AUTO (default: re-smooth cleanly from preserved raw take) | RAW | ACTIVE",
             "min_cutoff_hz": "float (0.1..20.0, default 1.5)",
             "beta": "float (0.0..5.0, default 0.35)",
             "pop_mad_sigma": "float (3.0..12.0, default 6.0)",
             "max_gap_s": "float (0.05..2.0, default 0.5)",
-            "frame_start": "Optional int",
+            "frame_start": "Optional int (non-destructive partial-range splice preserves outside keys)",
             "frame_end": "Optional int",
             "preserve_raw_action": "bool (default True)",
         },
@@ -384,7 +410,7 @@ MOCAP_STUDIO_NOTES = {
     "mocap_studio_ops": (
         "mocap_studio_ops: Cross-platform Multi-Person MoCap Studio — Live Performance Stage (Xsens/NatNet/Mocopi/Rokoko/VMC/SlimeVR/Companion), "
         "Video-to-Character capture (isolated runtime: body+hands+GLR-Small 729-pt face/gaze/tongue+audio -> green GNM Body preview -> VRM/Rigify retarget + VRM SpringBone bake), "
-        "MoCap Doctor (pop repair, One-Euro/SavGol, multi-surface BVH contacts, XCoM balance, loops, offset layers), "
+        "MoCap Doctor (pop repair, One-Euro/SavGol, blink-safe adaptive facial/gaze smoothing, multi-surface BVH contacts, XCoM balance, loops, offset layers), "
         "C3D optical solver, self-calibrating multi-camera multi-person TTO triangulation, VCam, JOB & batch. Call operation='HELP' for per-op args."
     ),
 }

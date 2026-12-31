@@ -344,7 +344,8 @@ def apply(context, operation):
     root_state = ops.EditState(context, root.node_tree, family) if nested else None
     state = ops.EditState(context, tree, family, nested=nested, world=params["world"])
     state.group_node = root.node_tree.nodes.get(params["group"]) if nested else None
-    from . import material_display_sync as display
+    from . import material_display_sync as display, node_graph_auto_layout as _ng_auto
+    before_snap = _ng_auto.snapshot_tree(tree)
     material = root if obj is not None and params["material"] is not None else None
     shown = display.derived(material) if material is not None else None   # What the material showed before.
     for index, edit in enumerate(params["edits"]):
@@ -357,6 +358,12 @@ def apply(context, operation):
     state.validate()
     if root_state is not None:
         root_state.validate()
+    layout_rep = None
+    if state.placed:
+        explicit = {n.name for n in tree.nodes if n.bl_idname != "NodeFrame" and n.name not in set(state.placed)}
+        lrep = _ng_auto.auto_layout_after_edit(tree, before_snap, explicit_locations=explicit)
+        if lrep.get("laid_out"):
+            layout_rep = _ng_auto.compact_layout_report(lrep)
     if material is not None:   # Solid view follows the edited result, on this private copy (material_display_sync).
         display.sync(material, display.EDITED, before=shown)
     result = {"kind": "node_edit", "target": target,
@@ -364,6 +371,8 @@ def apply(context, operation):
                        "name": logical_name(context, target, root) if obj is not None and params["material"] is not None
                        else params["modifier"] or "World", "group": params["group"]},
               "nodes": len(tree.nodes), "links": len(tree.links), **state.summary()}
+    if layout_rep is not None:
+        result["layout"] = layout_rep
     if world is not None:  # What the edited World shows a camera: its sky or flat colour (world_surface).
         from .world_surface import shows
         result["shows"] = shows(world, getattr(getattr(context.scene, "render", None), "engine", None))

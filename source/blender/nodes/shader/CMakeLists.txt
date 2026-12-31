@@ -90,6 +90,11 @@ set(SRC
   nodes/node_shader_squeeze.cc
   nodes/node_shader_subsurface_scattering.cc
   nodes/node_shader_tangent.cc
+  nodes/node_shader_tex_angelo_cloth.cc
+  nodes/node_shader_tex_angelo_earth.cc
+  nodes/node_shader_tex_angelo_scratches.cc
+  nodes/node_shader_tex_angelo_snow.cc
+  nodes/node_shader_tex_angelo_solid.cc
   nodes/node_shader_tex_brick.cc
   nodes/node_shader_tex_checker.cc
   nodes/node_shader_tex_coord.cc

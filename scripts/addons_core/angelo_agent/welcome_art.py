@@ -12,13 +12,13 @@ real, unmirrored screen, so a right-to-left draw places them mirrored but draws 
 
 import math
 
-from . import card_kit as kit
+from . import card_kit as kit, ui_tokens as tk
 
 FIELD = (0.060, 0.068, 0.082, 1)     # The welcome diagrams' ground.
 VIEW = (0.125, 0.140, 0.168, 1)      # A 3D view or canvas inside the picture.
 STONE = ((0.66, 0.70, 0.76, 1), (0.45, 0.49, 0.55, 1), (0.32, 0.35, 0.41, 1))    # Cube top, left, right.
-MINT = ((0.55, 0.92, 0.88, 1), kit.TEAL, kit.TEAL_PRESSED)
-SKY, SUN = (0.16, 0.30, 0.37, 1), kit.AMBER
+MINT = ((0.55, 0.92, 0.88, 1), tk.DARK["TEAL"], tk.DARK["TEAL_PRESSED"])
+SKY, SUN = (0.16, 0.30, 0.37, 1), tk.DARK["AMBER"]
 HILLS = ((0.12, 0.52, 0.50, 1), (0.08, 0.36, 0.37, 1))
 NIGHT, MOON = (0.12, 0.13, 0.27, 1), (0.88, 0.90, 0.95, 1)
 

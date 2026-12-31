@@ -10,6 +10,10 @@ import math
 
 from .layout_math import unflipped_norm_to_pixel
 
+# Single source of truth for Rec.709 grayscale luma (shared by GPU shader and CPU contact sheets).
+REC709_LUMA_WEIGHTS = (0.2126, 0.7152, 0.0722)
+GUIDE_MODES = ("NONE", "THIRDS", "CENTER_CROSS", "DYNAMIC_SYMMETRY", "PLUMB_LINE")
+
 
 def normalize_points(points):
     out = []
@@ -100,12 +104,74 @@ def build_annotation_segments(annot, pic_rect, *, flip_h=False, flip_v=False, he
         beads = list(pts)
         if len(pts) >= 2:
             segs.extend(_arrow_head_segments(pts[-2], pts[-1], head_len=head_len * 0.85))
+    elif tool == "TEXT":
+        beads = [pts[0]]
     else:  # FREEHAND
         for i in range(len(pts) - 1):
             segs.append((pts[i], pts[i + 1]))
         if len(pts) == 1:
             beads = [pts[0]]
     return segs, beads
+
+
+def build_guide_segments(guide_mode, pic_rect, *, plumb_x=0.5, flip_h=False):
+    """Build screen-space composition/balance guide segments ``[((x0, y0), (x1, y1)), ...]`` inside ``pic_rect``."""
+    mode = str(guide_mode or "NONE").upper()
+    if mode == "NONE":
+        return []
+    px, py, pw, ph = (float(v) for v in pic_rect)
+    if pw <= 1.0 or ph <= 1.0:
+        return []
+
+    if mode == "THIRDS":
+        x1, x2 = px + pw / 3.0, px + 2.0 * pw / 3.0
+        y1, y2 = py + ph / 3.0, py + 2.0 * ph / 3.0
+        return [
+            ((x1, py), (x1, py + ph)),
+            ((x2, py), (x2, py + ph)),
+            ((px, y1), (px + pw, y1)),
+            ((px, y2), (px + pw, y2)),
+        ]
+
+    if mode == "CENTER_CROSS":
+        cx, cy = px + 0.5 * pw, py + 0.5 * ph
+        return [
+            ((cx, py), (cx, py + ph)),
+            ((px, cy), (px + pw, cy)),
+        ]
+
+    if mode == "DYNAMIC_SYMMETRY":
+        # Main baroque/sinister diagonals plus reciprocal perpendiculars from corners.
+        bl, br = (px, py), (px + pw, py)
+        tl, tr = (px, py + ph), (px + pw, py + ph)
+        segs = [(bl, tr), (tl, br)]
+        # Project corners onto opposite diagonals for exact Hambidge reciprocals.
+        d2 = pw * pw + ph * ph
+        if d2 > 1e-6:
+            t_br = (pw * pw) / d2
+            foot_br = (px + t_br * pw, py + t_br * ph)
+            t_tl = (ph * ph) / d2
+            foot_tl = (px + t_tl * pw, py + t_tl * ph)
+            segs.append((br, foot_br))
+            segs.append((tl, foot_tl))
+            foot_tr = (px + t_br * pw, py + ph - t_br * ph)
+            foot_bl = (px + t_tl * pw, py + ph - t_tl * ph)
+            segs.append((tr, foot_tr))
+            segs.append((bl, foot_bl))
+        return segs
+
+    if mode == "PLUMB_LINE":
+        u = max(0.0, min(1.0, float(plumb_x)))
+        uu = (1.0 - u) if flip_h else u
+        gx = px + uu * pw
+        tick = min(10.0, pw * 0.04)
+        return [
+            ((gx, py), (gx, py + ph)),
+            ((gx - tick, py + 2.0), (gx + tick, py + 2.0)),
+            ((gx - tick, py + ph - 2.0), (gx + tick, py + ph - 2.0)),
+        ]
+
+    return []
 
 
 def tinted_annotation_color(annot, alpha_scale, tint_mode):

@@ -5,7 +5,7 @@
 import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatVectorProperty, IntProperty, StringProperty
 
-from . import animator_pivot_session as psess
+from . import animator_pivot_bank as pbank, animator_pivot_bank_modal as pbank_modal, animator_pivot_session as psess
 from .refusal_codes import RefusalError
 from .ui_text import n_, rpt_
 
@@ -182,6 +182,14 @@ class ANGELO_OT_anim_pivot_session_bake(bpy.types.Operator):
         ),
         default="BASE",
     )
+    key_mode: EnumProperty(
+        name="Key Mode",
+        items=(
+            ("DENSE", n_("Dense"), n_("Bake every frame across the range")),
+            ("SPARSE_FIT", n_("Sparse Fit"), n_("Bake minimal editable Bezier keys within slip tolerance")),
+        ),
+        default="DENSE",
+    )
     layer_name: StringProperty(name="Layer Name", default="Multi-Pivot")
     cleanup: BoolProperty(name="Remove Session Helpers", default=True)
 
@@ -195,6 +203,7 @@ class ANGELO_OT_anim_pivot_session_bake(bpy.types.Operator):
                 context.scene, sess,
                 falloff_frames=self.falloff_frames,
                 output_mode=self.output_mode,
+                key_mode=self.key_mode,
                 layer_name=self.layer_name.strip() or "Multi-Pivot",
                 cleanup=self.cleanup,
                 view_layer=context.view_layer,
@@ -202,12 +211,36 @@ class ANGELO_OT_anim_pivot_session_bake(bpy.types.Operator):
         except (ValueError, RefusalError) as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
-        self.report({"INFO"}, rpt_(_MSG_SESSION_BAKED).format(
-            count=res["pivot_count"],
-            target=res["bone_name"] or res["target_object"],
-            frames=res["frames_baked"],
-            err=res["max_err_mm"],
-        ))
+        verdict = str(res.get("verdict", "SOLVED")).upper()
+        if verdict == "FAILED":
+            self.report(
+                {"ERROR"},
+                rpt_(
+                    "Multi-Pivot bake failed verification (err {err:.2f} mm) and was rolled back; helpers kept.",
+                    err=res["max_err_mm"],
+                ),
+            )
+            return {"CANCELLED"}
+        k_written = int(res.get("keys_written", res["frames_baked"]))
+        k_mode_lbl = res.get("key_mode_used", res.get("key_mode", "DENSE"))
+        if verdict == "PARTIAL":
+            self.report(
+                {"WARNING"},
+                rpt_(
+                    "Baked {pivots} pivots ({keys}/{frames} keys, {mode}, err {err:.2f} mm, half-frame {half:.2f} mm); helpers kept.",
+                    pivots=res["pivot_count"], keys=k_written, frames=res["frames_baked"],
+                    mode=k_mode_lbl, err=res["max_err_mm"], half=res["half_frame_max_err_mm"],
+                ),
+            )
+            return {"FINISHED"}
+        self.report(
+            {"INFO"},
+            rpt_(
+                "Baked {pivots} pivots onto {target} ({keys}/{frames} keys, {mode}, max err {err:.2f} mm).",
+                pivots=res["pivot_count"], target=res["bone_name"] or res["target_object"],
+                keys=k_written, frames=res["frames_baked"], mode=k_mode_lbl, err=res["max_err_mm"],
+            ),
+        )
         return {"FINISHED"}
 
 
@@ -238,6 +271,72 @@ class ANGELO_OT_anim_pivot_session_cancel(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class ANGELO_OT_anim_pivot_bank_presets(bpy.types.Operator):
+    """Auto-populate mesh-aware or geometric contact pivots (heel/ball/toe/edges) into the persistent Pivot Bank"""
+
+    bl_idname = "angelo.anim_pivot_bank_presets"
+    bl_label = "Auto Contact Pivot Presets"
+    bl_description = "Populate heel/ball/toe/outer/inner (or floor/edge) pivots on the active bone or object"
+    bl_options = {"REGISTER", "UNDO"}
+
+    bone_name: StringProperty(name="Bone", default="")
+
+    def execute(self, context):
+        obj = context.active_object
+        if obj is None:
+            self.report({"ERROR"}, rpt_(_MSG_NEED_TARGET))
+            return {"CANCELLED"}
+        bname = self.bone_name.strip()
+        if not bname and obj.type == "ARMATURE" and obj.data.bones.active is not None:
+            bname = obj.data.bones.active.name
+        try:
+            res = pbank.auto_populate_contact_presets(context.scene, obj, bone_name=bname, view_layer=context.view_layer)
+        except (ValueError, RefusalError) as exc:
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        self.report({"INFO"}, rpt_(
+            "Added {count} contact pivots ({prov}) on {target}.",
+            count=res["pivots_added"], prov=res["provenance"], target=bname or obj.name,
+        ))
+        return {"FINISHED"}
+
+
+class ANGELO_OT_anim_pivot_bank_add(bpy.types.Operator):
+    """Add a persistent local rotation pivot at the 3D Cursor without leaving Pose Mode"""
+
+    bl_idname = "angelo.anim_pivot_bank_add"
+    bl_label = "Add Persistent Pivot"
+    bl_description = "Add a named local rotation pivot to the active bone or object at the 3D Cursor"
+    bl_options = {"REGISTER", "UNDO"}
+
+    pivot_name: StringProperty(name="Name", default="")
+    bone_name: StringProperty(name="Bone", default="")
+
+    def execute(self, context):
+        obj = context.active_object
+        if obj is None:
+            self.report({"ERROR"}, rpt_(_MSG_NEED_TARGET))
+            return {"CANCELLED"}
+        bname = self.bone_name.strip()
+        if not bname and obj.type == "ARMATURE" and obj.data.bones.active is not None:
+            bname = obj.data.bones.active.name
+        _, existing = pbank.read_target_bank(obj, bone_name=bname)
+        nm = self.pivot_name.strip() or pbank.next_unique_pivot_name(existing, "pivot")
+        try:
+            res = pbank.upsert_bank_pivot(
+                context.scene, obj, bone_name=bname, name=nm,
+                at_world=tuple(context.scene.cursor.location), activate=True, view_layer=context.view_layer,
+            )
+        except (ValueError, RefusalError) as exc:
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        self.report({"INFO"}, rpt_(
+            "Saved persistent pivot '{pivot}' on {target}.",
+            pivot=res["active_pivot"], target=bname or obj.name,
+        ))
+        return {"FINISHED"}
+
+
 PIVOT_SESSION_CLASSES = (
     ANGELO_OT_anim_pivot_session_start,
     ANGELO_OT_anim_pivot_add,
@@ -245,4 +344,7 @@ PIVOT_SESSION_CLASSES = (
     ANGELO_OT_anim_pivot_roll_key,
     ANGELO_OT_anim_pivot_session_bake,
     ANGELO_OT_anim_pivot_session_cancel,
+    pbank_modal.ANGELO_OT_anim_pivot_bank_modal,
+    ANGELO_OT_anim_pivot_bank_presets,
+    ANGELO_OT_anim_pivot_bank_add,
 )

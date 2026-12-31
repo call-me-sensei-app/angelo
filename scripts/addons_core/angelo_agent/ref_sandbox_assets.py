@@ -201,8 +201,91 @@ def _keep_largest_component(bm):
         bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
 
 
+def _load_studio_head_mesh(*, scale=1.0, center_xyz=(0.0, 0.0, 1.46)):
+    """Load Blender Studio CC0 Loomis studio mannequin head (cranium + nose + ears) smoothly subdivided."""
+    head_path = _MESH_DIR / "head_primitives.blend"
+    if not head_path.is_file():
+        return None
+    with bpy.data.libraries.load(str(head_path), link=False) as (data_from, data_to):
+        data_to.objects = list(data_from.objects)
+    loaded = [o for o in data_to.objects if o is not None]
+    want_tokens = ("head", "nose", "ear")
+    obj_by_name = {o.name: o for o in loaded}
+
+    def _world_mat(o):
+        chain = []
+        cur = o
+        seen = set()
+        while cur is not None and id(cur) not in seen:
+            seen.add(id(cur))
+            chain.append(cur)
+            cur = cur.parent if cur.parent in loaded else obj_by_name.get(getattr(cur.parent, "name", ""))
+        m = chain[-1].matrix_basis.copy()
+        for child in reversed(chain[:-1]):
+            m = m @ child.matrix_parent_inverse @ child.matrix_basis
+        return m
+
+    parts_v = []
+    parts_f = []
+    v_off = 0
+    try:
+        for o in loaded:
+            low = o.name.lower()
+            if o.type != "MESH" or not any(tok in low for tok in want_tokens):
+                continue
+            if "eye" in low:
+                continue
+            bm = bmesh.new()
+            bm.from_mesh(o.data)
+            mw = _world_mat(o)
+            for v in bm.verts:
+                v.co = mw @ v.co
+            bmesh.ops.subdivide_edges(
+                bm, edges=list(bm.edges), smooth=1.0, cuts=1, use_grid_fill=True,
+            )
+            bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+            bm.verts.ensure_lookup_table()
+            co = np.array([[v.co.x, v.co.y, v.co.z] for v in bm.verts], dtype=np.float64)
+            co = co * float(scale)
+            co[:, 0] += float(center_xyz[0])
+            co[:, 1] += float(center_xyz[1])
+            co[:, 2] += float(center_xyz[2])
+            parts_v.append(co)
+            parts_f.extend(tuple(v.index + v_off for v in f.verts) for f in bm.faces)
+            v_off += len(co)
+            bm.free()
+    finally:
+        for o in loaded:
+            md = o.data
+            bpy.data.objects.remove(o, do_unlink=True)
+            if md is not None and md.users == 0 and isinstance(md, bpy.types.Mesh):
+                bpy.data.meshes.remove(md)
+
+    if not parts_v:
+        return None
+    # Append a smooth tapered skull-base neck plug extending slightly down into the sculpted neck column
+    # so steep head pitches/tilts rotate cleanly like a studio ball joint with zero visible seam gap.
+    from .ref_mannequin_math import _orient_faces_outward, _tube_mesh
+    r_plug = 0.036 * float(scale)
+    cx, cy, cz = float(center_xyz[0]), float(center_xyz[1]), float(center_xyz[2])
+    pv, pf, _pw = _tube_mesh(
+        [
+            (cx, cy + 0.012 * float(scale), cz - 0.140 * float(scale)),
+            (cx, cy + 0.010 * float(scale), cz - 0.100 * float(scale)),
+            (cx, cy + 0.006 * float(scale), cz - 0.055 * float(scale)),
+        ],
+        [r_plug * 0.94, r_plug * 1.00, r_plug * 0.95],
+        [r_plug * 0.96, r_plug * 1.04, r_plug * 0.98],
+        segs=24, axis_mode="Z", cap_start=True, cap_end=True,
+    )
+    pf = _orient_faces_outward(pv, pf)
+    parts_v.append(pv)
+    parts_f.extend(tuple(int(i) + v_off for i in poly) for poly in pf)
+    return np.vstack(parts_v), parts_f
+
+
 def build_sculpted_mannequin_mesh_and_rig(*, cut="MENS", mode="TOPS"):
-    """Load bundled CC0 stylized body, trim cleanly to headless studio mannequin & compute rig + weights."""
+    """Load bundled CC0 body, fit proportionate studio mannequin head (POSES) or dress-form neck (TOPS/BOTTOMS)."""
     is_f = str(cut or "MENS").upper() == "WOMENS"
     blend_path = _MESH_DIR / ("body_female_stylized.blend" if is_f else "body_male_stylized.blend")
     src = _load_mesh_datablock(blend_path)
@@ -224,13 +307,15 @@ def build_sculpted_mannequin_mesh_and_rig(*, cut="MENS", mode="TOPS"):
         h = float(co0[:, 2].max() - z_min)
 
         mkey = str(mode or "TOPS").upper()
-        # Trim head cleanly right under the chin (or mid-ribcage for BOTTOMS, removing detached arms).
+        full_body = mkey in ("POSES", "FULL")
+        # Trim cartoon oversized head cleanly at upper neck.
+        # TOPS/BOTTOMS stay headless dress-forms; POSES/FULL mounts the proportionate 7.5-head CC0 Loomis studio head!
         z_neck_cut = (0.844 if is_f else 0.842) * h
-        z_cut = (0.680 * h) if mkey == "BOTTOMS" else z_neck_cut
+        z_cut = (0.680 * h) if mkey == "BOTTOMS" else (z_neck_cut - (0.004 if full_body else 0.0))
         _bisect_cap_mesh(bm, z_cut, clear_above=True)
         if mkey == "BOTTOMS":
             _keep_largest_component(bm)
-        else:
+        elif not full_body:
             # Subtle tailored dress-form bevel on the top neck cut so the mannequin cap looks sculpted.
             top_edges = [e for e in bm.edges if all(abs(v.co.z - z_cut) < 0.004 for v in e.verts)]
             if top_edges:
@@ -243,6 +328,8 @@ def build_sculpted_mannequin_mesh_and_rig(*, cut="MENS", mode="TOPS"):
         verts = np.array([[v.co.x, v.co.y, v.co.z] for v in bm.verts], dtype=np.float64)
         faces = [tuple(v.index for v in f.verts) for f in bm.faces]
         edges = [(e.verts[0].index, e.verts[1].index) for e in bm.edges]
+        neck_ring = verts[verts[:, 2] >= z_cut - 0.025]
+        neck_y = float(np.mean(neck_ring[:, 1])) if len(neck_ring) else -0.005
         bm.free()
     finally:
         mesh_data = src.data
@@ -250,11 +337,25 @@ def build_sculpted_mannequin_mesh_and_rig(*, cut="MENS", mode="TOPS"):
         if mesh_data.users == 0:
             bpy.data.meshes.remove(mesh_data)
 
+    head_verts_n = 0
+    h_final = h
+    if full_body:
+        head_scale = 0.89 if is_f else 0.99
+        head_cz = z_cut + 0.084 * head_scale
+        head_loaded = _load_studio_head_mesh(scale=head_scale, center_xyz=(0.0, neck_y - 0.010, head_cz))
+        if head_loaded is not None:
+            hv, hf = head_loaded
+            v_off = len(verts)
+            head_verts_n = len(hv)
+            verts = np.vstack([verts, hv])
+            faces.extend(tuple(int(i) + v_off for i in poly) for poly in hf)
+            h_final = float(hv[:, 2].max())
+
     # Canonical anatomical skeleton matched to measured landmarks of body_{female,male}_stylized.blend.
-    # Include a non-skinning Head bone extending to full height ``h`` so Garment Studio's
+    # Include a non-skinning Head bone extending to full height ``h_final`` so Garment Studio's
     # ``infer_body_frame`` always knows true full-body height even on headless/lower-body mannequins!
     if is_f:
-        z_hip, z_waist, z_chest, z_neck, z_head = 0.785, 0.995, 1.150, 1.245, z_neck_cut
+        z_hip, z_waist, z_chest, z_neck, z_head = 0.785, 0.995, 1.150, 1.245, z_cut - 0.008
         sh_x, sh_y, sh_z = 0.160, 0.012, 1.190
         el_x, el_y, el_z = 0.255, 0.010, 1.015
         wr_x, wr_y, wr_z = 0.315, -0.018, 0.840
@@ -264,7 +365,7 @@ def build_sculpted_mannequin_mesh_and_rig(*, cut="MENS", mode="TOPS"):
         an_x, an_y, an_z = 0.072, -0.015, 0.068
         ft_x, ft_y, ft_z = 0.072, -0.125, 0.020
     else:
-        z_hip, z_waist, z_chest, z_neck, z_head = 0.875, 1.105, 1.290, 1.390, z_neck_cut
+        z_hip, z_waist, z_chest, z_neck, z_head = 0.875, 1.105, 1.290, 1.390, z_cut - 0.008
         sh_x, sh_y, sh_z = 0.205, 0.020, 1.340
         el_x, el_y, el_z = 0.315, 0.026, 1.140
         wr_x, wr_y, wr_z = 0.388, -0.005, 0.900
@@ -278,8 +379,8 @@ def build_sculpted_mannequin_mesh_and_rig(*, cut="MENS", mode="TOPS"):
         ("Hips", (0.0, -0.01, z_hip), (0.0, -0.01, z_waist), None),
         ("Spine", (0.0, -0.01, z_waist), (0.0, -0.005, z_chest), "Hips"),
         ("Chest", (0.0, -0.005, z_chest), (0.0, 0.0, z_neck), "Spine"),
-        ("Neck", (0.0, 0.0, z_neck), (0.0, -0.005, z_head), "Chest"),
-        ("Head", (0.0, -0.005, z_head), (0.0, -0.005, h), "Neck"),
+        ("Neck", (0.0, 0.0, z_neck), (0.0, neck_y, z_head), "Chest"),
+        ("Head", (0.0, neck_y, z_head), (0.0, neck_y, h_final), "Neck"),
     ]
     for sgn, sfx in ((1.0, ".L"), (-1.0, ".R")):
         bones.extend([
@@ -290,12 +391,14 @@ def build_sculpted_mannequin_mesh_and_rig(*, cut="MENS", mode="TOPS"):
             (f"Thigh{sfx}", (sgn * th_x, th_y, th_z), (sgn * kn_x, kn_y, kn_z), "Hips"),
             (f"Shin{sfx}", (sgn * kn_x, kn_y, kn_z), (sgn * an_x, an_y, an_z), f"Thigh{sfx}"),
             (f"Foot{sfx}", (sgn * an_x, an_y, an_z), (sgn * ft_x, ft_y, ft_z), f"Shin{sfx}"),
+            (f"Toe{sfx}", (sgn * ft_x, ft_y, ft_z), (sgn * ft_x, ft_y - 0.062, ft_z * 0.72), f"Foot{sfx}"),
         ])
 
-    # Only include bones that exist inside the trimmed body volume for skin weighting (exclude Head).
+    # Geodesic skin body vertices only; mounted studio head shell gets rigid Head=1.0 weight (zero distortion on tilt).
     active_segs = [
         (bn, p0, p1) for bn, p0, p1, _par in bones
-        if bn != "Head" and ((mkey != "BOTTOMS") or (bn in ("Hips", "Spine") or bn.startswith(("Thigh", "Shin", "Foot"))))
+        if (bn != "Head")
+        and ((mkey != "BOTTOMS") or (bn in ("Hips", "Spine") or bn.startswith(("Thigh", "Shin", "Foot", "Toe"))))
     ]
 
     def _body_side_filter(bname, pts):
@@ -305,9 +408,12 @@ def build_sculpted_mannequin_mesh_and_rig(*, cut="MENS", mode="TOPS"):
             return pts[:, 0] <= 0.012
         return np.ones(len(pts), dtype=bool)
 
+    body_verts = verts[: len(verts) - head_verts_n] if head_verts_n > 0 else verts
     weights = _geodesic_skin_weights(
-        verts, edges, active_segs, side_filter=_body_side_filter, smooth_iters=5, sigma=0.065,
+        body_verts, edges, active_segs, side_filter=_body_side_filter, smooth_iters=6, sigma=0.065,
     )
+    if head_verts_n > 0:
+        weights.extend([{"Head": 1.0} for _ in range(head_verts_n)])
 
     floor_disc = None
     if mkey == "BOTTOMS":
@@ -323,7 +429,7 @@ def build_sculpted_mannequin_mesh_and_rig(*, cut="MENS", mode="TOPS"):
         "faces": faces,
         "weights": weights,
         "bones": bones,
-        "height": h,
+        "height": h_final,
         "cut": "WOMENS" if is_f else "MENS",
         "floor_disc": floor_disc,
     }

@@ -66,7 +66,7 @@ class PackEditor:
             return
         b.gap(6)
         b.text_field("pack_name", None, self.name, label=iface_(NAME))
-        b.paragraph(iface_(NAME_WHY), 11.5, x=b.pad + 2 * b.s, width=b.inner - 2 * b.s)
+        b.caption(iface_(NAME_WHY), 11.5, x=b.pad + 2 * b.s, width=b.inner - 2 * b.s)
         b.gap(8)
         column = (b.inner - 12 * b.s) / 2
         for row in (0, 2):

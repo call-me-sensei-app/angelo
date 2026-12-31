@@ -1211,6 +1211,7 @@ class ExportGLTF2_Base(ConvertGLTF2_Base):
                     and all(
                         o.type == 'MESH'
                         and o.parent is None
+                        and not o.get("angelo_ld_marker")
                         and (
                             (
                                 _allow_vcol
@@ -1472,9 +1473,26 @@ class ExportGLTF2_Base(ConvertGLTF2_Base):
 
         export_settings['image_names'] = []
 
-        # Angelo: every export writes the objects' game physics (angelo_physics; nothing when none is set).
+        # Angelo: every export writes the objects' game physics (angelo_physics; nothing when none is set)
+        # and structured level-design marker extras (angelo_ld_marker; nothing when none is set).
         from . import angelo_physics
-        user_extensions = [angelo_physics.export_extension()]
+
+        class _AngeloLdMarkerExportExtension:
+            def gather_node_hook(self, gltf2_node, blender_object, _export_settings):
+                if blender_object is None or gltf2_node is None or not hasattr(blender_object, "get"):
+                    return
+                raw = blender_object.get("angelo_ld_marker")
+                if not raw:
+                    return
+                import json as _json
+                try:
+                    payload = _json.loads(raw) if isinstance(raw, str) else raw
+                except (ValueError, TypeError):
+                    payload = {"raw": str(raw)}
+                if isinstance(payload, dict):
+                    gltf2_node.extras = dict(gltf2_node.extras or {}, angelo_ld_marker=payload)
+
+        user_extensions = [angelo_physics.export_extension(), _AngeloLdMarkerExportExtension()]
         pre_export_callbacks = []
         post_export_callbacks = []
 

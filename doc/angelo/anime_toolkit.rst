@@ -7,7 +7,9 @@ Anime & Stylized
 
 Non-modal 3D-view corner card for stylized and anime production shading, outlines, face normals, Line Art, hair strands,
 3-point anime lighting, 3D-native **2.5D Layered Puppets** (with layered ``.psd`` I/O and 2.5D-head-on-3D-body hybrid
-rigging), full-360° **2D-Look 3D Camera Cheats** (see :doc:`puppet_25d`), **Painterly Foliage & Stylized Canopies**
+rigging), full-360° **2D-Look 3D Camera Cheats** and **Wide-Angle Lens Flattening** (Guilty Gear dynamic
+camera-axis perspective flattening with Auto-FOV telephoto equivalence, 1-click Weight Paint mask, and MIT
+cross-engine shaders; see :doc:`puppet_25d`), **Painterly Foliage & Stylized Canopies**
 (see :doc:`painterly_foliage`), and the **3D Painterly Brushstroke Studio** (watercolor, gouache, oil impasto, dry
 brush, caustic water & paper canvas; see :doc:`painterly_studio`). Open from chat bar
 :menuselection:`+ --> Create --> Render --> Anime & Stylized` or **F3** > **Anime & Stylized** (``angelo.anime_card``).
@@ -125,14 +127,18 @@ Every action on the card invokes an Undoable Blender operator (``REGISTER``, ``U
 ``action_anime_shaders`` and ``action_anime_helpers``:
 
 * ``angelo.anime_cel_shader``: Builds a 2-, 3- or 4-band stylized cel shader (default ``NPR_LIGHT`` using Blender 5.3's
-  reusable ``AngeloNPRStylized`` Material Lighting node group with per-light diffuse/glossy evaluation, stylized
-  ``ShadowRaycast``, warm shadow-terminator scatter, directional light-gated rim, and an automatic ``CYCLES`` Toon BSDF
-  fallback; plus legacy ``EEVEE_CEL`` and ``CYCLES_TOON``) on selected meshes. Character skin, garments, anime hair,
-  Hair Texture Studio v2 and Surface Effects use the same dual ``EEVEE`` (5.3 NPR) / ``CYCLES`` output architecture.
+  reusable ``AngeloNPRStylized`` v2 Material Lighting node group with per-light diffuse/glossy evaluation, stylized
+  ``ShadowRaycast``, warm shadow-terminator scatter, directional light-gated & ridge-safe rim, backlit wrap, and an
+  automatic ``CYCLES`` Toon BSDF fallback; plus ``TOUMEIKAN`` translucent anime film look across EEVEE Next and Cycles,
+  and legacy ``EEVEE_CEL`` / ``CYCLES_TOON``) on selected meshes. Character skin, garments, anime hair (including
+  ``stylized_hair_highlight`` ``TOUMEIKAN_POM`` parallax luster + bang-tip skin bleed), 3-elevation RGB
+  ``anime_face_sdf_shader``, Hair Texture Studio v2 and Surface Effects use the same dual ``EEVEE`` (5.3 NPR) /
+  ``CYCLES`` output architecture.
 * ``angelo.anime_outline``: Adds an inverted-hull Solidify outline with backface-culled ink material (``Thin``,
   ``Medium``, ``Bold``). Works identically in EEVEE and Cycles.
-* ``angelo.anime_face_normals``: Transfers smooth ellipsoidal proxy normals onto selected meshes (live ``DATA_TRANSFER``
-  modifier or baked custom split normals).
+* ``angelo.anime_face_normals``: Smooths face and hair shading with ellipsoidal normals via live ``DATA_TRANSFER``,
+  deformation-immune ``BONE_RADIAL`` Geometry Nodes (``Angelo_BoneRadialNormals_GN`` anchored to the posed ``Head``
+  bone + ``angelo_smooth_normal`` ``CORNER`` attribute for ridge-safe rim), or baked custom split normals.
 * ``angelo.anime_lineart``: Creates a Grease Pencil v3 ``LINEART`` ink pass for the active mesh.
 * ``angelo.anime_hair_strand``: Adds a tapered stylized anime hair strand near the active mesh or 3D cursor.
 * ``angelo.anime_lighting``: Creates or refreshes a crisp 3-point anime lighting rig aimed at the active mesh.
@@ -195,3 +201,12 @@ Known limits
   Workaround: run each slot-changing step (an outline, Face Shadow, cel shading, Remove Unused Slots, a modifier
   apply, a join) in its own program, then check the slot list before choosing slot numbers in the next one. After
   changing an outlined mesh's materials, run Outline again (same modifier name) in a program of its own, last.
+
+Art-Traced Parametric 2D Face Curves & Idol Pupil Shapes
+========================================================
+
+``anime_eye_kit`` accepts ``face_curve_preset`` (``NONE`` | ``IDOL_STAR`` | ``SHARP_CAT`` | ``SOFT_SHOJO`` |
+``COOL_ALMOND``), custom millimeter ``face_curves_mm`` polylines (lashes, creases, brows, nose lines, mouths, blush
+arcs), and geometric ``pupil_shape`` overlays (``CIRCLE`` | ``STAR`` | ``HEART`` | ``DIAMOND``). Generated face curves
+project cleanly onto the head surface and bind via exact barycentric Darboux anchors so they stay seated at
+``0.00 mm`` drift across coupled ``char_proportion_sculpt`` edits.

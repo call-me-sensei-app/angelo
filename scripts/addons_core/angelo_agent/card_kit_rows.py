@@ -5,8 +5,10 @@
 its label wraps under itself when wider than its column (a long translation at a large interface scale)."""
 
 from . import ui_tokens as tk
+from .card_kit_rhythm import disclosure_flow, flow
 
 
+@flow("control")
 def checkbox(b, action, value, label, checked, size=13.5, enabled=True, x=None, width=None, whole=False):
     """``x``/``width``: a column of the card (default the whole inner width), e.g. a grid of two. ``whole``: ticking it
     accepts what its label says (a licence), so it is clickable only while the box and every label line are in view
@@ -37,6 +39,7 @@ def covers(b, action, value):
             b.whole_only[(a, v)] = max(h, b.y - y)
 
 
+@disclosure_flow
 def disclosure(b, action, label, expanded, size=13.5):
     """A chevron and its label, wrapped under itself when wider than the card (a long translation at 4x)."""
     s, line_h = b.s, size * b.s * 1.7

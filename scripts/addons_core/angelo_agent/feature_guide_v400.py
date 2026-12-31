@@ -4,6 +4,7 @@
 
 from .feature_guide_types import H, Guide
 from .feature_guide_v400_ext import V400_EXT_GUIDES
+from .feature_guide_v410 import V410_GUIDES
 
 V400_GUIDES = (
     Guide(
@@ -39,21 +40,29 @@ V400_GUIDES = (
     ),
     Guide(
         "puppet_25d",
-        "2.5D Layered Puppet, Hybrid Head & Camera-Driven 2D-Look Cheats",
+        "2.5D Layered Puppet, Hybrid Head, 2D-Look Cheats & Wide-Angle Camera Flattening",
         "3D-native 2.5D anime puppet & hybrid 3D+2D studio (zero proprietary Live2D SDK required): decomposes single "
         "portraits or imports/exports pure-Python Unicode layered .psd files, builds concentric curved Z-stratified "
         "cutout cards with dynamic sclera-anchored eye-iris clipping, spherical-shell Head-Turn FFD + core ARKit-named "
         "facial expression keys, spring hair bones, upright 2.5D-head-on-3D-body attachment (neck collar bridge + "
-        "glTF-excluded 3D shadow proxy), and full-360° camera-driven 2D-look corrective shape keys running natively "
-        "in C Simple Expressions (+ Unity/Godot/Three.js/Unreal scripts).",
+        "glTF-excluded 3D shadow proxy), full-360° camera-driven 2D-look corrective shape keys in C Simple "
+        "Expressions, AND dynamic 360° Camera-Axis Perspective Flattening (Guilty Gear wide-angle distortion "
+        "correction via compiled Blender 5.3 Geometry Nodes Angelo_CameraFlatten_GN: compresses head+hair with "
+        "smooth neck/collar masking or whole body along the live active camera's view axis with Auto-FOV telephoto "
+        "equivalence, multi-mesh hair/eye lockstep, bit-exact CORNER shading normal preservation, instant Before/After "
+        "toggle & MIT Unity/UE5/Godot/Three.js vertex shaders).",
         "Chat bar §1 > Create > Render > Anime & Stylized (2.5D Puppet and 2D-Look 3D tabs); F3 > Anime & Stylized.",
         "angelo_scene_program operation puppet_25d_ops with operation INSPECT|DECOMPOSE_IMAGE|BUILD_PUPPET|"
-        "ATTACH_TO_BODY|SETUP_3D_VIEW_CHEAT|SET_PARAMS|BAKE_TURN_PREVIEW|EXPORT_PSD|EXPORT_ENGINE_SCRIPTS|REMOVE. "
+        "ATTACH_TO_BODY|SETUP_3D_VIEW_CHEAT|SETUP_CAMERA_FLATTEN|TOGGLE_CAMERA_FLATTEN|SET_PARAMS|"
+        "BAKE_TURN_PREVIEW|EXPORT_PSD|EXPORT_ENGINE_SCRIPTS|REMOVE. "
         "Use BUILD_PUPPET (from psd_path, image_path, layers_dir, or preset ANIME_PORTRAIT/CHIBI_PUPPET/HYBRID_HEAD_ONLY) "
         "for a 2.5D rigged character; ATTACH_TO_BODY for an upright 2.5D head on a 3D body or armature; "
         "SETUP_3D_VIEW_CHEAT on any real 3D anime head or full-body character for full-360° camera-driven 2D-look "
-        "cheats (tracking the active scene camera in C, safe for cast shadows & reflections); EXPORT_PSD for Live2D "
-        "Cubism/Spine/Inochi2D; and EXPORT_ENGINE_SCRIPTS for Unity/Godot/Three.js/Unreal.",
+        "cheats; SETUP_CAMERA_FLATTEN (flatten_mode=AUTO_FOV|MANUAL, target_focal_mm=85, region_mode=HEAD|WHOLE|"
+        "CUSTOM_VGROUP, axis_mode=CAMERA_Z|TO_CAMERA, auto_link_parts=True, preserve_normals=True) to eliminate "
+        "wide-angle facial distortion in real time across head+hair+eyes; TOGGLE_CAMERA_FLATTEN for instant Before/"
+        "After comparison; EXPORT_PSD for Live2D Cubism/Spine/Inochi2D; and EXPORT_ENGINE_SCRIPTS for Unity/Godot/"
+        "Three.js/Unreal scripts & MIT camera-flatten vertex shaders.",
         paths=(("Create", "Render", "Anime & Stylized"),),
         examples=(
             {
@@ -67,7 +76,7 @@ V400_GUIDES = (
                 "operation": {
                     "kind": "puppet_25d_ops",
                     "target": H,
-                    "parameters": {"operation": "SETUP_3D_VIEW_CHEAT", "style": "ANIME_2D", "strength": 1.0},
+                    "parameters": {"operation": "SETUP_CAMERA_FLATTEN", "flatten_mode": "AUTO_FOV", "target_focal_mm": 85.0, "region_mode": "HEAD"},
                 }
             },
         ),
@@ -76,7 +85,8 @@ V400_GUIDES = (
         heading="2.5D Layered Puppet & 2D-Look Anime",
         requires=("angelo.anime_card",),
         suggest="The person asks about Live2D, Live2D Euclid, 2.5D puppets, layered PSD character rigs, attaching a "
-                "2D/2.5D head to a 3D body, or camera-driven 2D-look cheats on 3D anime characters.",
+                "2D/2.5D head to a 3D body, Guilty Gear wide-angle perspective flattening / uso-parse face distortion "
+                "correction, or camera-driven 2D-look cheats on 3D anime characters.",
     ),
     Guide(
         "gsplat_rig",
@@ -192,9 +202,10 @@ V400_GUIDES = (
         "Motion Video Reference Deck (MoveSpirit-grade multi-clip video grid, sync & draw-over)",
         "Cross-platform (macOS/Windows/Linux) multi-clip video and image reference deck hosted inside Animator Pack: "
         "organizes tabbed 1X1/2X1/2X2/3X3 reference boards with tag filtering, timeline-synced or independent playback "
-        "(REAL_TIME / FRAME_FOR_FRAME, speed, in/out loops, H/V flip, zoom/pan), frame-bound & onion-skinned draw-over "
-        "annotations (FREEHAND, LINE, ARROW, ARC, TRAJECTORY), passive 2D GPU viewport deck, and headless CONTACT_SHEET "
-        "(in-memory Image readable via angelo_view) & EXPORT_FRAMES.",
+        "(REAL_TIME / FRAME_FOR_FRAME, speed, in/out A-B scrub strip, H/V flip, Rec.709 grayscale, composition & "
+        "balance plumb guides, zoom/pan, hover hotkeys), frame-bound & onion-skinned draw-over annotations "
+        "(FREEHAND, LINE, ARROW, ARC, TRAJECTORY, TEXT beat notes), passive 2D GPU viewport deck, and headless "
+        "CONTACT_SHEET (in-memory Image readable via angelo_view) & EXPORT_FRAMES.",
         "Chat bar §1 > Rig > Animator Pack (Trails / Ref Deck tab); F3 > Animator Pack.",
         "angelo_scene_program operation motion_ref_deck_ops with operation INSPECT|BOARD_EDIT|CLIP_ADD|CLIP_SET|"
         "CLIP_REMOVE|PLAYBACK_SET|ANNOTATE|CONTACT_SHEET|EXPORT_FRAMES; or bpy.ops.angelo.motion_ref_deck_overlay / "
@@ -207,6 +218,13 @@ V400_GUIDES = (
                     "kind": "motion_ref_deck_ops",
                     "target": H,
                     "parameters": {"operation": "INSPECT"},
+                }
+            },
+            {
+                "operation": {
+                    "kind": "motion_ref_deck_ops",
+                    "target": H,
+                    "parameters": {"operation": "CLIP_SET", "clip_id": "clip_1", "grayscale": True, "guide_mode": "PLUMB_LINE", "plumb_x": 0.5},
                 }
             },
             {
@@ -367,20 +385,18 @@ V400_GUIDES = (
         "body_jiggle",
         "Body Jiggle (Breast & Butt Soft-Tissue Secondary Motion)",
         "One-click anatomically grounded breast and butt jiggle physics (cross-platform macOS/Windows/Linux, zero "
-        "Python per-frame handlers, deterministic scrubbing & Cycles/EEVEE motion blur): closed-form damped harmonic "
-        "oscillator with exact periodic loops, cut clamping, bind-pose gravity compensation, asymmetric ribcage/pelvis/"
-        "cleavage soft limits, coupled tilt + volume-preserving squash-and-stretch, and Flesh coexistence. Ships dual "
-        "unified modes: MESH mode (default AUTO; zero rig/weight edits via bone-parented Empties + compiled Geometry "
-        "Nodes local-frame deformer keeping body and garments in lockstep) and BONE mode (reuses existing Rigify/VRM/"
-        "VRoid/MMD/DAZ/CC4 bones or injects leaf bones with zero-drift anchor weight stealing, 4-bone cap, Blender 5.3 "
-        "Action OFFSET-layer baking, and runtime export to VRM 1.0, VRChat PhysBone v1.1, Godot 4.6+ SpringBoneSimulator3D, "
-        "and experimental Unreal 5 AnimDynamics/KawaiiPhysics).",
+        "Python per-frame handlers, deterministic scrubbing & Cycles/EEVEE motion blur): anisotropic piecewise damped "
+        "oscillator with exact periodic loops, cut clamping, gravity compensation, asymmetric ribcage/pelvis/cleavage "
+        "limits, multi-axis volume-preserving squash-and-stretch, and Flesh coexistence. Three modes: MESH (default "
+        "AUTO; zero rig edits via Empties + Geometry Nodes keeping fitted garments in lockstep), BONE (reuses Rigify/"
+        "VRM/VRoid/MMD/DAZ/CC4 bones or injects zero-drift leaf bones, Action OFFSET-layer baking, and VRM 1.0/VRChat/"
+        "Godot 4.6+/UE5 export), and COUPLED_IPC (two-way Exact IPC frictional contact between volumetric FLESH_TISSUE "
+        "and loose/multi-zone garments on Metal/CUDA/CPU with free neckline draping and gap/cushioning telemetry).",
         "Chat bar §1 (Body Jiggle tab); View > Angelo > Rig > Set Up Body Jiggle; F3 > Set Up Body Jiggle.",
-        "angelo_scene_program operation body_jiggle_ops with operation INSPECT|SETUP|UPDATE|ADJUST_REGIONS|TEST_BOUNCE|"
-        "EXPORT_PHYSICS|REMOVE. Use INSPECT or TEST_BOUNCE read-only first; SETUP with mode='AUTO' (safe MESH mode) "
-        "or mode='BONE' (for VRM/VRChat/Godot/Unreal runtime springs), preset=FIRM|NATURAL|SOFT|STYLIZED, "
-        "support=NONE|LIGHT|FITTED|TIGHT, amount=0..2, loop=True/False; ADJUST_REGIONS with region_overrides; "
-        "EXPORT_PHYSICS (export_target=VRM|VRCHAT|GODOT|UNREAL|ALL, export_mode=RUNTIME|BAKED); REMOVE restores exact original weights.",
+        "angelo_scene_program body_jiggle_ops: INSPECT|SETUP|UPDATE|ADJUST_REGIONS|TEST_BOUNCE|EXPORT_PHYSICS|REMOVE. "
+        "SETUP mode='AUTO' (MESH), 'BONE' (engine runtime export), or 'COUPLED_IPC' (cloth_fabric, fabric_zone_mode="
+        "UNIFORM|ANATOMICAL, fabric_zones, ipc_substeps), preset=FIRM|NATURAL|SOFT|STYLIZED, support=NONE|LIGHT|FITTED|"
+        "TIGHT, amount=0..2, loop=True/False; EXPORT_PHYSICS (VRM|VRCHAT|GODOT|UNREAL|ALL, RUNTIME|BAKED); REMOVE restores weights.",
         paths=(("Rig", "Animator Pack"),),
         examples=(
             {
@@ -467,15 +483,12 @@ V400_GUIDES = (
         paths=(("Model", "Foliage Studio"),),
         examples=(
             {"operation": {"kind": "treegen_studio", "target": H, "parameters": {"operation": "CATALOG", "query": "Oak", "kind": "tree"}}},
-            {"operation": {"kind": "treegen_studio", "target": H,
-                           "parameters": {"operation": "GROW_PLANT", "species": "English Oak", "height": 11.0, "habit": "old", "add_lods": True}}},
+            {"operation": {"kind": "treegen_studio", "target": H, "parameters": {"operation": "GROW_PLANT", "species": "English Oak", "height": 11.0, "habit": "old", "add_lods": True}}},
         ),
-        menu=("foliage_studio",),
-        doc="scatter",
-        heading="TreeGen Native Botany",
-        requires=("angelo.foliage_studio", "angelo.treegen_grow"),
+        menu=("foliage_studio",), doc="scatter", heading="TreeGen Native Botany", requires=("angelo.foliage_studio", "angelo.treegen_grow"),
         suggest="The person wants procedural realistic or stylized trees, shrubs, flowers, ferns, crops, grasses, "
                 "fungi, rocks, ground turf, tiling soil, ocean wave PBR, or to import a TreeGen/ProcThreeTree .treegen recipe.",
     ),
     *V400_EXT_GUIDES,
+    *V410_GUIDES,
 )

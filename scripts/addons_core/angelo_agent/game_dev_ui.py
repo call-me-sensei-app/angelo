@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Dedicated Game Dev Studio Blender operator and backend adapter (Cage Bake, UV, LOD, Hulls, Preflight & Live Link)."""
 
+import json
+
 import bpy
 
 from . import (
@@ -242,6 +244,48 @@ class _GameDevSource:
                 else:
                     title = iface_("Exported {n} shader bundle files to {folder}.", n=int(m.get("emitted_files_total", 0)), folder=str(m.get("output_dir") or out_dir))
                 return (True, ("warn" if warn_body else "success"), title, warn_body)
+
+            if action in {"ld_spawn_dummy", "ld_create_shape", "ld_check_traversal", "ld_sync_booleans",
+                          "ld_apply_grid", "ld_place_marker", "ld_toggle_walkability"}:
+                from .studios.level_blockout import ops as ld_ops
+                if action == "ld_check_traversal":
+                    scene = ctx.scene
+                    stairs_obj = next(
+                        (o for o in scene.objects if o.type == "MESH" and ("Stairs" in o.name or o.get("angelo_ld_shape"))),
+                        None,
+                    )
+                    if stairs_obj is not None:
+                        loc = stairs_obj.matrix_world.translation
+                        pa = [float(loc.x), float(loc.y), float(loc.z)]
+                        pb = [float(loc.x), float(loc.y + max(1.0, float(stairs_obj.dimensions.y))),
+                              float(loc.z + max(0.3, float(stairs_obj.dimensions.z)))]
+                    else:
+                        pa, pb = [0.0, 0.0, 0.0], [1.5, 0.0, 0.35]
+                    res = ld_ops.apply_level_blockout_ops(ctx, {
+                        "kind": "level_blockout_ops",
+                        "parameters": {
+                            "action": "CHECK_TRAVERSAL",
+                            "point_a": pa,
+                            "point_b": pb,
+                            "continuous_surface": True,
+                            "player_profile": "FPS_STANDARD",
+                        },
+                    })
+                    verdict = str(res.get("verdict") or "WALKABLE")
+                    scene["angelo_ld_last_traversal"] = json.dumps({"verdict": verdict, "point_a": pa, "point_b": pb})
+                    return (True, "success", iface_("Traversal check: {verdict}", verdict=verdict), "")
+                act_map = {
+                    "ld_spawn_dummy": {"action": "SPAWN_SCALE_DUMMY", "name": "Angelo_LD_ScaleDummy"},
+                    "ld_create_shape": {"action": "CREATE_SHAPE", "shape": "STAIRS_STRAIGHT", "name": "Angelo_LD_Stairs"},
+                    "ld_sync_booleans": {"action": "SYNC_BOOLEANS"},
+                    "ld_apply_grid": {"action": "APPLY_GRID_MATERIAL", "target": mesh.name if mesh else None, "category": "FLOOR"},
+                    "ld_place_marker": {"action": "PLACE_MARKER", "marker_type": "PLAYER_SPAWN", "name": "Angelo_LD_PlayerSpawn"},
+                    "ld_toggle_walkability": {"action": "TOGGLE_OVERLAY", "overlay_mode": "WALKABILITY"},
+                }
+                base_p = {"location": [0.0, 0.0, 0.0], "player_profile": "FPS_STANDARD", **act_map[action]}
+                ld_ops.apply_level_blockout_ops(ctx, {"kind": "level_blockout_ops", "parameters": base_p})
+                card_ctx.push_undo(iface_(TITLE))
+                return (True, "success", iface_("Level Blockout: {act} complete.", act=base_p["action"]), "")
 
             if mesh is None:
                 return (False, "warn", rpt_(_MSG_NO_SEL), "")
@@ -625,8 +669,11 @@ CLASSES = (ANGELO_OT_game_dev_card,)
 
 
 def register():
+    from .studios.level_blockout import booleans as ld_bool, viewport as ld_vp
     for cls in CLASSES:
         bpy.utils.register_class(cls)
+    ld_bool.register()
+    ld_vp.register()
     chat_destinations.register(chat_destinations.Feature(
         "game_dev", TITLE, WHY, glyph=GLYPH, order=68,
         operator="angelo.game_dev_card", owner="game_dev_ui", opens="card",
@@ -634,7 +681,10 @@ def register():
 
 
 def unregister():
+    from .studios.level_blockout import booleans as ld_bool, viewport as ld_vp
     clear_session_auth_token()
+    ld_vp.unregister()
+    ld_bool.unregister()
     chat_destinations.unregister("game_dev")
     if card_host.is_active(card_mod.KIND):
         card_host.close("done")

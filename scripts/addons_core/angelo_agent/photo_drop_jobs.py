@@ -171,32 +171,33 @@ def _draw():
         return
     import gpu
     from bpy_extras import view3d_utils
-    from . import card_kit as kit, chat_view, studio
+    from . import card_kit as kit, chat_view, studio, ui_tokens
     from .photo_drop_card import marker
     context = bpy.context
     scene, region, rv3d = context.scene, context.region, context.region_data
     if scene is None or region is None or rv3d is None:
         return
     library, scale = studio.library(), context.preferences.system.ui_scale
-    for placement in list(_pending.values()):
-        if placement.scene_uid != scene.session_uid:
-            continue
-        text = label(placement, library.assets.get(placement.asset_id))
-        spot = view3d_utils.location_3d_to_region_2d(region, rv3d, Vector(placement.point))
-        if not text or spot is None:
-            continue
-        x, y = spot
-        gpu.state.blend_set('ALPHA')
-        for op in marker(x, y, scale):
-            if op[0] == "shape":
-                chat_view.shape(*op[1], op[2], op[3])
-            else:
-                op[1](op[2])
-        size, pad = 12 * scale, 10 * scale
-        width = chat_view.measure(text, size) + 2 * pad
-        left, height = x + 22 * scale, 26 * scale
-        chat_view.shape(left, y - height / 2, width, height, kit.CARD, height / 2)
-        chat_view.text(text, left + pad, y - 0.36 * size, size, kit.TEXT)
+    with ui_tokens.themed():
+        for placement in list(_pending.values()):
+            if placement.scene_uid != scene.session_uid:
+                continue
+            text = label(placement, library.assets.get(placement.asset_id))
+            spot = view3d_utils.location_3d_to_region_2d(region, rv3d, Vector(placement.point))
+            if not text or spot is None:
+                continue
+            x, y = spot
+            gpu.state.blend_set('ALPHA')
+            for op in marker(x, y, scale):
+                if op[0] == "shape":
+                    chat_view.shape(*op[1], op[2], op[3])
+                else:
+                    op[1](op[2])
+            size, pad = 12 * scale, 10 * scale
+            width = chat_view.measure(text, size) + 2 * pad
+            left, height = x + 22 * scale, 26 * scale
+            chat_view.shape(left, y - height / 2, width, height, kit.CARD, height / 2)
+            chat_view.text(text, left + pad, y - 0.36 * size, size, kit.TEXT)
     gpu.state.blend_set('NONE')
 
 

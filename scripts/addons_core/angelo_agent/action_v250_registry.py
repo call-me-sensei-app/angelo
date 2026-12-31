@@ -61,6 +61,7 @@ V250_MUTATIONS = {
 
 V250_CREATES = {
     **_garm.GARMENT_STUDIO_CREATES,
+    "garment_procedural_shell": ["object", "mesh", "material"],
     **_takes.TAKES_CREATES,
     **_lmix.LIGHT_MIXER_CREATES,
     **_apack.ANIMATOR_PACK_CREATES,
@@ -156,10 +157,16 @@ def v250_read_only_target(operation):
         return op_mode in ("INSPECT", "BUILD_STUDIO_DONOR")
     if kind == "anim_leg_antipop":
         op_mode = str((operation.get("parameters") or {}).get("operation", "APPLY")).upper()
-        return op_mode == "INSPECT"
+        return op_mode in ("INSPECT", "LIVE_SOFT_IK_INSPECT")
     if kind == "anim_motion_tools":
         op_mode = str((operation.get("parameters") or {}).get("operation", "")).upper()
         return op_mode in ("SELECTION_SET_INSPECT", "PATH_INSPECT", "MULTI_PIVOT_INSPECT")
+    if kind == "deformable_physics_sim":
+        op_mode = str((operation.get("parameters") or {}).get("operation", "SIMULATE_TIMELINE")).upper()
+        return op_mode in ("INSPECT_IPC", "INSPECT_SWEEP", "CHECK_FIT_SLIDE")
+    if kind == "garment_procedural_shell":
+        op_mode = str((operation.get("parameters") or {}).get("operation", "")).upper()
+        return op_mode in ("YARN_WEAVE_INSPECT", "COSTUME_TRIM_INSPECT", "FINISHED_VIEW_INSPECT")
     return False
 
 

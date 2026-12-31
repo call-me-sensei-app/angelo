@@ -64,7 +64,7 @@ RANGES = {"latitude": (-90.0, 90.0), "longitude": (-180.0, 180.0), "utc_offset":
           "north": (-360.0, 360.0), "clouds": (0.0, 1.0), "visibility": (0.02, 300.0), "haze_height": (1.0, 20000.0),
           "cloud_altitude": (100.0, 15000.0), "cloud_scale": (10.0, 20000.0), "wind": (0.0, 100.0),
           "sun_intensity": (0.0, 100.0), "strength": (0.0, 100.0), "moonlight": (-10.0, 10.0),
-          "aerosols": (0.0, 10.0)}
+          "aerosols": (0.0, 10.0), "ice_halo": (0.0, 1.0)}
 
 
 class SkyError(ValueError):
@@ -333,6 +333,8 @@ def weather_fields(values):
             request[name] = values[name]
     if values.get("limb_darkening", -1.0) >= 0:
         request["limb_darkening"] = values["limb_darkening"]
+    if values.get("ice_halo", 0.0) > 0:
+        request["ice_halo"] = values["ice_halo"]
     return request
 
 
@@ -362,7 +364,7 @@ def resolve(request, today=None):
     unknown = set(request) - {"place", "date", "time", "moment", "sun", "north", "clouds", "haze", "visibility",
                               "haze_height", "cloud_altitude", "cloud_scale", "wind", "sun_intensity", "strength",
                               "night", "moonlight", "animate", "aerosols", "star", "sun_temperature",
-                              "sun_irradiance", "limb_darkening"}
+                              "sun_irradiance", "limb_darkening", "ice_halo"}
     if unknown:
         raise SkyError("unknown fields: %s" % ", ".join(sorted(unknown)))
     if "time" in request and "moment" in request:
@@ -413,7 +415,7 @@ def resolve(request, today=None):
     result["haze"] = haze(request.get("haze"), request.get("visibility"), request.get("haze_height"))
     for name, default in (("cloud_altitude", CLOUD_ALTITUDE), ("cloud_scale", CLOUD_SCALE), ("wind", 0.0),
                           ("sun_intensity", 1.0), ("strength", DAYLIGHT_STRENGTH), ("moonlight", 0.0),
-                          ("aerosols", 1.0)):
+                          ("aerosols", 1.0), ("ice_halo", 0.0)):
         result[name] = check_range(name, request.get(name, default))
     result["star"] = sky_star.resolve(dict(request, sun_intensity=result["sun_intensity"]), SkyError)
     if request.get("night", "AUTO") not in ("AUTO", "OFF"):

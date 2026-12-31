@@ -389,6 +389,11 @@ class NODE_MT_shader_node_texture_base(node_add_menu.NodeMenu):
     def draw(self, _context):
         layout = self.layout
 
+        self.node_operator(layout, "ShaderNodeTexAngeloSolid")
+        self.node_operator(layout, "ShaderNodeTexAngeloEarth")
+        self.node_operator(layout, "ShaderNodeTexAngeloSnow")
+        self.node_operator(layout, "ShaderNodeTexAngeloCloth")
+        self.node_operator(layout, "ShaderNodeTexAngeloScratches")
         self.node_operator(layout, "ShaderNodeTexBrick")
         self.node_operator(layout, "ShaderNodeTexChecker")
         self.node_operator(layout, "ShaderNodeTexEnvironment")

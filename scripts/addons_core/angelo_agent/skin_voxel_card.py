@@ -4,7 +4,7 @@
 
 from dataclasses import dataclass
 
-from . import card_fold, card_keep_clear as keep, card_kit as kit, studio_card_controls as ctrl
+from . import card_fold, card_keep_clear as keep, card_kit as kit, skin_voxel_transfer_tab as wt_tab, studio_card_controls as ctrl
 from .studios.twist_corrective.ramp_math import predicted_radius_retention
 from .ui_text import iface_, is_rtl, join, language, n_, plural_
 
@@ -26,8 +26,8 @@ INIT_BTN = n_("Init / Bake Layers")
 MIRROR_BTN = n_("Mirror X")
 CACHE_BTN = n_("Warm Playback Cache")
 TAB_BIND = n_("Bind & Cache")
-TAB_TWIST = n_("Twist & Correctives")
-TABS = (("bind", TAB_BIND), ("twist_corrective", TAB_TWIST))
+TAB_TWIST = n_("Twist & Corr.")
+TABS = (("bind", TAB_BIND), ("weight_transfer", wt_tab.TAB_TRANSFER), ("twist_corrective", TAB_TWIST))
 
 TC_LIMB_LABEL = n_("Target Limbs")
 TC_OPTS_SECTION = n_("Twist Options (Mode, Basis, Angle, Naming)")
@@ -76,11 +76,12 @@ TC_REMOVE_SCOPE_CHOICES = (
 )
 SLIDER_SPECS = {
     "falloff": ("falloff", 1.0, 10.0, 0.5),
-    "max_influences": ("max_influences", 1, 8, 1),
+    "max_influences": ("max_influences", 0, 8, 1),
     "cache_step": ("cache_step", 1, 4, 1),
     "twist_count": ("twist_count", 2, 6, 1),
     "tc_design_twist": ("tc_design_twist", 30, 150, 5),
     "corr_strength": ("corr_strength", 0.2, 2.0, 0.1),
+    **wt_tab.WT_SLIDER_SPECS,
 }
 CHIP_DONE, CHIP_WARN, CHIP_PREVIEW = "done", "needs_you", "preview"  # i18n: ui_kit_status chip kinds
 INFO_KIND, WARN_KIND, ERROR_KIND, SUCCESS_KIND = "info", "warn", "error", "success"  # i18n: ui_kit_status notice kinds
@@ -106,6 +107,12 @@ class Snapshot:
     existing_chain_count: int = 0
     has_action: bool = False
     skinned_mesh_count: int = 0
+    wt_source_name: str = ""
+    wt_target_name: str = ""
+    wt_target_count: int = 0
+    wt_target_vgroups: tuple = ()
+    wt_native_eigen: bool = True
+    wt_source_weighted: bool = True
 
 
 class SkinVoxelCard(kit.BaseCard):
@@ -113,6 +120,7 @@ class SkinVoxelCard(kit.BaseCard):
     drag_action = "move"
     scene_actions = frozenset({
         "voxel_bind", "init_bake", "mirror_x", "warm_cache",
+        "wt_transfer", "wt_paint_mask", "wt_inspect_wp",
         "tc_diagnose", "tc_build_twist", "tc_smooth_ramp", "tc_build_correctives",
         "tc_validate", "tc_bake", "tc_remove", "tc_remove_confirm",
     })
@@ -141,6 +149,7 @@ class SkinVoxelCard(kit.BaseCard):
         self.confirm_remove = False
         self.twist_count = 3
         self.corr_strength = 1.0
+        wt_tab.init_transfer_state(self)
         self.open_choice = None
         self.status = None
         self.error = ""
@@ -151,7 +160,12 @@ class SkinVoxelCard(kit.BaseCard):
 
     def select_target_tab(self, target_tab):
         tok = str(target_tab or "").strip().lower()
-        self.active_tab = "twist_corrective" if tok in ("twist_corrective", "twist", "correctives") else "bind"
+        if tok in ("twist_corrective", "twist", "correctives"):
+            self.active_tab = "twist_corrective"
+        elif tok in ("weight_transfer", "transfer", "weights", "inpaint"):
+            self.active_tab = "weight_transfer"
+        else:
+            self.active_tab = "bind"
         self.open_choice = None
         self.confirm_remove = False
         self._version += 1
@@ -174,6 +188,7 @@ class SkinVoxelCard(kit.BaseCard):
             self.tc_adopt_existing, self.tc_ring_snap, self.tc_preset, self.tc_remove_scope,
             self.tc_design_twist, self.tc_opts_open, self.tc_corr_open,
             self.confirm_remove, self.twist_count, self.corr_strength,
+            wt_tab.transfer_version_tuple(self, snap),
             self.open_choice, self.status, self.error,
             self.fold.folded, SESSION["anchor"], self._version, language(),
         )
@@ -211,38 +226,43 @@ class SkinVoxelCard(kit.BaseCard):
         b.y = b.header_bottom + 4 * b.s
         has_both = bool(snap.mesh_name and snap.armature_name)
         has_arm = bool(snap.armature_name)
-        chips = []
-        if has_both:
-            extra = max(0, int(snap.skinned_mesh_count) - 1)
-            lbl = (
-                iface_(CHIP_BOUND_MULTI, mesh=snap.mesh_name, extra=extra, arm=snap.armature_name)
-                if extra > 0
-                else iface_(CHIP_BOUND, mesh=snap.mesh_name, arm=snap.armature_name)
-            )
-            chips.append((CHIP_DONE, lbl))
-        elif has_arm and self.active_tab == "twist_corrective":
-            chips.append((CHIP_PREVIEW, iface_(CHIP_ARM_ONLY, arm=snap.armature_name)))
+        if self.active_tab == "weight_transfer":
+            chips = wt_tab.build_transfer_chips(snap, CHIP_DONE, CHIP_WARN, CHIP_PREVIEW)
         else:
-            chips.append((CHIP_WARN, iface_(CHIP_NO_RIG)))
-
-        if self.active_tab == "twist_corrective":
-            deg = int(round(self.tc_design_twist))
-            pred_pct = predicted_radius_retention(float(deg), int(self.twist_count)) * 100.0
-            chips.append((CHIP_DONE if pred_pct >= 96.5 else CHIP_WARN, iface_(CHIP_LBS, pct=f"{pred_pct:.1f}", deg=deg)))
-            tc_parts = []
-            if snap.twist_bone_count > 0:
-                tc_parts.append(plural_(snap.twist_bone_count, "{count} twist", "{count} twists"))
-            if snap.corrective_bone_count > 0:
-                tc_parts.append(plural_(snap.corrective_bone_count, "{count} corr", "{count} corr"))
-            if tc_parts:
-                chips.append((CHIP_DONE, join(tc_parts, " \u00b7 ")))
-        else:
-            chips.append((CHIP_DONE, plural_(snap.layer_count, "{count} weight layer", "{count} weight layers")))
+            chips = []
+            if has_both:
+                extra = max(0, int(snap.skinned_mesh_count) - 1)
+                lbl = (
+                    iface_(CHIP_BOUND_MULTI, mesh=snap.mesh_name, extra=extra, arm=snap.armature_name)
+                    if extra > 0
+                    else iface_(CHIP_BOUND, mesh=snap.mesh_name, arm=snap.armature_name)
+                )
+                chips.append((CHIP_DONE, lbl))
+            elif has_arm and self.active_tab == "twist_corrective":
+                chips.append((CHIP_PREVIEW, iface_(CHIP_ARM_ONLY, arm=snap.armature_name)))
+            else:
+                chips.append((CHIP_WARN, iface_(CHIP_NO_RIG)))
+            if self.active_tab == "twist_corrective":
+                deg = int(round(self.tc_design_twist))
+                pred_pct = predicted_radius_retention(float(deg), int(self.twist_count)) * 100.0
+                chips.append((CHIP_DONE if pred_pct >= 96.5 else CHIP_WARN, iface_(CHIP_LBS, pct=f"{pred_pct:.1f}", deg=deg)))
+                tc_parts = []
+                if snap.twist_bone_count > 0:
+                    tc_parts.append(plural_(snap.twist_bone_count, "{count} twist", "{count} twists"))
+                if snap.corrective_bone_count > 0:
+                    tc_parts.append(plural_(snap.corrective_bone_count, "{count} corr", "{count} corr"))
+                if tc_parts:
+                    chips.append((CHIP_DONE, join(tc_parts, " \u00b7 ")))
+            else:
+                chips.append((CHIP_DONE, plural_(snap.layer_count, "{count} weight layer", "{count} weight layers")))
         b.chips(chips, gap=6)
         b.gap(4)
         b.segmented("tab", [(k, iface_(l)) for k, l in TABS], self.active_tab, width=b.inner)
         b.gap(4)
-        sub_txt = SUBTITLE_TWIST if self.active_tab == "twist_corrective" else SUBTITLE_BIND
+        sub_txt = (
+            SUBTITLE_TWIST if self.active_tab == "twist_corrective"
+            else (wt_tab.SUBTITLE_TRANSFER if self.active_tab == "weight_transfer" else SUBTITLE_BIND)
+        )
         b.paragraph(iface_(sub_txt), 11.5, kit.MUTED, leading=1.2)
         b.gap(4)
         if self.error:
@@ -255,6 +275,8 @@ class SkinVoxelCard(kit.BaseCard):
 
         if self.active_tab == "twist_corrective":
             self._build_twist_corrective(b, snap, has_arm, has_both)
+        elif self.active_tab == "weight_transfer":
+            wt_tab.build_transfer_tab(self, b, snap)
         else:
             self._build_bind_tab(b, snap, has_both)
 
@@ -404,6 +426,7 @@ class SkinVoxelCard(kit.BaseCard):
             "tc_remove_scope": self.tc_remove_scope,
             "twist_count": int(self.twist_count),
             "corr_strength": float(self.corr_strength),
+            **wt_tab.collect_transfer_params(self),
         }
 
     def act(self, action, value, host):
@@ -413,7 +436,7 @@ class SkinVoxelCard(kit.BaseCard):
             self.fold.toggle()
             SESSION["collapsed"] = self.fold.folded
         elif action == "tab":
-            if value in ("bind", "twist_corrective"):
+            if value in ("bind", "weight_transfer", "twist_corrective"):
                 self.active_tab = value
             self.open_choice, self.confirm_remove = None, False
         elif action == "tab_bind":
@@ -439,32 +462,19 @@ class SkinVoxelCard(kit.BaseCard):
         elif action == "toggle_tc_corr":
             self.tc_corr_open = not self.tc_corr_open
             self.open_choice, self.confirm_remove = None, False
-        elif action == "voxel_res":
-            self.voxel_res, self.open_choice, self.confirm_remove = value, None, False
-        elif action == "bind_mode":
-            self.bind_mode, self.open_choice, self.confirm_remove = value, None, False
-        elif action == "tc_limb":
-            self.tc_limb, self.open_choice, self.confirm_remove = value, None, False
-        elif action == "tc_mode":
-            self.tc_mode, self.open_choice, self.confirm_remove = value, None, False
-        elif action == "tc_basis":
-            self.tc_basis, self.open_choice, self.confirm_remove = value, None, False
-        elif action == "tc_naming":
-            self.tc_naming, self.open_choice, self.confirm_remove = value, None, False
-        elif action == "tc_preset":
-            self.tc_preset, self.open_choice, self.confirm_remove = value, None, False
+        elif action in ("voxel_res", "bind_mode", "tc_limb", "tc_mode", "tc_basis", "tc_naming", "tc_preset"):
+            setattr(self, action, value)
+            self.open_choice, self.confirm_remove = None, False
         elif action == "tc_remove_scope":
             # Changing remove scope inside the armed confirm panel keeps confirmation open with updated live counts!
             self.tc_remove_scope, self.open_choice = value, None
-        elif action == "toggle_bg_cache":
-            self.bg_cache = not self.bg_cache
+        elif action in ("toggle_bg_cache", "toggle_tc_adopt", "toggle_tc_ring_snap"):
+            attr = {"toggle_bg_cache": "bg_cache", "toggle_tc_adopt": "tc_adopt_existing",
+                    "toggle_tc_ring_snap": "tc_ring_snap"}[action]
+            setattr(self, attr, not getattr(self, attr))
             self.confirm_remove = False
-        elif action == "toggle_tc_adopt":
-            self.tc_adopt_existing = not self.tc_adopt_existing
-            self.confirm_remove = False
-        elif action == "toggle_tc_ring_snap":
-            self.tc_ring_snap = not self.tc_ring_snap
-            self.confirm_remove = False
+        elif wt_tab.handle_transfer_action(self, action, value):
+            pass
         elif ctrl.step_slider(self, action, value, SLIDER_SPECS):
             self.confirm_remove = False
         elif action in self.scene_actions:

@@ -252,7 +252,7 @@ class ShelvesMigratorCard(kit.BaseCard):
                 ("shelf_prev", None, iface_(PAGE_PREV_BTN), "secondary", s_page > 0),
                 ("shelf_next", None, iface_(PAGE_NEXT_BTN), "secondary", s_page + 1 < s_pages),
             ], align="left", height=24)
-            b.paragraph(iface_(PAGE_STATUS, page=s_page + 1, pages=s_pages), 11.5, kit.MUTED, leading=1.2)
+            b.caption(iface_(PAGE_STATUS, page=s_page + 1, pages=s_pages), 11.5)
 
         b.gap(4)
         if self.confirm_reset:
@@ -377,7 +377,7 @@ class ShelvesMigratorCard(kit.BaseCard):
                     ("migrator_prev", None, iface_(PAGE_PREV_BTN), "secondary", m_page > 0),
                     ("migrator_next", None, iface_(PAGE_NEXT_BTN), "secondary", m_page + 1 < m_pages),
                 ], align="left", height=24)
-                b.paragraph(iface_(PAGE_STATUS, page=m_page + 1, pages=m_pages), 11.5, kit.MUTED, leading=1.2)
+                b.caption(iface_(PAGE_STATUS, page=m_page + 1, pages=m_pages), 11.5)
 
         b.gap(8)
         b.buttons([("done", None, iface_(DONE), "secondary", True)])

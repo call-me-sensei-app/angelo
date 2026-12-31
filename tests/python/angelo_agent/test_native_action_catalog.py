@@ -145,14 +145,15 @@ class NativeActionCatalogTests(unittest.TestCase):
         # v4.0.0 Procedural Crowd Studio (+1 verb: crowd_studio_ops = 317 total).
         # v4.0.0 3D Painterly Brushstroke Studio (+1 verb: painterly_studio_ops = 318 total).
         # v4.0.0 Modular Procedural Rig, Layered Skinning, Shot Sculpt & Live Cage Studio (+1 verb: rig_anim_studio_ops = 319 total).
-        self.assertLess(len(encoded), 1230000)
+        # v4.1.0 Exact IPC + Jolt 5.6 + Weight Inpaint + Pose Gallery + Hair Guide Cage + Coupled Airflow/Tailor/Pipeline IR (+0 new verbs = 326 total).
+        self.assertLess(len(encoded), 1290000)
         from angelo_agent.action_catalog import action_index
         index = action_index()
         self.assertLess(len(json.dumps(index, allow_nan=False)), 56500)
         self.assertEqual([entry['kind'] for entry in index['actions']], list(ACTION_SCHEMAS))
-        self.assertEqual(len(discovery["actions"]), 319)
+        self.assertEqual(len(discovery["actions"]), 326)
         discovery['summary']['kinds'].clear()
-        self.assertEqual(len(CAPABILITIES["kinds"]), 319)
+        self.assertEqual(len(CAPABILITIES["kinds"]), 326)
         for kind in ACTION_SCHEMAS:
             detail = catalog(kind)
             detail['parameters'].clear()

@@ -55,7 +55,7 @@ ARROW_W, ARROW_H = 22, 11      # The arrow from the card's top edge up at the Ch
 MIN_AREA = 300                 # An area under the button narrower than this (UI-scaled) keeps the card in the 3D view.
 BAR = (0.027, 0.396, 0.451, 1)          # The top bar's chrome, #076573 (doc/angelo/app_identity.rst).
 PRESSED = (0.278, 0.447, 0.702, 1)      # Blender's pressed button (theme wcol_tool.inner_sel, #4772b3) when unread.
-ON_BAR = (0.93, 0.95, 0.94, 1)          # The toggle's glyph and text (chat_toggle.bubble).
+ON_BAR = (1.0, 1.0, 1.0, 1.0)           # The toggle's glyph and text (chat_toggle.bubble).
 _card = None             # The visible or waiting hint.
 _last = None             # The main window's chat state at the previous observation.
 
@@ -331,7 +331,7 @@ def _keys(view, rect, scale, ui, label, caps, shown, pressed=PRESSED):
     x, y, w, h = rect
     s = scale
     size = 12.5 * s
-    label_w = ui_kit.measure(view, label, 12.5)
+    label_w = ui_kit.measure(view, label, size)
     glyph = 16 * s
     button_w = 8 * s + glyph + 6 * s + label_w + 10 * s
     strip_w = button_w + 12 * s
@@ -346,10 +346,10 @@ def _keys(view, rect, scale, ui, label, caps, shown, pressed=PRESSED):
     view.shape(cx, y + 6 * s, 1 * s, h - 12 * s, kit.LINE, 0)
     cx += 13 * s
     for cap in caps:
-        cap_w = max(h - 6 * s, ui_kit.measure(view, cap, 12) + 16 * s)
+        cap_w = max(h - 6 * s, ui_kit.measure(view, cap, 12 * s) + 16 * s)
         view.shape(cx, y + 2 * s, cap_w, h - 4 * s, kit.LINE, 6 * s)
         view.shape(cx + 1 * s, y + 3 * s, cap_w - 2 * s, h - 6 * s, kit.PANEL, 5 * s)
-        ui_kit.text_middle(view, cap, cx + (cap_w - ui_kit.measure(view, cap, 12)) / 2, y + 2 * s, h - 4 * s,
+        ui_kit.text_middle(view, cap, cx + (cap_w - ui_kit.measure(view, cap, 12 * s)) / 2, y + 2 * s, h - 4 * s,
                            12 * s, kit.TEXT)
         cx += cap_w + 6 * s
 

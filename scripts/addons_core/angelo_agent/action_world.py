@@ -105,6 +105,8 @@ def apply_world_configure(context, operation):
         raise WorldGraphError("ANIMATED_WORLD", "animated or driven World settings are not configured natively")
     graph = world_graph(world)
     tree, background = world.node_tree, graph["background"]
+    from . import node_graph_auto_layout as _ng_auto
+    before_world_snap = _ng_auto.snapshot_tree(tree)
     if "strength" in params:
         background.inputs["Strength"].default_value = params["strength"]
     if world_sky.configure(tree, graph, params, WorldGraphError):
@@ -135,6 +137,7 @@ def apply_world_configure(context, operation):
         graph["mapping"].inputs["Rotation"].default_value = rotation[:2] + [params["rotation"]]
     if graph["environment"] is not None:
         graph["environment"].image = None  # Images stay out of the stage; commit assigns the live one.
+    world_layout = _ng_auto.auto_layout_after_edit(tree, before_world_snap)
     values = graph_values(world_graph(world))
     for key in ("strength", "rotation"):
         if key in params and key in values and abs(values[key] - params[key]) > max(1e-6, 4e-7 * abs(params[key])):
@@ -142,6 +145,8 @@ def apply_world_configure(context, operation):
     result = {"kind": "world_configure", "target": operation["target"],
               "world": summary(world, intended_image(extras), extras.get(COMMITTED_NAME)),
               "shows": world_surface.shows(world, scene.render.engine)}  # What the camera sees: sky or colour.
+    if world_layout.get("laid_out"):
+        result["layout"] = _ng_auto.compact_layout_report(world_layout)
     if ignored:  # A plain colour has no direction: the rest of the request was applied.
         result["rotation_ignored"] = "the World has no environment texture to turn"
     source = "sky" if graph["sky"] is not None else "environment" if graph["environment"] is not None else None

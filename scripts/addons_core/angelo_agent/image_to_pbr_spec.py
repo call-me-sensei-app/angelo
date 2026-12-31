@@ -183,6 +183,10 @@ IMAGE_TO_PBR_SCHEMA = obj({
     "uv_scale": array(number(0.01, 100.0), 2, 2, [1.0, 1.0]),
     "auto_uv": boolean(True),
     "pack_images": boolean(True),
+    "detail_grain_strength": number(0.0, 1.0, 0.0),
+    "detail_grain_scale": number(0.25, 100.0, 8.0),
+    "toksvig_mips": boolean(False),
+    "trace_contours": boolean(False),
 }, required=("operation",))
 
 IMAGE_TO_PBR_SCHEMAS = {"image_to_pbr": IMAGE_TO_PBR_SCHEMA}
@@ -290,6 +294,10 @@ def resolved_pbr_params(params, surface_override=None):
         "uv_scale": [float(uv_sc[0]), float(uv_sc[1])],
         "auto_uv": bool(params.get("auto_uv", True)),
         "pack_images": bool(params.get("pack_images", True)),
+        "detail_grain_strength": float(params.get("detail_grain_strength", 0.0)),
+        "detail_grain_scale": float(params.get("detail_grain_scale", 8.0)),
+        "toksvig_mips": bool(params.get("toksvig_mips", False)),
+        "trace_contours": bool(params.get("trace_contours", False)),
     }
 
 

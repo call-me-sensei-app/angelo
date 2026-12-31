@@ -311,8 +311,11 @@ def _make_skirt_panels(acc, frame, spec, *, ease_m, hem_off_m, dens_m, pleat_cou
             else (list(range(1, half_cols - 1, 2)) if pleats > 0 else None)
         )
         g = _append_panel_grid(acc, name, uv, pos, pin_top=0.95, is_pleat_cols=pleat_cols)
-        # Keep the two side-seam allowances mobile while sewing the waist.
-        acc["pins"][-1].reshape(n_rows, half_cols)[-1, 1:-1] = 1.0
+        # Keep the two side-seam allowances mobile while sewing the waist (matching solver > 0.5 pin threshold).
+        pins_2d = acc["pins"][-1].reshape(n_rows, half_cols)
+        pins_2d[-1, 1:-1] = 1.0
+        pins_2d[-1, 0] = 0.0
+        pins_2d[-1, -1] = 0.0
         acc["hem_verts"].extend(int(v) for v in g[0, :])
         acc["collar_verts"].extend(int(v) for v in g[-1, :])
         panels.append((g, fl))
@@ -423,11 +426,16 @@ def draft_parametric_garment(
     ease_mm=None,
     hem_offset_mm=0.0,
     pleat_count=None,
+    pleat_style="AUTO",
+    pleat_depth_ratio=0.55,
     quad_density_cm=2.8,
     open_front=None,
 ):
     """Draft a clean all-quad 2D+3D tailored garment assembly matched to ``body_frame``."""
     import numpy as np
+
+    from .studios.yarn_tailoring.pleats import make_folded_skirt_panels
+    from .studios.yarn_tailoring.spec import resolve_pleat_style
 
     spec = get_block_spec(block_key)
     eff_fabric = fabric_preset if (fabric_preset and fabric_preset in FABRIC_LIBRARY) else spec.default_fabric
@@ -435,6 +443,7 @@ def draft_parametric_garment(
     eff_ease_m = (spec.default_ease_mm if ease_mm is None else float(ease_mm)) * 0.001
     eff_hem_m = float(hem_offset_mm) * 0.001
     eff_pleats = spec.default_pleats if pleat_count is None else int(pleat_count)
+    eff_pleat_style = resolve_pleat_style(spec.key, pleat_style=pleat_style, pleat_count=eff_pleats)
     eff_open = spec.is_open_front if open_front is None else bool(open_front)
     dens_m = max(0.005, float(quad_density_cm) * 0.01)
     # Offset initial panel wrap gently by layer order so stacked blocks start outside inner layers.
@@ -447,7 +456,22 @@ def draft_parametric_garment(
     }
 
     if spec.key in ("PLEATED_SKIRT", "ALINE_SKIRT"):
-        _make_skirt_panels(acc, body_frame, spec, ease_m=eff_ease_m, hem_off_m=eff_hem_m, dens_m=dens_m, pleat_count=eff_pleats, layer_off_m=layer_off_m)
+        if eff_pleats > 0 and eff_pleat_style != "WAVE":
+            make_folded_skirt_panels(
+                acc, body_frame, spec,
+                ease_m=eff_ease_m, hem_off_m=eff_hem_m, dens_m=dens_m,
+                pleat_count=eff_pleats, pleat_style=eff_pleat_style,
+                pleat_depth_ratio=pleat_depth_ratio, layer_off_m=layer_off_m,
+                append_fn=_append_panel_grid,
+            )
+        else:
+            _make_skirt_panels(acc, body_frame, spec, ease_m=eff_ease_m, hem_off_m=eff_hem_m, dens_m=dens_m, pleat_count=eff_pleats, layer_off_m=layer_off_m)
+            if str(pleat_style or "AUTO").strip().upper() not in ("AUTO", "WAVE"):
+                acc["tailor_meta"] = {
+                    "pleat_style": "WAVE",
+                    "requested_pleat_style": str(pleat_style).strip().upper(),
+                    "pleat_style_note": "Fell back to WAVE because pleat_count == 0.",
+                }
     elif spec.key == "TAILORED_TROUSERS":
         _make_trouser_panels(acc, body_frame, spec, ease_m=eff_ease_m, hem_off_m=eff_hem_m, dens_m=dens_m, layer_off_m=layer_off_m)
     elif spec.key == "CARGO_TROUSERS":
@@ -469,6 +493,12 @@ def draft_parametric_garment(
         _make_scarf_panel(acc, body_frame, spec, ease_m=eff_ease_m, hem_off_m=eff_hem_m, dens_m=dens_m, layer_off_m=layer_off_m)
     else:
         _make_torso_panels(acc, body_frame, spec, ease_m=eff_ease_m, hem_off_m=eff_hem_m, dens_m=dens_m, open_front=eff_open, layer_off_m=layer_off_m)
+        if str(pleat_style or "AUTO").strip().upper() not in ("AUTO", "WAVE"):
+            acc["tailor_meta"] = {
+                "pleat_style": "WAVE",
+                "requested_pleat_style": str(pleat_style).strip().upper(),
+                "pleat_style_note": f"Block {spec.key!r} does not use skirt pleats; pleat_style overridden to WAVE.",
+            }
 
     verts_3d = np.vstack(acc["verts"]).astype(np.float64)
     uv_2d = np.vstack(acc["uvs"]).astype(np.float64)
@@ -479,6 +509,8 @@ def draft_parametric_garment(
         np.asarray(acc["seam_pairs"], dtype=np.int32).reshape(-1, 2)
         if acc["seam_pairs"] else np.zeros((0, 2), dtype=np.int32)
     )
+    fold_ang = {f"{a},{b}": float(v) for (a, b), v in (acc.get("fold_edge_angles") or {}).items()} or None
+    fold_wt = {f"{a},{b}": float(v) for (a, b), v in (acc.get("fold_edge_weights") or {}).items()} or None
     draft = DraftedPattern(
         block=spec.key, fabric_preset=eff_fabric, layer_order=eff_layer,
         verts_3d=verts_3d, uv_2d_metric=uv_2d, quads=quads,
@@ -487,6 +519,9 @@ def draft_parametric_garment(
         hem_verts=sorted(set(acc["hem_verts"])), cuff_verts=sorted(set(acc["cuff_verts"])),
         collar_verts=sorted(set(acc["collar_verts"])), pleat_verts=sorted(set(acc["pleat_verts"])),
         pin_weights=pins,
+        fold_edge_angles=fold_ang,
+        fold_edge_weights=fold_wt,
+        tailor_meta=acc.get("tailor_meta"),
     )
     if spec.key in ("TAILORED_BLAZER", "COLLARED_SHIRT"):
         from .garment_tailoring import enhance_tailored_studio_draft

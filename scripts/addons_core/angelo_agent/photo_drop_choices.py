@@ -19,9 +19,11 @@ from .ui_text import n_
 # What ``ui_text.iface_`` gets for each row; translated where the card draws them.
 MAKE_3D, REFERENCE, MATERIAL, PBR_MATERIAL, PICTURE = "make_3d", "reference", "material", "pbr_material", "picture"
 DECAL = "decal"   # Stick the photo (every photo dropped, as a set) on the mesh it landed on (decals.rst).
+POSE_RIG = "pose_rig"   # Lift the body/hand pose from the photo onto a rigged character armature.
 CONNECT = "connect"   # The Make a 3D model row's action while no 3D account is ready: open AI Providers.
 TITLES = {MAKE_3D: n_("Make a 3D model"), REFERENCE: n_("Use as a reference"), MATERIAL: n_("Use as a material"),
-          PBR_MATERIAL: n_("Make PBR material"), PICTURE: n_("Add as a picture"), DECAL: n_("Use as decals")}
+          PBR_MATERIAL: n_("Make PBR material"), PICTURE: n_("Add as a picture"), DECAL: n_("Use as decals"),
+          POSE_RIG: n_("Pose character from photo")}
 NOT_A_PHOTO_3D = n_("3D models are made from PNG or JPEG photos")
 NOT_A_PHOTO_CHAT = n_("The chat takes PNG, JPEG or WebP pictures")
 CONNECT_FIRST = n_("Connect Meshy or Tripo in AI Providers first")
@@ -39,6 +41,8 @@ DECAL_ON = n_("Stick it on {object} where it landed, shaded like the surface")
 DECALS_ON = n_("Every dropped picture as a set of decals on {object}")
 NO_DECAL_TARGET = n_("Drop it on a mesh to stick it there as a decal")
 NOT_A_DECAL_PICTURE = n_("Decals take PNG, JPEG or OpenEXR pictures")
+POSE_RIG_ON = n_("Lift this photo's 3D body & hand pose onto {object}")
+NOT_A_POSE_PHOTO = n_("Pose lifting takes PNG, JPEG or WebP photos")
 PRICE = n_("≈ ${amount}")
 PRICE_UNKNOWN = n_("price unknown")
 GENERATION_OPTIONS = {"polycount": 10000, "texture": True}   # Media Studio's 3D defaults (studio_agent).
@@ -58,6 +62,7 @@ class Facts:
     decal_target: str = ""            # The mesh a decal would sit on (a decal's own host when it landed on one).
     decal_photo: bool = True          # Every dropped file is a PNG, JPEG or OpenEXR picture (``decal_sources``).
     several: bool = False             # More than one file was dropped: decals take them all, as a set.
+    pose_target: str = ""             # Rigged character armature name when dropped on/with a humanoid rig.
 
 
 @dataclass(frozen=True)
@@ -121,7 +126,15 @@ def rows(facts, prices=None):
         decal = Row(DECAL, TITLES[DECAL], NO_DECAL_TARGET, enabled=False)
     else:
         decal = Row(DECAL, TITLES[DECAL], DECALS_ON if facts.several else DECAL_ON, (("object", facts.decal_target),))
-    return [make, reference, material, pbr_mat, decal, Row(PICTURE, TITLES[PICTURE], PICTURE_LINE)]
+    out = [make, reference, material, pbr_mat, decal, Row(PICTURE, TITLES[PICTURE], PICTURE_LINE)]
+    if facts.pose_target:
+        pose_ok = facts.model_photo if facts.chat_photo is None else facts.chat_photo
+        pose_row = (
+            Row(POSE_RIG, TITLES[POSE_RIG], POSE_RIG_ON, (("object", facts.pose_target),))
+            if pose_ok else Row(POSE_RIG, TITLES[POSE_RIG], NOT_A_POSE_PHOTO, enabled=False)
+        )
+        out.insert(2, pose_row)
+    return out
 
 
 def price_label(row):

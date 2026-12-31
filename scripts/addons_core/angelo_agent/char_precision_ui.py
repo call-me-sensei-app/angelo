@@ -40,6 +40,8 @@ EXT_DONE = n_("Smart Extrude finished ({faces} faces)")
 RBF_DONE = n_("Captured RBF corrective '{key}' (max {mm} mm)")
 AUDIT_DONE = n_("5-View Audit ({mode}): min IoU {iou}, worst p95 {p95} mm ({tris} tris)")
 AUDIT_SHEET_DONE = n_("Audit sheet saved to {file} ({status}, min IoU {iou}, {mode})")
+DIAG_SHEET_DONE = n_("Diagnostic sheet saved to {file}")
+DIAG_SHEET_DONE_EDITOR = n_("Diagnostic sheet saved to {file} and shown in Image Editor")
 AUDIT_STATUS_PASS = n_("Pass")
 AUDIT_STATUS_FAIL = n_("Needs Fix")
 REF_IMAGES_PICK = n_("Choose a reference image in the file browser")
@@ -282,7 +284,7 @@ class Live:
         if area is not None:
             outer["area"] = area
 
-        if action in ("load_ref_images", "polish_hair_layers"):
+        if action in ("load_ref_images", "polish_hair_layers", "capture_turnaround_png", "capture_silhouette_png"):
             inner = {"scene": scene, "view_layer": layer}
             if mesh is not None:
                 inner["active_object"] = mesh
@@ -311,6 +313,12 @@ class Live:
                         res = bpy.ops.angelo.ref_board_load_images(exec_ctx, True)
                         if res & {"RUNNING_MODAL"}:
                             return True, card_mod.INFO_KIND, iface_(REF_IMAGES_PICK), ""
+                    elif action in ("capture_turnaround_png", "capture_silhouette_png"):
+                        res = bpy.ops.angelo.visual_diagnostic_sheet(
+                            "EXEC_DEFAULT", True,
+                            object_name=mesh.name if mesh is not None else "",
+                            mode="SILHOUETTE" if action == "capture_silhouette_png" else "TURNAROUND",
+                        )
                     else:
                         res = bpy.ops.angelo.hair_sculpt_polish("EXEC_DEFAULT", True)
                 except (ReferenceError, RuntimeError) as err:
@@ -318,6 +326,10 @@ class Live:
             if not (res & {"FINISHED"}):
                 return False, card_mod.ERROR_KIND, iface_(FAILED), ""
             r = extra_ops.last_extra_receipt()
+            if action in ("capture_turnaround_png", "capture_silhouette_png"):
+                fname = os.path.basename(str(r.get("out_path") or "")) or "diagnostic_sheet.png"
+                msg = DIAG_SHEET_DONE_EDITOR if r.get("opened_in_editor") else DIAG_SHEET_DONE
+                return True, card_mod.SUCCESS_KIND, iface_(msg, file=fname), ""
             if action == "load_ref_images":
                 return True, card_mod.SUCCESS_KIND, plural_(
                     len(r.get("loaded_views", ())),

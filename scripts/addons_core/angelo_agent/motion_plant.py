@@ -27,15 +27,17 @@ from .game_rig import role_map
 _BONE = re.compile(r'^pose\.bones\["((?:[^"\\]|\\.)*)"\]')
 
 
-def retarget_planted(source, target, root_motion, plant):
+def retarget_planted(source, target, root_motion, plant, *, surface=None, preserve_elevation=False, world_space=False):
     """``retarget.retarget``'s receipt, with the feet planted when ``plant`` and the rig has feet; the rig itself
     unchanged unless it already had Angelo IK on its legs."""
     from .motion_steps import drain
-    return drain(retarget_planted_steps(source, target, root_motion, plant))
+    return drain(retarget_planted_steps(source, target, root_motion, plant,
+                                        surface=surface, preserve_elevation=preserve_elevation,
+                                        world_space=world_space))
 
 
 def retarget_planted_steps(source, target, root_motion, plant, plan=None, control=None, rest=None, seam=None,
-                           underlay=None):
+                           underlay=None, surface=None, preserve_elevation=False, world_space=False):
     """``retarget_planted`` as steps (motion_steps). ``plan``: a control rig's probe, when the caller probed it;
     ``control``: whether the caller already found it a control rig (else worked out here); ``rest``: (values,
     frame), channels to key constant (``motion_workspace.key_constant``) on a control rig before its playback is
@@ -49,17 +51,23 @@ def retarget_planted_steps(source, target, root_motion, plant, plan=None, contro
     if control:
         if plan is None:
             plan = yield from motion_control_rig.probe_steps(target)
-        result = yield from _onto_controls(plan, source, root_motion, plant, rest, seam, underlay=underlay)
+        result = yield from _onto_controls(plan, source, root_motion, plant, rest, seam, underlay=underlay,
+                                           surface=surface, preserve_elevation=preserve_elevation,
+                                           world_space=world_space)
         return result
     roles = role_map(target)[0]
     feet = {roles[side + "Foot"] for side in ("Left", "Right") if side + "Foot" in roles}
     has_ik = bool(ik_controls.limbs(target))
     if not plant or not feet or has_ik:
         result = yield from retarget.retarget_steps(source, target, root_motion=root_motion,
-                                                    limbs='IK' if has_ik else 'FK', plant_feet=bool(plant and feet))
+                                                    limbs='IK' if has_ik else 'FK', plant_feet=bool(plant and feet),
+                                                    surface=surface, preserve_elevation=preserve_elevation,
+                                                    world_space=world_space)
         return result
     before = {b.name for b in target.data.bones}
-    result = yield from retarget.retarget_steps(source, target, root_motion=root_motion, limbs='FK', plant_feet=True)
+    result = yield from retarget.retarget_steps(source, target, root_motion=root_motion, limbs='FK', plant_feet=True,
+                                                surface=surface, preserve_elevation=preserve_elevation,
+                                                world_space=world_space)
     legs = [limb for limb in ik_controls.limbs(target) if limb["end"] in feet]
     yield from _bake_legs(target, result["action"], legs)
     added = {b.name for b in target.data.bones} - before
@@ -70,13 +78,16 @@ def retarget_planted_steps(source, target, root_motion, plant, plan=None, contro
     return result
 
 
-def _onto_controls(plan, source, root_motion, plant, rest=None, seam=None, underlay=None):
+def _onto_controls(plan, source, root_motion, plant, rest=None, seam=None, underlay=None,
+                   surface=None, preserve_elevation=False, world_space=False):
     """The motion on a control rig's controls, measured there: every body role's deforming bone, on every keyed frame,
     within the match (``motion_control_bake.within``) of the planted pose, else an error (the job rolls back).
     ``result["match"]``: what was measured (the receipt carries it)."""
     from . import motion_control_transfer as transfer
     from .motion_workspace import key_constant
-    result = yield from transfer.retarget_onto_steps(plan, source, root_motion, plant, seam, underlay=underlay)
+    result = yield from transfer.retarget_onto_steps(plan, source, root_motion, plant, seam, underlay=underlay,
+                                                     surface=surface, preserve_elevation=preserve_elevation,
+                                                     world_space=world_space)
     desired = result["desired"]   # Kept for the job's checks: the rig was measured to match it on every frame.
     result["rested"] = key_constant(plan.rig, *rest) if rest else 0   # Before the playback: it plays them too.
     frames = result.pop("frames", None) or sorted(desired)
@@ -97,7 +108,7 @@ def _bake_legs(target, action, legs):
     (steps: one frame each)."""
     names = [n for limb in legs for n in (limb["upper"], limb["lower"], limb["end"])]
     first, last = (int(round(f)) for f in action.frame_range)
-    scene, current = bpy.context.scene, bpy.context.scene.frame_current
+    scene, current, sub = bpy.context.scene, bpy.context.scene.frame_current, bpy.context.scene.frame_subframe
     keys = rig_pose_write.Keys(target)
     try:
         for frame in range(first, last + 1):
@@ -113,7 +124,7 @@ def _bake_legs(target, action, legs):
         yield from keys.flush_steps()
     finally:
         if not timer_jobs.leaving():   # A load or quit frees this with the file: touch nothing then.
-            scene.frame_set(current)
+            scene.frame_set(current, subframe=sub)
 
 
 def _drop_curves(target, added):

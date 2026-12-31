@@ -228,14 +228,14 @@ def action_family_index():
     return v330_tools_registry.build_action_family_index()
 
 
-def search_action_catalog(query="", category=None, limit=6, *, compact=None, include_schema=False, scope="ACTION", family_index=False):
+def search_action_catalog(query="", category=None, limit=6, *, compact=None, include_schema=False, scope="ACTION", family_index=False, tool_context=None):
     """Search Angelo's catalog across ACTION (default), TOOL, NODE_TYPE, or FEATURE scopes, or return ``family_index``."""
     if family_index:
         return action_family_index()
     sc = str(scope or "ACTION").strip().upper()
     if sc == "TOOL":
         from . import v330_tools_registry
-        return v330_tools_registry.search_tool_catalog(query=query, category=category, limit=limit, include_schema=include_schema)
+        return v330_tools_registry.search_tool_catalog(query=query, category=category, limit=limit, compact=compact, include_schema=include_schema, tool_context=tool_context)
     if sc == "NODE_TYPE":
         from . import v330_tools_registry
         return v330_tools_registry.search_node_type_catalog(query=query, family=category or "ALL", limit=limit)
@@ -245,7 +245,7 @@ def search_action_catalog(query="", category=None, limit=6, *, compact=None, inc
     schemas, _notes, scene_kinds, index = _search_index()
     create_kinds = _create_kinds()
     q_raw = str(query or "").strip().lower()
-    tokens = [t for t in re.split(r"[^a-z0-9]+", q_raw) if t]
+    tokens = [t for t in re.split(r"(?:[^\w]|_)+", q_raw) if t]
     tok_set = set(tokens)
     q_slug = "_".join(tokens)
     cat_tok = str(category or "").strip().lower()
@@ -269,10 +269,18 @@ def search_action_catalog(query="", category=None, limit=6, *, compact=None, inc
                     exact_alias_hit = True
                     break
             if not exact_alias_hit and len(tokens) >= 2:
-                for _ak, ap_parts, rank in alias_parts:
+                best_partial = 0.0
+                for ak, ap_parts, rank in alias_parts:
                     if len(ap_parts) >= 2 and all(ap in tok_set for ap in ap_parts):
-                        score += max(400.0, 600.0 - rank * 20.0)
-                        break
+                        cand = max(400.0, 600.0 - rank * 20.0) + (120.0 if (q_slug and ak in q_slug) else 0.0) + min(80.0, (len(ap_parts) - 2) * 40.0)
+                        if cand > best_partial:
+                            best_partial = cand
+                if best_partial > 0.0:
+                    score += best_partial
+            if not exact_alias_hit and q_raw and not q_raw.isascii():
+                cjk_hits = [max(400.0, 650.0 - rank * 25.0) + min(220.0, len(ak) * 40.0) for ak, _ap, rank in alias_parts if len(ak) >= 2 and not ak.isascii() and ak in q_raw]
+                if cjk_hits:
+                    score += max(cjk_hits) + min(400.0, 120.0 * (len(cjk_hits) - 1))
             if q_slug and kind_low.startswith(q_slug) and kind_low != q_slug:
                 score += max(200.0, 500.0 - len(kind_low) * 2.0)
             matched_kind_parts = 0
@@ -314,7 +322,7 @@ def search_action_catalog(query="", category=None, limit=6, *, compact=None, inc
                 "summary": note[:240],
                 "parameters": params_out,
                 "minimal_example": minimal_example_for_action(
-                    kind, schema, scene_kinds=scene_kinds, create_kinds=create_kinds,
+                    kind, schema, scene_kinds=scene_kinds, create_kinds=create_kinds, query=q_raw,
                 ),
             }
             if include_schema:
@@ -332,7 +340,7 @@ def search_action_catalog(query="", category=None, limit=6, *, compact=None, inc
             if req_fields:
                 entry["required"] = list(req_fields)
             if op_enum:
-                if tokens and len(op_enum) > 8:
+                if tokens and len(op_enum) > 10:
                     ranked_ops = sorted(
                         op_enum,
                         key=lambda v: (
@@ -340,10 +348,10 @@ def search_action_catalog(query="", category=None, limit=6, *, compact=None, inc
                             op_enum.index(v),
                         ),
                     )
-                    entry["operations"] = ranked_ops[:8]
+                    entry["operations"] = ranked_ops[:10]
                 else:
-                    entry["operations"] = list(op_enum[:8])
-                if len(op_enum) > 8:
+                    entry["operations"] = list(op_enum[:10])
+                if len(op_enum) > 10:
                     entry["operations_total"] = len(op_enum)
         if hints.get("see_also"):
             entry["see_also"] = hints["see_also"]

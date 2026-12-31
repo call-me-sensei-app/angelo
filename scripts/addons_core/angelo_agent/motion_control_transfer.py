@@ -107,13 +107,16 @@ def _remove(obj):
             bpy.data.actions.remove(action)
 
 
-def retarget_onto(plan, source, root_motion, plant):
+def retarget_onto(plan, source, root_motion, plant, *, surface=None, preserve_elevation=False, world_space=False):
     """``retarget_onto_steps`` run to its end."""
     from .motion_steps import drain
-    return drain(retarget_onto_steps(plan, source, root_motion, plant))
+    return drain(retarget_onto_steps(plan, source, root_motion, plant,
+                                     surface=surface, preserve_elevation=preserve_elevation,
+                                     world_space=world_space))
 
 
-def retarget_onto_steps(plan, source, root_motion, plant, seam=None, underlay=None):
+def retarget_onto_steps(plan, source, root_motion, plant, seam=None, underlay=None,
+                        surface=None, preserve_elevation=False, world_space=False):
     """The motion of ``source`` on the control rig's handles, keyed in a new action (or onto ``underlay``'s active
     bake layer for an In-between), each limb in the mode it is in (no switch is touched, so the rig's other actions
     play exactly as before); a receipt like ``retarget.retarget``'s, with ``desired`` ({frame: {bone: matrix}}) for
@@ -125,7 +128,10 @@ def retarget_onto_steps(plan, source, root_motion, plant, seam=None, underlay=No
     proxy = yield from _proxy_steps(rig, plan.roles, getattr(plan, "proxy_parents", None))
     yield
     try:
-        result = yield from motion_plant.retarget_planted_steps(source, proxy, root_motion, plant)
+        result = yield from motion_plant.retarget_planted_steps(
+            source, proxy, root_motion, plant,
+            surface=surface, preserve_elevation=preserve_elevation, world_space=world_space,
+        )
         first, last = (int(round(f)) for f in result["action"].frame_range)
         frames = list(range(first, last + 1))
         read, desired = rig_pose_write.PlainPoses(proxy), {}

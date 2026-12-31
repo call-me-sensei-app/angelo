@@ -28,6 +28,16 @@ STYLE_ITEMS = (
     ("NPR_LIGHT", n_("NPR Light"), n_("Per-light NPR shading for EEVEE")),
     ("EEVEE_CEL", n_("EEVEE Cel"), n_("Stepped cel shading for EEVEE")),
     ("CYCLES_TOON", n_("Cycles Toon"), n_("Toon BSDF shading for Cycles and EEVEE")),
+    ("TOUMEIKAN", n_("Translucent Film"), n_("Soft translucent anime film shading with ridge-safe rim & backlit glow")),
+)
+NORMAL_MODE_ITEMS = (
+    ("DATA_TRANSFER", n_("Data Transfer"), n_("Live ellipsoidal normal proxy via Data Transfer")),
+    ("BONE_RADIAL", n_("Bone-Radial GN"), n_("Deformation-immune Head-bone radial normals via Geometry Nodes")),
+    ("BAKE", n_("Bake Apply"), n_("Bake custom split normals directly onto the mesh")),
+)
+SDF_PRESET_ITEMS = (
+    ("CEL", n_("Anime Cel"), n_("Crisp stepped 3-elevation anime face shadow SDF")),
+    ("TOUMEIKAN", n_("Translucent Film"), n_("Soft translucent 3-elevation face shadow SDF with ridge-safe rim")),
 )
 HAIR_PROFILE_ITEMS = (
     ("DIAMOND", n_("Diamond"), ""),
@@ -144,20 +154,33 @@ class ANGELO_OT_anime_cel_shader(bpy.types.Operator):
                 and not self.properties.is_property_set("style")):
             eff_style = "CYCLES_TOON"
         sampled = sample_object_linear_color(meshes[0])
+        is_toumeikan = eff_style == "TOUMEIKAN"
         if sampled is not None:
             base_col = sampled
-            sh_col = [sampled[0] * 0.56, sampled[1] * 0.48, min(1.0, sampled[2] * 0.64 + 0.02), sampled[3]]
+            if is_toumeikan:
+                sh_col = [sampled[0] * 0.66, sampled[1] * 0.60, min(1.0, sampled[2] * 0.78 + 0.04), sampled[3]]
+            else:
+                sh_col = [sampled[0] * 0.56, sampled[1] * 0.48, min(1.0, sampled[2] * 0.64 + 0.02), sampled[3]]
         else:
             base_col = list(srgb_to_linear_rgba([0.96, 0.84, 0.78, 1.0]))
-            sh_col = list(srgb_to_linear_rgba(default_anime_shadow_srgb([0.96, 0.84, 0.78, 1.0])))
+            sh_col = (
+                list(srgb_to_linear_rgba([0.78, 0.66, 0.74, 1.0]))
+                if is_toumeikan else list(srgb_to_linear_rgba(default_anime_shadow_srgb([0.96, 0.84, 0.78, 1.0])))
+            )
         params = {
             "style": eff_style, "bands": int(self.bands),
             "base_color": base_col, "shadow_color": sh_col,
-            "highlight_color": None, "shadow_threshold": 0.45, "shadow_softness": 0.02,
-            "highlight_threshold": 0.85, "highlight_softness": 0.03,
+            "highlight_color": None, "shadow_threshold": 0.45,
+            "shadow_softness": 0.14 if is_toumeikan else 0.02,
+            "highlight_threshold": 0.85,
+            "highlight_softness": 0.10 if is_toumeikan else 0.03,
             "rim_color": list(srgb_to_linear_rgba([1.0, 0.96, 0.92, 1.0])), "rim_strength": float(self.rim_strength),
-            "rim_threshold": 0.65, "rim_softness": 0.05,
+            "rim_threshold": 0.62 if is_toumeikan else 0.65,
+            "rim_softness": 0.16 if is_toumeikan else 0.05,
             "hair_specular": bool(self.hair_specular), "base_texture": None,
+            "ridge_safe_rim": True if is_toumeikan else None,
+            "backlit_color": None,
+            "backlit_strength": 0.45 if is_toumeikan else None,
         }
         try:
             mat_name = _unique_name(bpy.data.materials, "AnimeCel")
@@ -230,6 +253,10 @@ class ANGELO_OT_anime_outline(bpy.types.Operator):
                     mod.use_quality_normals = True
                 mod.use_rim = False
                 mod.material_offset = ink_slot
+                from .studios.puppet_25d.camera_flatten_nodes import keep_flatten_modifier_last
+                from .studios.puppet_25d.through_bangs_nodes import keep_through_bangs_modifier_last
+                keep_flatten_modifier_last(obj)
+                keep_through_bangs_modifier_last(obj)
         except (RefusalError, ValueError, RuntimeError) as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
@@ -239,12 +266,34 @@ class ANGELO_OT_anime_outline(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def _cleanup_owned_normal_proxy(obj, dt_mod):
+    """Remove an owned *_NormalProxy helper mesh when switching away from DATA_TRANSFER."""
+    if dt_mod is None or dt_mod.type != "DATA_TRANSFER":
+        return
+    proxy = getattr(dt_mod, "object", None)
+    obj.modifiers.remove(dt_mod)
+    if (proxy is None or proxy.type != "MESH" or proxy.library is not None
+            or proxy.parent != obj or not proxy.name.endswith("_NormalProxy") and "_NormalProxy." not in proxy.name):
+        return
+    used_elsewhere = any(
+        getattr(m, "object", None) == proxy
+        for o in bpy.data.objects if o != obj
+        for m in o.modifiers if m.type == "DATA_TRANSFER"
+    )
+    if not used_elsewhere:
+        mesh_data = proxy.data
+        bpy.data.objects.remove(proxy, do_unlink=True)
+        if mesh_data is not None and mesh_data.users == 0:
+            bpy.data.meshes.remove(mesh_data)
+
+
 class ANGELO_OT_anime_face_normals(bpy.types.Operator):
     bl_idname = "angelo.anime_face_normals"
     bl_label = "Apply Ellipsoidal Face Normals"
-    bl_description = "Smooth face shading with ellipsoidal normals via a live Data Transfer modifier or baked normals"
+    bl_description = "Smooth face/hair shading with Data Transfer, Bone-Radial GN normals, or baked normals"
     bl_options = {"REGISTER", "UNDO"}
 
+    normal_mode: bpy.props.EnumProperty(name="Mode", items=NORMAL_MODE_ITEMS, default="DATA_TRANSFER")
     apply_bake: bpy.props.BoolProperty(name="Bake Normals", default=False,
                                        description="Bake custom split normals directly onto the mesh")
 
@@ -259,16 +308,46 @@ class ANGELO_OT_anime_face_normals(bpy.types.Operator):
             self.report({"ERROR"}, err)
             return {"CANCELLED"}
         col = _target_collection(context)
+        eff_mode = "BAKE" if (self.apply_bake or self.normal_mode == "BAKE") else self.normal_mode
         try:
+            from . import anime_bone_normals as bone_norm
+            from .studios.puppet_25d.camera_flatten_nodes import keep_flatten_modifier_last
+            from .studios.puppet_25d.through_bangs_nodes import keep_through_bangs_modifier_last
+
             for obj in meshes:
                 mesh = obj.data
-                center, radii, mask_vg, weights = resolve_head_ellipsoid(obj)
                 mesh.shade_smooth()
                 if hasattr(obj, "shadow_terminator_geometry_offset"):
                     obj.shadow_terminator_geometry_offset = max(float(obj.shadow_terminator_geometry_offset), 0.15)
                 mod_name = "AnimeFaceNormals"
                 existing = obj.modifiers.get(mod_name)
-                if self.apply_bake:
+                if eff_mode == "BONE_RADIAL":
+                    _ch, _rh, mask_vg, weights = resolve_head_ellipsoid(obj)
+                    center, radii = bone_norm.resolve_bone_radial_ellipsoid(
+                        obj, mesh, weights=weights, scene=context.scene,
+                    )
+                    existing_orig = bone_norm.find_owned_bone_normal_origin(obj)
+                    origin_obj, _arm_nm, _bone_nm = bone_norm.create_or_update_bone_normal_origin(
+                        None, obj, center, existing_origin=existing_orig, collection=col,
+                    )
+                    bone_norm.configure_bone_radial_modifier(
+                        obj,
+                        origin_obj=origin_obj,
+                        radii=radii,
+                        mix_factor=0.88 if mask_vg is not None else 1.0,
+                        mask_vg=mask_vg.name if mask_vg is not None else "",
+                        store_smooth_rim=True,
+                    )
+                    if existing is not None and existing.type == "DATA_TRANSFER":
+                        _cleanup_owned_normal_proxy(obj, existing)
+                    bone_norm.order_bone_radial_modifier(obj)
+                    keep_flatten_modifier_last(obj)
+                    keep_through_bangs_modifier_last(obj)
+                    continue
+                center, radii, mask_vg, weights = resolve_head_ellipsoid(obj)
+                if obj.modifiers.get(bone_norm.BONE_NORMALS_MOD_NAME) is not None:
+                    bone_norm.remove_bone_radial_normals(obj)
+                if eff_mode == "BAKE":
                     vert_ellip = [helpers.ellipsoid_normal(v.co, center, radii) for v in mesh.vertices]
                     loop_normals = []
                     for lp in mesh.loops:
@@ -281,7 +360,7 @@ class ANGELO_OT_anime_face_normals(bpy.types.Operator):
                         loop_normals.append((float(en.x), float(en.y), float(en.z)))
                     mesh.normals_split_custom_set(loop_normals)
                     if existing is not None and existing.type == "DATA_TRANSFER":
-                        obj.modifiers.remove(existing)
+                        _cleanup_owned_normal_proxy(obj, existing)
                     continue
                 if existing is not None and existing.type != "DATA_TRANSFER":
                     raise RefusalError(f"Modifier {mod_name!r} already exists with another type", code="VALIDATION")
@@ -311,12 +390,68 @@ class ANGELO_OT_anime_face_normals(bpy.types.Operator):
                 mod.loop_mapping = "POLYINTERP_NEAREST"
                 mod.mix_factor = 0.88 if mask_vg is not None else 1.0
                 mod.vertex_group = mask_vg.name if mask_vg is not None else ""
+                keep_flatten_modifier_last(obj)
+                keep_through_bangs_modifier_last(obj)
         except (RefusalError, ValueError, RuntimeError) as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
-        _set_result({"action": "normals", "count": len(meshes), "baked": bool(self.apply_bake)})
+        _set_result({"action": "normals", "count": len(meshes), "baked": eff_mode == "BAKE", "mode": eff_mode})
         self.report({"INFO"}, rpt_("Applied ellipsoidal normals to {objects}",
                                    objects=plural_(len(meshes), "{count} mesh", "{count} meshes")))
+        return {"FINISHED"}
+
+
+class ANGELO_OT_anime_face_sdf(bpy.types.Operator):
+    bl_idname = "angelo.anime_face_sdf"
+    bl_label = "Apply 3-Elevation Face SDF Shadow"
+    bl_description = "Generate a 3-elevation RGB anime face shadow SDF shader (preserving multi-material eye/brow slots)"
+    bl_options = {"REGISTER", "UNDO"}
+
+    look_preset: bpy.props.EnumProperty(name="Look Preset", items=SDF_PRESET_ITEMS, default="CEL")
+    multi_elevation: bpy.props.BoolProperty(name="3-Elevation RGB SDF", default=True)
+
+    @classmethod
+    def poll(cls, context):
+        return context.scene is not None and context.mode == "OBJECT"
+
+    def execute(self, context):
+        meshes = _target_meshes(context)
+        err = _require_writable_meshes(meshes)
+        if err:
+            self.report({"ERROR"}, err)
+            return {"CANCELLED"}
+        from . import anime_char_sdf
+        live = _LiveContext(context.scene)
+        target = meshes[0]
+        is_toumeikan = self.look_preset == "TOUMEIKAN"
+        key_light = next(
+            (o for o in context.scene.objects if o.type == "LIGHT" and o.get("angelo_anime_light_role") == "Anime_KeyLight"),
+            None,
+        ) or next((o for o in context.scene.objects if o.type == "LIGHT" and getattr(o.data, "type", "") == "SUN"), None)
+        params = {
+            "skin_color": [0.98, 0.85, 0.78, 1.0],
+            "shadow_color": [0.78, 0.66, 0.74, 1.0] if is_toumeikan else [0.82, 0.62, 0.62, 1.0],
+            "blush_color": [0.96, 0.56, 0.58, 1.0],
+            "blush_strength": 0.35,
+            "shadow_softness": 0.08 if is_toumeikan else 0.015,
+            "rim_color": [1.0, 0.96, 0.92, 1.0],
+            "rim_strength": 0.28 if is_toumeikan else 0.25,
+            "light_azimuth_deg": 35.0,
+            "light_elevation_deg": 25.0,
+            "sdf_resolution": 256,
+            "multi_elevation": bool(self.multi_elevation),
+            "look_preset": self.look_preset,
+        }
+        try:
+            rec = anime_char_sdf.apply_face_sdf_shader(live, target, params, light_obj=key_light)
+        except (RefusalError, ValueError, RuntimeError) as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        _set_result({
+            "action": "face_sdf", "target": target.name, "look_preset": self.look_preset,
+            "multi_elevation": bool(self.multi_elevation), "material": rec.get("face_material", ""),
+        })
+        self.report({"INFO"}, rpt_("Applied 3-elevation Face SDF to {name}", name=target.name))
         return {"FINISHED"}
 
 
@@ -474,6 +609,7 @@ CLASSES = (
     ANGELO_OT_anime_cel_shader,
     ANGELO_OT_anime_outline,
     ANGELO_OT_anime_face_normals,
+    ANGELO_OT_anime_face_sdf,
     ANGELO_OT_anime_lineart,
     ANGELO_OT_anime_hair_strand,
     ANGELO_OT_anime_lighting,

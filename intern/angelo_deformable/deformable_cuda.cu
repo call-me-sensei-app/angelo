@@ -870,7 +870,7 @@ __global__ void cu_stitch_grad(
     gs = mul3d(diff, keff);
   } else {
     float dist = len3d(diff);
-    if (dist <= 1e-6f) return;
+    if (dist <= s_rest || dist <= 1e-6f) return;
     gs = mul3d(diff, keff * (dist - s_rest) / dist);
   }
   atomic_add_v3d(grad, a, neg3d(gs));

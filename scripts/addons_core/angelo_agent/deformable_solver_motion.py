@@ -419,7 +419,8 @@ def moving_cloth_solver(sim, slices, colliders, frames, custom_weights, preset=N
     if (sim.native is None or sim.role != "CLOTH" or not sim.enable_dat or not sim.joint_body_dat
             or not colliders or frames < 2 or not len(sim.edges) or sim.soft_attach
             or sim.chebyshev_rho > 0.0 or sim.strain_limit > 1.0 or sim.enable_crossing_repair
-            or sim.enable_tearing or sim.enable_plasticity or not bvh_native_available()):
+            or sim.enable_tearing or sim.enable_plasticity or len(sim.stitches) > 0
+            or getattr(sim, "_sew_ramp_active", False) or not bvh_native_available()):
         return sim
     # With a fixed support the learned optimizer can stretch the moving
     # sheet at contact, even when the cloth has just one layer.

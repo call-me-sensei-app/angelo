@@ -43,10 +43,10 @@ ENGINE_LINK_TOOLS_SENTENCE = (
 COACH_GUIDE_TOOL = "angelo_coach_guide"
 COACH_GUIDE_SENTENCE = (
     "In Coach Mode, call angelo_coach_guide (deferred, read-only) to draw non-destructive 3D reference overlays in "
-    "the 3D Viewport (curves, ribbons, boxes, spheres, points, arrows, rings, highlight_object, or scalp-fitted "
-    "hair_preset FRONT_BANGS | SIDE_LOCKS | BACK_LAYER | BRAID_PATH) with optional HUD progress (steps, "
-    "current_step, shortcut), and action='measure_fit' to measure the person's manual geometry against the active "
-    "reference shape before advancing.")
+    "the 3D Viewport (curves, ribbons, boxes, spheres, points, arrows, rings, highlight_object, studio-card "
+    "highlight_control/spotlight_hint, or scalp-fitted hair_preset FRONT_BANGS | SIDE_LOCKS | BACK_LAYER | BRAID_PATH) "
+    "with optional HUD progress (steps, current_step, shortcut), action='LIST_LESSONS' / 'LIST_CONTROLS' to inspect "
+    "built-in lessons & valid spotlight targets, and action='MEASURE_FIT' (measure_fit) to score manual geometry before advancing.")
 
 
 GUIDES = (
@@ -272,13 +272,13 @@ GUIDES = (
           paths=(('Rig', 'Creature Rig, Groom, Flesh & Time'),), examples=({"operation": {"kind": "creature_rig_locomotion", "target": H, "parameters": {"creature_type": "QUADRUPED", "leg_count": 4}}},),
           menu=("v27_char",), doc="flesh", heading="Flesh", requires=("angelo.v27_char_card",),
           suggest="The person wants strand hair dynamics/collision with hands or body, quadruped/winged/serpentine creature rigs, mesh-to-hair groom conversion, neural deformers, dynamic tissue inertia, or root-motion clip stitching."),
-    Guide("v30_fluids", "Fluids, Particles & Expressions (smoke, fire, OpenVDB, PBF liquids, particles & math nodes)",
-          "Sparse 3D smoke/fire with OpenVDB export, incompressible PBF liquid meshing with rigid/cloth coupling, field-driven particles, and inline Geometry Nodes math expressions.",
-          "Chat bar §1, View > Angelo, or F3 > Fluids, Particles & Expressions: corner card with fire/smoke presets, grid/particle/frame/buoyancy sliders, editable math expression, and output folder.",
-          "angelo_scene_program operations fluid_smoke_fire_sim, fluid_liquid_sim, field_particle_sim, geonodes_math_expr, sim_cache_manage, fluid_whitewater_sim, and fluid_vdb_sequence; or bpy.ops.angelo.v30_fluids_card.",
-          paths=(('Model', 'Fluids, Particles & Expressions'),), examples=({"operation": {"kind": "fluid_smoke_fire_sim", "target": H, "parameters": {"sim_mode": "FIRE_EXPLOSION", "grid_res": 18}}},),
-          menu=("v30_fluids",), doc="native_coverage", heading="Volume, Array & Metric UV", requires=("angelo.v30_fluids_card",),
-          suggest="The person wants 3D smoke, fire, OpenVDB volumes, PBF liquids, field-driven particles, or math expression Geometry Nodes."),
+    Guide("v30_fluids", "Fluids, Particles & Expressions (Sparse GPU APIC liquids, bubbles, BFECC steam, smoke/fire & math)",
+          "Sparse 8x8x8-tiled GPU APIC liquids (up to 5M particles, Metal/CUDA/HIP + parallel CPU, animated .usdc), 3-part Fresnel surface bubbles, BFECC/MacCormack OpenVDB steam & smoke/fire, PBF liquids, field-driven particles, and Geometry Nodes math expressions.",
+          "Chat bar §1, View > Angelo, or F3 > Fluids, Particles & Expressions: corner card with Liquid/Smoke & Fire/Particles/Math sub-modes, calibrated Draft..Hero quality tiers, vessel picker, and transactional Cache tab.",
+          "angelo_scene_program operations fluid_liquid_sim, fluid_whitewater_sim, fluid_vdb_sequence, fluid_smoke_fire_sim, field_particle_sim, geonodes_math_expr, and sim_cache_manage; or bpy.ops.angelo.v30_fluids_card.",
+          paths=(('Model', 'Fluids, Particles & Expressions'),), examples=({"operation": {"kind": "fluid_liquid_sim", "target": H, "parameters": {"preset": "ESPRESSO_POUR", "quality_tier": "PREVIEW", "cache_sequence": True, "alias": "cup"}}},),
+          menu=("v30_fluids",), doc="features", heading="Sparse-Tiled GPU APIC Liquids, Surface Bubbles & BFECC Steam", requires=("angelo.v30_fluids_card",),
+          suggest="The person wants 3D liquid pours (espresso, water, honey, milk, champagne), surface bubbles, rising steam, smoke/fire OpenVDB volumes, field-driven particles, or math expression Geometry Nodes."),
     Guide("v30_pipeline", "Pipeline, USD & Deep EXR (OpenUSD stage, batch flows, wedges, proxies & Deep EXR)",
           "Live non-destructive OpenUSD stage syncing, batch pipeline flows, parameter wedging DAGs, .angelo-asset packaging, heavy-scene proxies, sparse undo, and Deep EXR compositor exchange.",
           "Chat bar §1, View > Angelo, or F3 > Pipeline, USD & Deep EXR: corner card with proxy threshold, Deep EXR slices/range, output folder, USD sync, and sparse undo controls.",
@@ -491,7 +491,7 @@ def lookup(names, available_operators=None, engines=None):
                 entry["agent"] += " " + ENGINE_LINK_TOOLS_SENTENCE
             if engines is not None:
                 entry["this_computer"] = engines
-        if name in ("learn", "stylized_hair") and COACH_GUIDE_TOOL in TOOL_MAP:
+        if name in ("learn", "stylized_hair", "interactive_lessons", "hair_panel_workflow") and COACH_GUIDE_TOOL in TOOL_MAP:
             entry["agent"] += " " + COACH_GUIDE_SENTENCE
         entries.append(entry)
     return {"features": entries}, found

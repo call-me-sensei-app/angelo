@@ -26,11 +26,11 @@ BANNER = 34
 HEADER = 44
 FOOTER = 32
 SCOPE = 34
-HEIGHTS = {"scope": SCOPE, "new": 36, "chat": 46, "rename": 58, "confirm": 76, "deleted": 46, "note": 34, "heading": 24}
+HEIGHTS = {"scope": SCOPE, "new": 36, "continue": 36, "chat": 46, "rename": 58, "confirm": 76, "deleted": 46, "note": 34, "heading": 24}
 GROUPS = ((0, n_("Today")), (1, n_("Yesterday")), (7, n_("Previous 7 days")), (30, n_("Previous 30 days")),
           (None, n_("Earlier")))   # (days before today, up to and including; heading)
-ACTIONS = {"new": "popup_conversations_new", "chat": "popup_conversations_open",
-           "deleted": "popup_conversations_restore"}
+ACTIONS = {"new": "popup_conversations_new", "continue": "popup_conversations_continue",
+           "chat": "popup_conversations_open", "deleted": "popup_conversations_restore"}
 
 
 def shown_title(record):
@@ -61,8 +61,11 @@ def rows(records, matches, popup, deleted=(), now=None, open_doc=None):
         return found or [{"kind": "note", "id": None, "label": n_("Nothing was deleted recently.")}]
     scope = popup.get("scope") if matches is None else None
     has_scope = scope in ("file", "all")
-    output = [] if matches is not None else ([{"kind": "scope", "id": None, "scope": scope}] if has_scope else []) + [{"kind": "new", "id": None}]
-    scoped = conversation_scope.filter_records(records, scope, open_doc) if has_scope else records
+    head = ([{"kind": "scope", "id": None, "scope": scope}] if has_scope else []) + [{"kind": "new", "id": None}]
+    if popup.get("can_inherit"):
+        head.append({"kind": "continue", "id": None})
+    output = [] if matches is not None else head
+    scoped = conversation_scope.filter_records(records, scope, open_doc, state_dir=popup.get("state_dir")) if has_scope else records
     listed = matches if matches is not None else [(record, None) for record in scoped]
     renaming, confirming = (popup.get("rename") or (None,))[0], popup.get("confirm")
     heading = None

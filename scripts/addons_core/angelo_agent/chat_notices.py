@@ -26,8 +26,8 @@ never changed; everything here is display only.
 
 import re
 
-from . import canvas_controls, chat_resend, chat_welcome, document_offer, document_scene, drafts, first_run
-from . import chat_workspace_notice, crash_resume_ui, notice_kinds, project_rules_host, session_page
+from . import canvas_controls, chat_resend, chat_welcome, document_identity, document_offer, document_scene, document_work, drafts, first_run
+from . import chat_workspace_notice, crash_resume_ui, notice_kinds, project_rules_host, session_inherit, session_page
 from . import share_refusal_notice, stopped_request, write_refusal_notice
 from . import tool_text_notice, turn_tail, ui_kit_status
 from .ui_text import display_notice, iface_, n_, plural_
@@ -38,9 +38,13 @@ _DETAILS = "notice_details"
 PUT_BACK = "notice_put_back"   # A failed turn's words and attachments back into the composer (``drafts.put_back``).
 RESEND = "notice_resend"   # The same request sent again, on the person's click only (``chat_resend.resend``).
 NEW_CHAT = "notice_new_chat"
+INHERIT_CHAT = "notice_inherit_chat"
+RECOVER_AUTOSAVE = "notice_recover_autosave"
 OPEN_PAGE = "notice_open_page"   # The app session's live page in the person's browser (their press only).
 STOP_SHARING = "notice_stop_sharing"   # An app session's live page ends (``session_page``, the person's press).
 SHARE_AGAIN = "notice_share_again"
+CONTINUE_FILE_TIP = n_("Keep working in this existing chat on the open file")
+INHERIT_CHAT_TIP = n_("Start a fresh chat on the open file carrying a summary of this chat")
 
 
 def _page_live(controller):
@@ -56,9 +60,20 @@ _FOLDER_ATTACHED = n_("Angelo can use the folder “{name}” in this chat.")
 _FOLDER_ATTACHED_BEFORE = n_("Angelo can read the folder “{name}” in this chat. It only reads it, never changes it.")
 _FOLDER_REMOVE_ACTION = "notice_context_folder_remove"
 _FOLDER_WORKING_ACTION = "notice_context_folder_working"
+def _awaiting_without_offer(controller):
+    return getattr(controller, "awaited_file", None) is not None and not document_offer.standing(controller)
+
+
 # Angelo's own sentences that name a way out: template -> (mark, ((label, action), ...), whether it still stands).
-_OWN = {document_scene.CHANGED: ("warn", ((n_("New chat"), NEW_CHAT),),
+_OWN = {document_scene.CHANGED: ("warn", ((n_("Continue in new chat"), INHERIT_CHAT), (n_("New chat"), NEW_CHAT)),
                                  lambda controller: getattr(controller, "document_invalid", False)),
+        document_work.CHANGED: ("warn", ((n_("Continue in new chat"), INHERIT_CHAT), (n_("New chat"), NEW_CHAT)),
+                                lambda controller: getattr(controller, "document_invalid", False)),
+        document_identity.AWAITING: ("warn", ((n_("Continue in new chat"), INHERIT_CHAT), (n_("New chat"), NEW_CHAT)),
+                                     _awaiting_without_offer),
+        document_identity.UNSAVED: ("warn", ((n_("Continue in new chat"), INHERIT_CHAT), (n_("New chat"), NEW_CHAT)),
+                                    _awaiting_without_offer),
+        session_inherit.CONTINUED_FROM: ("info", (), None),
         session_page.SHARED: ("info", ((n_("Open live page"), OPEN_PAGE), (n_("Stop sharing"), STOP_SHARING)),
                               _page_live),
         session_page.STOPPED: ("info", ((n_("Share again"), SHARE_AGAIN),), _page_stopped),
@@ -226,10 +241,20 @@ def _card(message, key, latest, ui, controller, expanded):
         items += chat_welcome.notice_items(ui, controller)
     elif _offer(message) and _offer_stands(message, controller):
         items.append((iface_("Continue"), "welcome_continue_file", None))   # Only the person's click rebinds the chat.
+        if session_inherit.can_inherit(controller):
+            items.append((iface_("Continue in new chat"), INHERIT_CHAT, controller.state["id"]))
     own_value = chat_workspace_notice.card_moves(message) if _template(message) == chat_workspace_notice.CARD else None
-    items += [(iface_(label), action, own_value) for label, action in _own_actions(message, controller)[1]]
+    for label, action in _own_actions(message, controller)[1]:
+        if action == INHERIT_CHAT and not session_inherit.can_inherit(controller):
+            continue
+        items.append((iface_(label), action, controller.state["id"] if action == INHERIT_CHAT else own_value))
     body = _folder_card(message, controller, items, body)
     _write_refusal_card(message, controller, items)
+    if not details and _template(message) == session_inherit.CONTINUED_FROM and controller is not None:
+        handoff = (getattr(controller, "state", None) or {}).get("session_handoff")
+        if isinstance(handoff, dict) and isinstance(handoff.get("summary"), dict):
+            from . import session_inherit_ui
+            details = session_inherit_ui.details_text(handoff["summary"]) or handoff.get("details_text") or None
     actions = tuple((action, value, label, "secondary") for label, action, value in items)
     closable = _CLOSABLE.get(_template(message))
     return dict(kind=mark, title=title, body=body, actions=actions, details=details or None,
@@ -279,6 +304,10 @@ def draw(state, ui, controller, message, key, top, bottom, width, size, line_hei
         state["hits"].append((rect, "expand", ("notice", key)) if action == _DETAILS else (rect, action, value))
         if action == RESEND:   # What one click does, and that it may cost again.
             canvas_controls.label(state, RESEND, value, chat_resend.TIP)
+        elif action == "welcome_continue_file":
+            canvas_controls.label(state, action, value, CONTINUE_FILE_TIP)
+        elif action == INHERIT_CHAT:
+            canvas_controls.label(state, action, value, INHERIT_CHAT_TIP)
         elif card.get("close") and action == card["close"][0]:   # The x draws no words: its name for the pointer.
             canvas_controls.label(state, action, value, CLOSE_TIP)
 
@@ -290,6 +319,11 @@ def dispatch(context, controller, state, action, value):
     own = isinstance(value, tuple) and bool(value) and id(latest) == value[-1]   # Still the card's own row.
     if action == NEW_CHAT:
         bpy.ops.angelo.new_chat()
+    elif action == INHERIT_CHAT:
+        sid = value if isinstance(value, str) and value else controller.state["id"]
+        bpy.ops.angelo.inherit_chat(session_id=sid)
+    elif action == RECOVER_AUTOSAVE:
+        bpy.ops.wm.recover_auto_save('INVOKE_DEFAULT')
     elif action == OPEN_PAGE:   # This conversation's own page while it is live, through Angelo's URL opening.
         from . import session_page
         url = session_page.page_url(controller)

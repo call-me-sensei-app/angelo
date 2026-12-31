@@ -8,13 +8,8 @@ except ImportError:  # Host unit tests outside Blender.
     bpy = None
 
 from .v300_commit_helpers import (  # noqa: F401  Re-exported for callers and tests.
-    _collect_deep_exr_written,
-    _live,
-    _planned_deep_exr_files,
-    _record_receipt,
-    _record_remove_objects,
-    _safe_receipt,
-    apply_pipeline_hooks,
+    _collect_deep_exr_written, _live, _planned_deep_exr_files, _record_receipt,
+    _record_remove_objects, _safe_receipt, apply_pipeline_hooks,
 )
 from .v300_path_guard import require_write_path
 from . import mesh_buffers
@@ -28,57 +23,67 @@ def apply(stage, live_scene, _source_map=None, undo_journal=None, commit_receipt
     receipts = commit_receipts if isinstance(commit_receipts, dict) else {}
 
     # 0. Multi-physics coupled sim live sync (cloth/soft meshes, strand curves, rigid transforms/keyframes)
+    published_cache_map = {}
     for item in ex.get("v300_multiphysics_commits") or ():
-        for rec in item.get("rigids", ()):
-            h, new_loc, traj, bake_kf = rec[:4]
-            base_loc = rec[4] if len(rec) > 4 else None
-            live = _live(originals, aliases, live_scene, h)
-            if live is not None:
-                old_loc = tuple(live.location)
-                orig_loc = tuple(base_loc) if base_loc is not None else old_loc
-                had_ad = live.animation_data is not None
-                old_act_name = live.animation_data.action.name if (had_ad and live.animation_data.action) else None
-                if bake_kf and traj:
-                    for k, delta in enumerate(traj, start=1):
-                        live.location = (orig_loc[0] + delta[0], orig_loc[1] + delta[1], orig_loc[2] + delta[2])
-                        live.keyframe_insert("location", frame=k)
-                live.location = new_loc
-                new_act_name = live.animation_data.action.name if (live.animation_data and live.animation_data.action) else None
-                if undo_journal is not None:
-                    oname = live.name
-                    def _rb_rl(nm=oname, ol=old_loc, had=had_ad, oan=old_act_name, nan=new_act_name):
-                        o = bpy.data.objects.get(nm)
-                        if o is not None:
-                            if not had:
-                                o.animation_data_clear()
-                            elif o.animation_data is not None:
-                                o.animation_data.action = bpy.data.actions.get(oan) if oan else None
-                            o.location = ol
-                        if nan and nan != oan:
-                            na = bpy.data.actions.get(nan)
-                            if na is not None and na.users == 0:
-                                bpy.data.actions.remove(na)
-                    undo_journal.append(_rb_rl)
+        if item.get("rigids"):
+            from .jolt_physics_cache import commit_staged_rigid_record
+            for rec in item["rigids"]:
+                h = rec["handle"] if isinstance(rec, dict) else rec[0]
+                live = _live(originals, aliases, live_scene, h)
+                if live is not None:
+                    commit_staged_rigid_record(live, rec, undo_journal=undo_journal)
+        if item.get("jolt_meta") is not None:
+            import json as _json
+            from .jolt_physics_cache import JOLT_META_PROP
+            had_meta, old_meta = JOLT_META_PROP in live_scene, live_scene.get(JOLT_META_PROP)
+            live_scene[JOLT_META_PROP] = _json.dumps(item["jolt_meta"])
+            if undo_journal is not None:
+                sc_name = live_scene.name
+                def _rb_jm(sn=sc_name, hm=had_meta, om=old_meta):
+                    sc = bpy.data.scenes.get(sn)
+                    if sc is not None:
+                        if hm:
+                            sc[JOLT_META_PROP] = om
+                        else:
+                            sc.pop(JOLT_META_PROP, None)
+                undo_journal.append(_rb_jm)
         for rec in item.get("cloths", ()):
             h, arr = rec[0], rec[1]
             torn_edge_idx = rec[2] if len(rec) > 2 else ()
+            baked_sk_rec = rec[3] if len(rec) > 3 else None
             live = _live(originals, aliases, live_scene, h)
             if live is not None and live.type == "MESH" and len(live.data.vertices) * 3 == len(arr):
                 import numpy as _np
                 old_arr = _np.empty(len(arr), dtype=_np.float32)
                 mesh_buffers.read_positions(live.data, old_arr)
                 old_polys = [tuple(p.vertices) for p in live.data.polygons] if torn_edge_idx else None
-                mesh_buffers.write_positions(live.data, arr)
-                live.data.update()
-                if torn_edge_idx:
-                    from .multiphysics_ops import apply_torn_edges_to_mesh
-                    apply_torn_edges_to_mesh(live, torn_edge_idx)
+                had_sk_before = live.data.shape_keys is not None
+                sk_full_snap = None
+                orig_sk_act_ref = None
+                if baked_sk_rec is not None:
+                    from .studios.ipc_refine.anim_backup import restore_sim_shape_keys, snapshot_sim_shape_keys
+                    from .studios.ipc_refine.ops_helpers import _get_sk_action_ref
+                    sk_full_snap = snapshot_sim_shape_keys(live)
+                    orig_sk_act_ref = _get_sk_action_ref(live)
                 if undo_journal is not None:
                     oname = live.name
-                    def _rb_cm(nm=oname, oa=old_arr, opol=old_polys):
+                    def _rb_cm(nm=oname, oa=old_arr, opol=old_polys, had_sk=had_sk_before,
+                               sk_sn=sk_full_snap, act_r=orig_sk_act_ref, did_sk=baked_sk_rec is not None):
                         o = bpy.data.objects.get(nm)
                         if o is None or o.data is None:
                             return
+                        if did_sk:
+                            if not had_sk and o.data.shape_keys is not None:
+                                sk_ad = getattr(o.data.shape_keys, "animation_data", None)
+                                new_sk_act = sk_ad.action.name if (sk_ad and sk_ad.action) else None
+                                for kb in list(o.data.shape_keys.key_blocks)[::-1]:
+                                    o.shape_key_remove(kb)
+                                if new_sk_act:
+                                    na = bpy.data.actions.get(new_sk_act)
+                                    if na is not None and na.users == 0:
+                                        bpy.data.actions.remove(na)
+                            elif sk_sn is not None:
+                                restore_sim_shape_keys(o, sk_sn, orig_action_ref=act_r)
                         if len(o.data.vertices) * 3 == len(oa):
                             mesh_buffers.write_positions(o.data, oa)
                             o.data.update()
@@ -87,6 +92,16 @@ def apply(stage, live_scene, _source_map=None, undo_journal=None, commit_receipt
                             o.data.from_pydata(oa.reshape(-1, 3).tolist(), [], opol)
                             o.data.update()
                     undo_journal.append(_rb_cm)
+                if baked_sk_rec is not None:
+                    from .deformable_solver_helpers import bake_sim_frames_to_object
+                    start_f_b, frames_b = baked_sk_rec
+                    bake_sim_frames_to_object(live, live_scene, frames_b, bake_mode="SHAPE_KEYS", start_frame=start_f_b)
+                else:
+                    mesh_buffers.write_positions(live.data, arr)
+                    live.data.update()
+                if torn_edge_idx:
+                    from .multiphysics_ops import apply_torn_edges_to_mesh
+                    apply_torn_edges_to_mesh(live, torn_edge_idx)
         for h, pts_pairs in item.get("strands", ()):
             live = _live(originals, aliases, live_scene, h)
             if live is not None and live.type == "CURVE":
@@ -107,11 +122,28 @@ def apply(stage, live_scene, _source_map=None, undo_journal=None, commit_receipt
                                     for pt, co in zip(o.data.splines[idx_s].points, old_p):
                                         pt.co = co
                     undo_journal.append(_rb_st)
+        air_stage = item.get("airflow_cache_stage")
+        air_published = False
+        if isinstance(air_stage, dict) and air_stage.get("tmp_path"):
+            from .v300_airflow_commit_hooks import publish_staged_airflow_cache
+            air_published = publish_staged_airflow_cache(air_stage, live_scene, ex, undo_journal, published_cache_map)
         _record_receipt(receipts, "v300_multiphysics_commits", {
-            "rigids": len(item.get("rigids", ())),
-            "cloths": len(item.get("cloths", ())),
-            "strands": len(item.get("strands", ())),
+            "rigids": len(item.get("rigids", ())), "cloths": len(item.get("cloths", ())),
+            "strands": len(item.get("strands", ())), "airflow_cache_published": air_published,
         })
+
+    # 0b. Staged Jolt RigidBodyWorld .bphys point-cache writes (zero disk writes during PREVIEW!)
+    if ex.get("v410_jolt_point_cache_commits"):
+        from .jolt_physics_cache import commit_staged_jolt_point_cache
+        for pc_item in ex["v410_jolt_point_cache_commits"]:
+            commit_staged_jolt_point_cache(
+                live_scene, pc_item, undo_journal=undo_journal, receipts=receipts, record_receipt_fn=_record_receipt,
+            )
+
+    # 0c. Deferred Flow View, scene prop syncs & AngeloSimNodeTree sync (delegated to stay <= 500 lines).
+    if ex.get("v300_flow_view_clear") or ex.get("v300_flow_view_overlay") or ex.get("v300_scene_prop_syncs") or ex.get("v300_sim_pipeline_sync"):
+        from .v300_airflow_commit_hooks import apply_flow_view_and_pipeline_hooks
+        apply_flow_view_and_pipeline_hooks(ex, live_scene, undo_journal, receipts, published_cache_map)
 
     # 1. Custom ID property syncs (neural deformer weights, sculpt layers, inc undo)
     for target_h, prop_name, raw_val in ex.get("v300_prop_syncs") or ():
@@ -199,57 +231,95 @@ def apply(stage, live_scene, _source_map=None, undo_journal=None, commit_receipt
             _record_remove_objects(undo_journal, [obj_g], extra_node_groups=[g for g in bpy.data.node_groups if g not in before_ngs])
             _record_receipt(receipts, "v300_groom_builds", {"object": obj_g.name if obj_g is not None else item["name"]})
 
+    # 3a2. Procedural Prefab Quad Scalp builds (from groom_stack_ops FIT_PREFAB_SCALP)
+    if ex.get("v300_prefab_scalp_builds"):
+        from .studios.anyhair.prefab_scalp import materialize_prefab_scalp
+        for item in ex["v300_prefab_scalp_builds"]:
+            sc_alloc = {"object": [], "mesh": []}
+            if undo_journal is not None:
+                def _rb_sc(al=sc_alloc):
+                    for o in reversed(al["object"]):
+                        if o is not None and o.name in bpy.data.objects:
+                            bpy.data.objects.remove(o, do_unlink=True)
+                    for m in reversed(al["mesh"]):
+                        if m is not None and m.name in bpy.data.meshes and m.users == 0:
+                            bpy.data.meshes.remove(m)
+                undo_journal.append(_rb_sc)
+            s_obj = materialize_prefab_scalp(
+                live_scene, item["snapped"], item["faces"], item["uv"],
+                obj_name=item["obj_name"], source_name=item.get("source_name", ""),
+                preset=item.get("preset", "AUTO"),
+                on_alloc=lambda k, b, al=sc_alloc: al[k].append(b) if (k in al and b is not None) else None,
+            )
+            _record_receipt(receipts, "v300_prefab_scalp_builds", {"object": s_obj.name, "quads": int(len(item["faces"]))})
+
+    # Resolve any pending XGen target refs (from groom_stack_ops EXPORT_XGEN) to live object names & stable UIDs.
+    for xg in ex.get("v330_pending_groom_xgens") or ():
+        if xg.get("object_ref"):
+            live_c = _live(originals, aliases, live_scene, xg["object_ref"])
+            if live_c is not None:
+                xg["object_name"] = live_c.name
+                xg["object_uid"] = int(getattr(live_c, "session_uid", -1))
+
     # 3b. Mesh-to-Hair Groom materialization (native Hair Curves, Hair Cards, or Poly Curves)
     if ex.get("v300_mesh_hair_builds"):
         from .mesh_to_hair_ops import materialize_mesh_to_hair
+        from .studios.anyhair.xgen_io import xgen_bundle_paths
         for item in ex["v300_mesh_hair_builds"]:
-            alloc_objs, alloc_mats, alloc_ngs = [], [], []
+            if item.get("scalp_object_ref") or item.get("scalp_object_name"):
+                sc_live = _live(originals, aliases, live_scene, item.get("scalp_object_ref") or item.get("scalp_object_name"))
+                item = {**item, "scalp_object_name": sc_live.name if sc_live is not None else ""}
+            alloc = {"object": [], "data": [], "material": [], "node_group": [], "image": []}
             if undo_journal is not None:
-                # Register incremental rollback BEFORE first datablock allocation so mid-build failure cleans up!
-                def _rb_m2h(objs=alloc_objs, mats=alloc_mats, ngs=alloc_ngs):
-                    for o in reversed(objs):
+                def _rb_m2h(al=alloc):
+                    data_refs = []
+                    seen_ids = set()
+                    for o in reversed(al["object"]):
                         if o is not None and o.name in bpy.data.objects:
-                            data = o.data
+                            d = o.data
+                            if d is not None and id(d) not in seen_ids:
+                                seen_ids.add(id(d)); data_refs.append((type(d), d.name))
                             bpy.data.objects.remove(o, do_unlink=True)
-                            if data is not None and data.users == 0:
-                                for col in (bpy.data.meshes, bpy.data.curves, bpy.data.hair_curves):
-                                    if data.name in col:
-                                        col.remove(data)
-                                        break
-                    for m in reversed(mats):
-                        if m is not None and m.name in bpy.data.materials and m.users == 0:
-                            bpy.data.materials.remove(m)
-                    for g in reversed(ngs):
-                        if g is not None and g.name in bpy.data.node_groups and g.users == 0:
-                            bpy.data.node_groups.remove(g)
+                    for d in reversed(al["data"]):
+                        if d is not None and id(d) not in seen_ids:
+                            try:
+                                seen_ids.add(id(d)); data_refs.append((type(d), d.name))
+                            except ReferenceError:
+                                pass
+                    for cls, dname in data_refs:
+                        col = bpy.data.meshes if cls is bpy.types.Mesh else (bpy.data.hair_curves if cls is bpy.types.Curves else (bpy.data.curves if cls is bpy.types.Curve else None))
+                        blk = col.get(dname) if col is not None else None
+                        if blk is not None and blk.users == 0:
+                            col.remove(blk)
+                    for key, col in (("material", bpy.data.materials), ("image", bpy.data.images), ("node_group", bpy.data.node_groups)):
+                        for blk in reversed(al[key]):
+                            try:
+                                if blk is not None and blk.name in col and blk.users == 0:
+                                    col.remove(blk)
+                            except ReferenceError:
+                                pass
                 undo_journal.append(_rb_m2h)
-            def _on_alloc(kind, block, _ao=alloc_objs, _am=alloc_mats, _ag=alloc_ngs):
-                if block is None:
-                    return
-                if kind == "object" and block not in _ao:
-                    _ao.append(block)
-                elif kind == "material" and block not in _am:
-                    _am.append(block)
-                elif kind == "node_group" and block not in _ag:
-                    _ag.append(block)
-            obj_h, extra_h, mats_h, ngs_h = materialize_mesh_to_hair(
-                live_scene, item, allow_file_export=False, on_alloc=_on_alloc,
-            )
-            for o in (obj_h, *extra_h):
-                _on_alloc("object", o)
-            for m in mats_h:
-                _on_alloc("material", m)
-            for g in ngs_h:
-                _on_alloc("node_group", g)
+            def _on_alloc(kind, block, al=alloc):
+                k = "data" if kind in ("mesh", "curves", "curve") else kind
+                if block is not None and k in al and block not in al[k]:
+                    al[k].append(block)
+            obj_h, extra_h, mats_h, ngs_h = materialize_mesh_to_hair(live_scene, item, allow_file_export=False, on_alloc=_on_alloc)
+            for o in (obj_h, *extra_h): _on_alloc("object", o)
+            for m in mats_h: _on_alloc("material", m)
+            for g in ngs_h: _on_alloc("node_group", g)
             if obj_h is not None and item.get("export_abc_path"):
-                canon_abc = str(require_write_path(item["export_abc_path"], forbid_symlinks=True))
                 ex.setdefault("v330_pending_groom_abcs", []).append({
-                    "object_name": obj_h.name,
-                    "export_abc_path": canon_abc,
-                    "export_abc_preset": item.get("export_abc_preset", "ALEMBIC_YUP_CM"),
-                    "export_groups": item.get("export_groups"),
-                    "ue5_scale": item.get("ue5_scale", 1.0),
-                    "ue5_offset_cm": item.get("ue5_offset_cm", [0.0, 0.0, 0.0]),
+                    "object_name": obj_h.name, "object_uid": int(getattr(obj_h, "session_uid", -1)),
+                    "export_abc_path": str(require_write_path(item["export_abc_path"], forbid_symlinks=True)),
+                    "export_abc_preset": item.get("export_abc_preset", "ALEMBIC_YUP_CM"), "export_abc_cubic": bool(item.get("export_abc_cubic", False)),
+                    "export_groups": item.get("export_groups"), "ue5_scale": item.get("ue5_scale", 1.0), "ue5_offset_cm": item.get("ue5_offset_cm", [0.0, 0.0, 0.0]),
+                })
+            if obj_h is not None and item.get("export_xgen_path"):
+                canon_xg, _, _ = xgen_bundle_paths(item["export_xgen_path"], include_scalp=True, include_script=True, enforce_path_guard=True)
+                ex.setdefault("v330_pending_groom_xgens", []).append({
+                    "object_name": obj_h.name, "object_uid": int(getattr(obj_h, "session_uid", -1)),
+                    "export_xgen_path": canon_xg, "xgen_profile": item.get("xgen_profile", "GUIDES"),
+                    "xgen_scale_mode": item.get("xgen_scale_mode", "SCENE_METERS_TO_CM"), "xgen_scale_cm": float(item.get("xgen_scale_cm", 100.0)),
                 })
             _record_receipt(receipts, "v300_mesh_hair_builds", {
                 "object": obj_h.name if obj_h is not None else None,

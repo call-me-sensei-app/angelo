@@ -176,14 +176,16 @@ def _solid_key(space):
 def draw():
     """POST_PIXEL of every 3D view: the live view, in each region of the target view, while a worker is active. A draw
     that fails covers the view with an opaque card: never the document whose input is held (break-it P1-5 L3)."""
-    try:
-        _draw()
-    except Exception as error:   # noqa: BLE001 - printed once per kind; the region is covered instead.
-        from . import card_kit as kit, chat_view
-        region = bpy.context.region
-        if region is not None and shown is not None:
-            chat_view.shape(0, 0, region.width, region.height, kit.CARD)
-        _note_hold_error(error)
+    from . import ui_tokens as tk
+    with tk.themed():
+        try:
+            _draw()
+        except Exception as error:   # noqa: BLE001 - printed once per kind; the region is covered instead.
+            from . import card_kit as kit, chat_view
+            region = bpy.context.region
+            if region is not None and shown is not None:
+                chat_view.shape(0, 0, region.width, region.height, kit.CARD)
+            _note_hold_error(error)
 
 
 def _draw():
@@ -288,7 +290,7 @@ def _draw_chip(area, region, session_id):
     canvas_rtl.begin(region.width)   # The chips read from the right in a right-to-left language; the picture never.
     try:
         chat_view.shape(x, y, width, height, tk.TIP_FILL, height / 2)
-        chat_view.shape(x + 12 * scale, y + height / 2 - 3 * scale, 6 * scale, 6 * scale, kit.TEAL, 3 * scale)
+        chat_view.shape(x + 12 * scale, y + height / 2 - 3 * scale, 6 * scale, 6 * scale, tk.PICTURE_ACCENT, 3 * scale)
         chat_view.text(line, x + 22 * scale, y + 8 * scale, size, tk.TIP_TEXT)
         if inspected is not None and inspected[0] == session_id:
             _session, label, kind, px, py = inspected

@@ -6,6 +6,8 @@
 
 #if defined(WITH_OPENIMAGEDENOISE)
 
+#  include <memory>
+
 #  include "integrator/denoiser_gpu.h"
 #  include "integrator/denoiser_oidn_base.h"
 #  include "util/openimagedenoise.h"  // IWYU pragma: keep
@@ -16,10 +18,17 @@ CCL_NAMESPACE_BEGIN
 class OIDNDenoiserGPU : public DenoiserGPU {
  public:
   class State;
+  struct CachedEntry;
 
   OIDNDenoiserGPU(Device *denoiser_device, const DenoiseParams &params);
+  ~OIDNDenoiserGPU() override;
 
   static bool is_device_supported(const DeviceInfo &device);
+
+  /* Release all process-wide cached GPU OIDN devices/filters (called on Cycles shutdown). */
+  static void clear_cache();
+
+  void warm_up_async(int width, int height) override;
 
  protected:
   enum class ExecMode {
@@ -50,7 +59,11 @@ class OIDNDenoiserGPU : public DenoiserGPU {
                        const size_t pixel_stride_in_bytes,
                        size_t row_stride_in_bytes);
 
+  void release_borrowed_entry();
+
   OIDNDenoiserBase base_;
+  std::shared_ptr<CachedEntry> borrowed_entry_;
+  bool borrowed_entry_failed_ = false;
 
   /* Filter memory usage limit if we ran out of memory with OIDN's default limit. */
   int max_mem_ = 768;

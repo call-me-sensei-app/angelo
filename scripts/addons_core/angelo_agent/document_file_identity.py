@@ -22,16 +22,23 @@ import sys
 from types import SimpleNamespace
 
 _reading = None   # At load_pre: (the file Blender is about to read, its identity then).
+_last_gen = (None, None)   # (canonical_path, [size, mtime_ns]) captured by the latest stat/load/save.
+
+
+from . import document_continuity
 
 
 def _canonical(path):
-    return os.path.normcase(os.path.abspath(path))
+    return document_continuity.canonical(path)
 
 
 def reading(filepath, identify):
     """``load_pre``: ``filepath`` (the file Blender is about to read) and ``identify(filepath)`` now, before the read."""
     global _reading
-    _reading = (filepath, identify(filepath)) if filepath else None
+    if not filepath or document_continuity._is_remote_path(filepath):
+        _reading = None
+        return
+    _reading = (filepath, identify(filepath))
 
 
 def done_reading():
@@ -107,13 +114,55 @@ def identity_of(info):
     return [int(info.st_dev), int(info.st_ino), int(stamp)]
 
 
+def gen_of(info):
+    """[size, mtime_ns] generation evidence from a stat (or ``written``/``loaded``), or None."""
+    size = getattr(info, "st_size", None)
+    mtime_ns = getattr(info, "st_mtime_ns", None)
+    if type(size) is int and size >= 0 and type(mtime_ns) is int:
+        return [size, mtime_ns]
+    return None
+
+
+def note_gen(path, info):
+    """Remember ``[size, mtime_ns]`` for ``path`` (side-channel for ``document_identity`` so mocked identity helpers keep working)."""
+    global _last_gen
+    _last_gen = (_canonical(path), gen_of(info)) if path and info is not None else (None, None)
+
+
+def last_gen(path):
+    """Return the remembered ``[size, mtime_ns]`` for ``path``, or None."""
+    if not path or _last_gen[0] != _canonical(path):
+        return None
+    return list(_last_gen[1]) if _last_gen[1] is not None else None
+
+
+def native_tuple(found):
+    """(identity_of, gen_of) directly from a native 6-tuple ``(path, dev, ino, size, mtime_ns, created_ns)``."""
+    if not (isinstance(found, tuple) and len(found) == 6):
+        return None, None
+    _path, device, inode, size, modified_ns, created_ns = found
+    fields = dict(st_dev=device, st_ino=inode, st_size=size, st_mtime_ns=modified_ns)
+    if sys.platform == "darwin":
+        fields["st_birthtime"] = created_ns // 1_000_000_000 + (created_ns % 1_000_000_000) * 1e-9
+        fields["st_birthtime_ns"] = created_ns
+    info = SimpleNamespace(**fields)
+    # (0, 0) is the explicit missing-generation sentinel synced when original file generation was unavailable.
+    gen = None if (size == 0 and modified_ns == 0) else gen_of(info)
+    return identity_of(info), gen
+
+
 def at_load(path, identify, same_file):
     """In ``load_post``: the identity (``identity_of``) of the file the load read at ``path`` (``loaded``); where the
     process gives none, ``identify(path)`` after the read, which must be the file identified before it (``read``)."""
     found = loaded(path)
     if found is None:
+        note_gen(None, None)
+        if document_continuity._is_remote_path(path):
+            done_reading()
+            return None
         return read(path, identify(path), same_file)
     done_reading()
+    note_gen(path, found)
     return identity_of(found)
 
 
@@ -122,4 +171,71 @@ def at_save(path):
     (``written``); None (unknown) when it gave none, never a stat of ``path`` after the save's rename: a later load
     then offers the chats the document, never rebinds them."""
     found = written(path)
+    note_gen(path, found)
     return identity_of(found) if found is not None else None
+
+
+_BIDI = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+
+
+def valid_text(value, limit):
+    try:
+        return isinstance(value, str) and len(value) <= limit and "\0" not in value and value.encode("utf-8") is not None
+    except UnicodeError:
+        return False
+
+
+def display_name(path):
+    """The file's name as the composer shows it: control and BiDi override characters as U+FFFD."""
+    import unicodedata
+    name = os.path.basename(path) or "?"
+    return "".join("\ufffd" if (unicodedata.category(char) == "Cc" or char in _BIDI) else char for char in name)
+
+
+def stored_state(scenes, prop, id_re, local_fn):
+    """(id_or_None, state) across local scenes: ``"stamped"``, ``"unstamped"``, or ``"conflicting"``."""
+    seen = set()
+    for scene in scenes:
+        if not local_fn(scene):
+            continue
+        raw = scene.get(prop)
+        if raw is None:
+            continue
+        if not isinstance(raw, str) or not id_re.fullmatch(raw):
+            return None, "conflicting"
+        seen.add(raw)
+        if len(seen) > 1:
+            return None, "conflicting"
+    return (next(iter(seen)), "stamped") if len(seen) == 1 else (None, "unstamped")
+
+
+def clean_record(value, id_re, max_path):
+    """A saved ``document_file`` as this build reads it, else None (supports 128-bit Windows file IDs)."""
+    if not isinstance(value, dict) or not ({"id", "path", "scene", "file"} <= set(value) <= {"id", "path", "scene", "file", "stamped", "gen"}):
+        return None
+    identity, path, scene, file = value["id"], value["path"], value["scene"], value["file"]
+    if (identity is not None and not (isinstance(identity, str) and id_re.fullmatch(identity))) or not (valid_text(path, max_path) and valid_text(scene, max_path)):
+        return None
+    if file is not None and not document_continuity.valid_file(file):
+        return None
+    out = {"id": identity, "path": path, "scene": scene, "file": list(file) if file is not None else None}
+    if "stamped" in value:
+        if type(value["stamped"]) is not bool:
+            return None
+        out["stamped"] = value["stamped"]
+    if "gen" in value and value["gen"] is not None:
+        if not document_continuity.valid_gen(value["gen"]):
+            return None
+        out["gen"] = list(value["gen"])
+    return out
+
+
+def restore_stamps(prior, prop):
+    for scene, had, prev in prior or ():
+        try:
+            if had:
+                scene[prop] = prev
+            elif prop in scene:
+                del scene[prop]
+        except (TypeError, AttributeError, RuntimeError, ReferenceError):
+            pass

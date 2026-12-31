@@ -73,7 +73,7 @@ def release(now=False):
 
 def visible():
     """Whether a kept picture placed any mark in view (True before the first: it is not known yet)."""
-    return not _kept or any(entry["places"] for entry in _kept.values())
+    return not _kept or any(place.get("mark", True) for entry in _kept.values() for place in entry["places"])
 
 
 def key(area, region, controller, state, wait, now, *, drawn=False):

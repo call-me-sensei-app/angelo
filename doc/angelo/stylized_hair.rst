@@ -800,3 +800,33 @@ staged hair mesh with atomic commit and rollback):
 * ``hair_refit_avatar``
 * ``hair_custom_shapekeys``
 
+v4.1.0 Artist Ergonomics: Shapeable Panels, Marker Painting, 3D Sketch & Sub-Assembly Migration
+-----------------------------------------------------------------------------------------------
+
+Hosted inside the **Stylized Hair** card (**Panels, Crown & Inspect**), the modal draw tool
+(``angelo.stylized_hair_draw``), and extended ``stylized_hair_panel`` scene-program operations
+across macOS, Windows, and Linux:
+
+* **3D Hair Sketch Plan** (hotkey **T**, ``angelo.hair_sketch_plan``, ``stylized_hair_panel(operation="SKETCH_PLAN")``):
+  draws thin white non-renderable 3D hairstyle planning strokes around the head (or spawns a fitted preset:
+  ``ANIME_BOB``, ``LONG_STRAIGHT``, ``TWIN_TAILS``, ``SHORT_LAYERED``) before placing panels or locks.
+* **Shapeable Drawing Panels** (hotkey **S**, ``angelo.hair_panel_shape``, ``stylized_hair_panel(operation="SHAPE_POINTS")``):
+  displays green lattice control points on curved Drawing Panels with a true 3D surface-aligned yellow **Soft** falloff
+  reach ring (``[`` / ``]``), camera-plane drag, smooth C1 falloff displacement, head-local X-symmetry, brush-local
+  scalp BVH clearance, and full cancel/Undo rollback (plus copy-on-write mesh transfer in staged programs).
+* **Panel Marker Strand Painting & Quad Compilation** (hotkey **A**, ``angelo.hair_panel_paint`` /
+  ``angelo.hair_panel_compile``, ``stylized_hair_panel(operation="PAINT_STRAND"|"ERASE_STRAND"|"COMPILE_LOCKS")``):
+  paint rainbow Lock-ID strands across single or 2-island (``SIDE_LOCKS``) panels root-to-tip, outline wide locks
+  (visible 3D contour + translucent fill preview) and right-click inside to auto-fill, hold **Ctrl** to erase
+  (splitting gaps cleanly), mirror with **X** (with live mirror ghost stroke), cycle **Trunk → Branch → Twig** tiers
+  with **Q**, undo strokes with **Backspace**, inspect all panels' silhouettes together in 3D, and press **Enter** to
+  compile clean thickened quad hair locks with Strip UVs and canonical ``angelo_hair_spec_json`` writeback (compatible
+  with ``hair_strand_gizmo`` & ``hair_lock_patch`` across all nested tiers).
+* **Hair / Tail Sub-Assembly Migration & Head Proxy** (``angelo.hair_migrate_subassembly`` /
+  ``angelo.hair_head_proxy``, ``stylized_hair_panel(operation="MIGRATE_SUBASSEMBLY"|"HEAD_PROXY"|"INSPECT")``):
+  drop reusable procedural sub-assembly cards (``FLUFFY_TAIL``, ``TWIN_TAILS``, ``ANIME_BANGS``, ``SIDE_BRAID_ACCENT``,
+  ``AHOGE_CREST``) or pick another ``.blend`` via **From .blend…** with strict donor filtering, tracked datablocks,
+  and truthful ``hair_refit_avatar`` alignment, and optionally check centered ``ANIME_HEAD`` / ``REALISTIC_HEAD`` /
+  ``CHIBI_HEAD`` proxy shaped-surface patch overlap. Read-only ``INSPECT`` summarizes panel islands & painted strands.
+
+

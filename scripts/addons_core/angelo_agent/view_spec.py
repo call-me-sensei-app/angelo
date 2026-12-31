@@ -2,33 +2,14 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Closed read-only visual observation contract. No Blender dependency.
 
-``angelo_view`` returns actual native pixels of the bound scene. It never
-changes scene data, selection, mode, frame or the artist's visible viewport.
-Each entry of ``views`` chooses one camera: a named axis fitted to the targets,
-FIT (the artist's current viewport direction fitted to the targets), the
-scene's active camera, the exact camera of an earlier view_id (REUSE), or a
-free camera given by location and look_at (CAMERA, ``view_framing.free_camera``);
-a free camera with ``reference`` returns that attached image beside the view
-(``view_compare``, agent_execution.rst "Free cameras and reference pictures"),
-or with ``compare`` OVERLAY that image over the view, or OUTLINE the image's
-subject and the targets' silhouette outlined on the view with their distances
-(``view_outline``).
-
-SOLID, WIREFRAME, MATCAP, CURVATURE, MATERIAL and LIT draw the viewport
-(``view_looks``; LIT: EEVEE with the scene's own lights and world); DEPTH, like
-WEIGHT, is drawn by the host from the targets alone (``view_depth``). RENDERED is the scene camera rendered by the
-scene's own engine, small and bounded (``view_render``), or an existing
-picture when ``image`` names one: a finished job's file or Blender's Render
-Result (``view_finished``); ``file`` picks one output of a job that published
-several (``view_job_output``). ``region`` asks for a part of that frame at
-full detail instead of the whole frame scaled down.
-
-Beyond the viewport (doc/angelo/view_sources.rst): ``image`` also names an
-Image data-block's pixels (``IMAGE:<name>``), a mesh's UV layout (``UV``),
-what the person sees (``EDITOR``) or one pass of a render
-(``RENDER_RESULT:<pass>``, ``j<n>:<pass>``); ATTRIBUTE and WEIGHT shadings
-show colour attributes and vertex weights; ``frames`` makes one strip of a
-viewport look over several frames (``view_motion``).
+``angelo_view`` returns actual native pixels of the bound scene without changing scene data,
+selection, mode, frame or the artist's viewport. Each ``views`` item chooses a camera: named axis
+(incl. 45-deg FRONT_LEFT/FRONT_RIGHT/BACK_LEFT/BACK_RIGHT), FIT, SCENE_CAMERA, earlier view_id
+(REUSE), or free camera (``location``, ``look_at``, optional ``reference`` + ``compare``
+PAIR/OVERLAY/OUTLINE/HEATMAP). SOLID/WIREFRAME/MATCAP/CURVATURE/MATERIAL/LIT draw the viewport;
+DEPTH/WEIGHT/SILHOUETTE are host-drawn; RENDERED runs F12 or shows an existing ``image`` source
+(job ID, LAST_JOB, RENDER_RESULT, IMAGE:<name>, UV, EDITOR, WEB); ``frames`` makes a motion strip;
+``sheet``, ``isolate``, ``against``, ``annotate`` and ``crop`` provide diagnostic QA views.
 """
 
 import json
@@ -41,15 +22,16 @@ from .view_framing import (ADAPTIVE_RESOLUTION_ENV, DETAIL_RESOLUTION, LAYOUT_RE
                            LOOK_RESOLUTION, adaptive_resolution, adaptive_resolution_enabled, default_resolution)
 
 TOOL_NAME = "angelo_view"
-AXES = ("FRONT", "BACK", "LEFT", "RIGHT", "TOP", "BOTTOM", "ISO")
+AXES = ("FRONT", "BACK", "LEFT", "RIGHT", "FRONT_LEFT", "FRONT_RIGHT", "BACK_LEFT", "BACK_RIGHT",
+        "TOP", "BOTTOM", "ISO")
 FIT = "FIT"
 SCENE_CAMERA = "SCENE_CAMERA"
 FRAMINGS = AXES + (FIT, SCENE_CAMERA)
 LIT, RENDERED, ATTRIBUTE, WEIGHT = "LIT", "RENDERED", "ATTRIBUTE", "WEIGHT"
 UV_CHECKER = "UV_CHECKER"
-MATCAP, CURVATURE, DEPTH = "MATCAP", "CURVATURE", "DEPTH"
-SHADINGS = ("SOLID", "WIREFRAME", MATCAP, CURVATURE, "MATERIAL", ATTRIBUTE, UV_CHECKER, WEIGHT, DEPTH, LIT,
-            RENDERED)
+MATCAP, CURVATURE, DEPTH, SILHOUETTE = "MATCAP", "CURVATURE", "DEPTH", "SILHOUETTE"
+SHADINGS = ("SOLID", "WIREFRAME", MATCAP, CURVATURE, "MATERIAL", ATTRIBUTE, UV_CHECKER, WEIGHT, DEPTH,
+            SILHOUETTE, LIT, RENDERED)
 RESOLUTIONS = (256, 384, 512, 768, 1024)
 MAX_TARGETS = 16
 MAX_VIEWS = 3
@@ -59,29 +41,30 @@ MAX_VIEWS = 3
 # such pairs only may have MAX_PAIRS of them, each one picture of the request's budget (claude_evidence).
 CAMERA = "CAMERA"
 MAX_PAIRS = 6
+MAX_SHEET_VIEWS = 12
 MAX_COORDINATE = 1e6
 LENS_MM = (1.0, 5000.0)          # action_camera_light_spec.CAMERA_FIELDS' bounds for a camera's lens and scale.
 ORTHO_SCALE = (0.001, 100000.0)
 DEFAULT_LENS_MM = 50.0           # Blender's new camera.
 ROLL_DEG = (-180.0, 180.0)
-_CAMERA_FIELDS = frozenset({"camera", "location", "look_at", "lens", "ortho_scale", "roll_deg", "reference", "compare"})
-# How a reference is shown with its view (view_compare): beside it, over it, or as outlines with distances.
-PAIR, OVERLAY, OUTLINE = "PAIR", "OVERLAY", "OUTLINE"
-COMPARES = (PAIR, OVERLAY, OUTLINE)
+_CAMERA_FIELDS = frozenset({"camera", "axis", "location", "look_at", "lens", "ortho_scale", "roll_deg", "reference", "compare"})
+# How a reference is shown with its view (view_compare): beside it, over it, outlines with distances, or diff heatmap.
+PAIR, OVERLAY, OUTLINE, HEATMAP = "PAIR", "OVERLAY", "OUTLINE", "HEATMAP"
+COMPARES = (PAIR, OVERLAY, OUTLINE, HEATMAP)
 # Bounds, three coordinates, field names and the reference's existence are checked by the host (_camera_item),
 # whose one-line refusals cost a model less than a plan schema's (plan_schema.without_lengths).
 _VECTOR = {"type": "array", "items": {"type": "number"}}
 CAMERA_ITEM = {"type": "object", "properties": {
-    "camera": {"enum": [SCENE_CAMERA]},
+    "camera": {"enum": [SCENE_CAMERA]}, "axis": {"type": "string"},
     "location": _VECTOR, "look_at": _VECTOR, "lens": {"type": "number"}, "ortho_scale": {"type": "number"},
     "roll_deg": {"type": "number"},
     "reference": {"type": "string"}, "compare": {"type": "string", "enum": list(COMPARES)}}}
 # Read by every runtime: Claude's plan carries schemas without tool descriptions, and Codex shows a field's
 # description where it shows no item's.
-VIEWS_NOTE = ("1-3, or up to %d with reference: free (location, look_at, Z up, roll_deg, straight down: as TOP; "
+VIEWS_NOTE = ("1-3, 2-%d sheet, or up to %d with reference: free (location, look_at, Z up, roll_deg, straight down: as TOP; "
               "lens/36 mm sensor default %d or ortho_scale; render aspect) or camera=SCENE_CAMERA. "
-              "reference: reference_id (left; OVERLAY: half over the view; OUTLINE (targets): outlines and their distances)."
-              % (MAX_PAIRS, DEFAULT_LENS_MM))
+              "reference: reference_id (left; OVERLAY: half over the view; OUTLINE (targets): outlines and their distances; HEATMAP)."
+              % (MAX_SHEET_VIEWS, MAX_PAIRS, DEFAULT_LENS_MM))
 # What a RENDERED look may cost, stated in the description below and enforced by view_render: the samples
 # of one look, its wall-clock budget, and the rendering a single request may spend on looks in all.
 RENDER_SAMPLES = 32
@@ -99,7 +82,7 @@ IMAGE = r"^(RENDER_RESULT|LAST_JOB|j[1-9][0-9]{0,8}|IMAGE|UV|EDITOR|WEB)(:.+)?$"
 # Sources that show current state, made by view_finished's SOURCES like any picture, never a job to wait for.
 CURRENT_SOURCES = (IMAGE_DATA, UV, EDITOR, WEB)
 # Their pictures' framings, and a strip's: receipts count them as pictures of the scene now, not of a render.
-CURRENT_FRAMINGS = ("IMAGE_DATA", "UV_LAYOUT", "EDITOR", "STRIP", "WEB_PREVIEW")
+CURRENT_FRAMINGS = ("IMAGE_DATA", "UV_LAYOUT", "EDITOR", "STRIP", "WEB_PREVIEW", "CONTACT_SHEET")
 WAIT_SECONDS = 600  # Per request, shared by every pending render-job view.
 # ``region``: [left, top, right, bottom], fractions of the frame from its top-left corner. Its shorter side
 # is at least MIN_REGION of the frame, so a part is never a few pixels.
@@ -116,9 +99,9 @@ MAX_FILE = 200
 VIEW_TOOLS = [{
     "name": TOOL_NAME,
     "description": (
-        "Read-only native scene images for visual check (no data/selection/mode/frame/viewport edits). targets=observed "
+        "Read-only views: sheets (2-12), SILHOUETTE, isolate, diff against, HOTSPOT. No data/selection/mode/frame/viewport edits. targets=observed "
         "handles (empty=all visible; visible objects occlude, nearer geometry clips). views: FRONT/BACK/LEFT/RIGHT/TOP/"
-        "BOTTOM/ISO (fitted ortho; FRONT looks along +Y), FIT (viewport dir), SCENE_CAMERA, prior view_id, or free camera (views). "
+        "BOTTOM/ISO/45-deg (fitted ortho; FRONT looks along +Y), FIT (viewport dir), SCENE_CAMERA, prior view_id, or free camera (views). "
         "SOLID/WIREFRAME/MATCAP (clay)/CURVATURE (cavity)=fixed Workbench; MATERIAL=EEVEE Material Preview with "
         "built-in HDRI (no scene lights); LIT is the same EEVEE draw with the scene's own lights and world (a quick "
         "approximation for Cycles; first MATERIAL/LIT may compile shaders). RENDERED (views [\"SCENE_CAMERA\"] only) "
@@ -137,8 +120,13 @@ VIEW_TOOLS = [{
         "e.g. Depth, Normal, CryptoObject00 or <layer>.<pass>). OpenEXR is shown as an 8-bit preview in the scene's "
         "view transform (a non-colour map as its stored values, with none), transparent pixels over a grey checkerboard. "
         "image IMAGE:<name>=in-memory datablock; UV (1 mesh)=active UV/texture; ATTRIBUTE=colour attr; UV_CHECKER=UV color grid; "
-        "DEPTH (targets, isolated)=near-white/far-dark; WEIGHT (targets, isolated)=group weights (blue/green/red, black=unassigned); "
-        "EDITOR/EDITOR:<type>=active/largest editor. frames (2-8 ints, 1 view)=strip. annotate/crop add HUD overlays or zoom cells. "
+        "DEPTH (targets, isolated)=near-white/far-dark; SILHOUETTE=pure B&W geometric mask (isolated to targets when given); "
+        "WEIGHT (targets, isolated)=group weights (blue/green/red, black=unassigned); "
+        "EDITOR/EDITOR:<type>=active/largest editor. frames (2-8 ints, 1 view)=strip. sheet=true packs 2-12 views "
+        "(incl. 45-deg FRONT_LEFT/FRONT_RIGHT/BACK_LEFT/BACK_RIGHT, uniform turnaround scale) into 1 labeled contact sheet. "
+        "isolate=true draws only targets (lights kept). against=prior view_id (or {view_id,mode:STRIP|HEATMAP|PAIR}) returns "
+        "before/after diff heatmap (or silhouette IoU) & hotspots; compare HEATMAP diffs against reference (supports axis+reference). "
+        "annotate/crop add HUD overlays or zoom cells ('A1'-'D4', target, or 'HOTSPOT'/'HOTSPOT:1-3'). "
         "Returns revisions, cameras, epoch, uncertainty; view_ids expire on load/Undo/Redo/restart."
         % (RENDER_SAMPLES, RENDER_SECONDS, RENDER_REQUEST_SECONDS)),
     "inputSchema": {
@@ -146,7 +134,7 @@ VIEW_TOOLS = [{
         "properties": {
             "targets": {"type": "array", "items": HANDLE, "maxItems": MAX_TARGETS,
                         "uniqueItems": True, "default": []},
-            "views": {"type": "array", "minItems": 1, "maxItems": MAX_PAIRS, "uniqueItems": True,
+            "views": {"type": "array", "minItems": 1, "maxItems": MAX_SHEET_VIEWS, "uniqueItems": True,
                       "description": VIEWS_NOTE,
                       "items": {"anyOf": [{"type": "string", "enum": list(FRAMINGS)},
                                           {"type": "string", "format": "uuid"}, CAMERA_ITEM]}},
@@ -161,7 +149,10 @@ VIEW_TOOLS = [{
             # Frame numbers and the least count are checked by the host (_check_frames): the schema stays compact.
             "frames": {"type": "array", "items": {"type": "integer"}, "maxItems": MAX_FRAMES},
             "annotate": {"type": "array", "items": {"type": "string"}},
-            "crop": {"anyOf": [{"type": "string"}, {"type": "object", "properties": {"grid": {"type": "string"}, "target": {"type": "string"}, "region": {"type": "array", "items": {"type": "number"}}}, "additionalProperties": False}]},
+            "crop": {"anyOf": [{"type": "string"}, {"type": "object"}]},
+            "sheet": {"type": "boolean"},
+            "isolate": {"type": "boolean"},
+            "against": {"anyOf": [{"type": "string"}, {"type": "object"}]},
         },
         "required": ["views"],
         "additionalProperties": False,
@@ -211,6 +202,13 @@ def _camera_item(value, index, where=None, fields=_CAMERA_FIELDS):
         if extra:
             raise ValueError("%s with camera %s has unexpected field %s" % (where, SCENE_CAMERA, str(extra[0])[:40]))
         item["camera"] = SCENE_CAMERA
+    elif "axis" in value:
+        if type(value["axis"]) is not str or value["axis"] not in AXES:
+            raise ValueError("%s.axis must be a named axis (%s)" % (where, ", ".join(AXES)))
+        extra = sorted(set(value) - ({"axis", "reference", "compare"} & fields), key=str)
+        if extra:
+            raise ValueError("%s with axis has unexpected field %s" % (where, str(extra[0])[:40]))
+        item["axis"] = value["axis"]
     else:
         for field in ("location", "look_at"):
             point = value.get(field)
@@ -236,9 +234,11 @@ def _camera_item(value, index, where=None, fields=_CAMERA_FIELDS):
             raise ValueError("%s.reference is the reference_id of an image attached to this conversation" % where) from None
     elif item.get("camera") == SCENE_CAMERA and "compare" not in value:
         raise ValueError("%s with camera %s requires reference (pass \"%s\" directly without a reference)" % (where, SCENE_CAMERA, SCENE_CAMERA))
+    elif "axis" in item:
+        raise ValueError("%s with axis requires reference (pass \"%s\" directly without a reference)" % (where, item["axis"]))
     if "compare" in value:
         if type(value["compare"]) is not str or value["compare"] not in COMPARES:
-            raise ValueError("%s.compare is PAIR (beside), OVERLAY (over) or OUTLINE (outlines and distances)" % where)
+            raise ValueError("%s.compare is PAIR (beside), OVERLAY (over), OUTLINE (outlines and distances) or HEATMAP" % where)
         if "reference" not in item:
             raise ValueError("%s.compare shows a reference with this view: give reference too" % where)
         if value["compare"] != PAIR:
@@ -355,18 +355,21 @@ def validate_view(name, args, *, adaptive=None):
     if len(set(targets)) != len(targets):
         raise ValueError("Repeated view target")
     views = args["views"]
-    if type(views) is not list or not 1 <= len(views) <= MAX_PAIRS:
-        raise ValueError(f"Request 1-{MAX_VIEWS} views per call, or 1-{MAX_PAIRS} free cameras that all have reference")
+    if type(views) is not list or not 1 <= len(views) <= MAX_SHEET_VIEWS:
+        raise ValueError(f"Request 1-{MAX_VIEWS} views per call, 2-{MAX_SHEET_VIEWS} with sheet=true, "
+                         f"or 1-{MAX_PAIRS} reference cameras")
     views = [_view_item(view, index) for index, view in enumerate(views)]
-    if len(views) > MAX_VIEWS and not all(type(view) is dict and "reference" in view for view in views):
-        raise ValueError(f"Request 1-{MAX_VIEWS} views per call; only free cameras that all have reference may be "
-                         f"up to {MAX_PAIRS} (this call has {len(views)} views)")
+    sheet_req = args.get("sheet") is True
+    all_ref = all(type(view) is dict and "reference" in view for view in views)
+    if len(views) > MAX_VIEWS and not sheet_req and not (all_ref and len(views) <= MAX_PAIRS):
+        raise ValueError(f"Request 1-{MAX_VIEWS} views per call; 2-{MAX_SHEET_VIEWS} requires sheet=true, "
+                         f"or up to {MAX_PAIRS} cameras that all have reference (this call has {len(views)} views)")
     if len({_identity(view) for view in views}) != len(views):
         raise ValueError("Repeated view")
     shading = args.get("shading", "SOLID")
     if type(shading) is not str or shading not in SHADINGS:
         raise ValueError("Choose SOLID, WIREFRAME, MATCAP, CURVATURE, MATERIAL, ATTRIBUTE, UV_CHECKER, WEIGHT, DEPTH, "
-                         "LIT or RENDERED shading")
+                         "SILHOUETTE, LIT or RENDERED shading")
     resolution = default_resolution(args, views, shading, adaptive)
     if type(resolution) is not int or resolution not in RESOLUTIONS:
         raise ValueError("Choose a view resolution of 256, 384, 512, 768 or 1024 pixels")
@@ -420,6 +423,18 @@ def validate_view(name, args, *, adaptive=None):
     if "crop" in args:
         from . import view_diagnostics
         checked["crop"] = view_diagnostics.validate_crop(args["crop"])
+        if "frames" in checked:
+            raise ValueError("crop cannot be combined with frames strips")
+        if shading == RENDERED and isinstance(checked["crop"], dict) and "hotspot" in checked["crop"]:
+            raise ValueError("crop='HOTSPOT' requires a viewport diff (against or reference compare), not RENDERED")
+    if "sheet" in args or "isolate" in args or "against" in args:
+        from . import view_diag_math
+        if "sheet" in args and view_diag_math.validate_sheet(args["sheet"], views, checked):
+            checked["sheet"] = True
+        if "isolate" in args and view_diag_math.validate_isolate(args["isolate"], targets, checked):
+            checked["isolate"] = True
+        if "against" in args:
+            checked["against"] = view_diag_math.validate_against(args["against"], checked)
     return checked
 
 
@@ -461,29 +476,8 @@ def rendered_split(args):
 
 
 def normalize_view(args):
-    """The calls a view request a plan refuses means unambiguously, with a note; None when it can mean more than one
-    thing.
-
-    Two classes (doc/angelo/agent_execution.rst, "Visual observation"), each
-    validated whole afterwards, so the request's only fault was the one fixed:
-
-    * RENDERED with ``SCENE_CAMERA`` and named cameras (axes, FIT): RENDERED
-      renders only the scene camera, and another camera's look with the
-      scene's lights and world is LIT, so it becomes RENDERED for
-      ``SCENE_CAMERA`` plus LIT for the others (no other argument than targets
-      and resolution);
-    * an existing picture (``image``) with one views item and shading left
-      out or RENDERED: no camera or shading changes a picture, so it is shown
-      as RENDERED ``SCENE_CAMERA``, the only form the contract has for it.
-
-    In the recorded 1.0 runs the model's own correction was exactly this in 13
-    of 14 and 2 of 2 refusals (the 14th asked for the render alone). Not
-    normalised: an earlier view_id with RENDERED, beside ``SCENE_CAMERA`` or
-    not (it may mean the scene camera's render or a LIT look of that exact
-    camera, which may have moved since), ``frame`` without a job picture (a scene frame no
-    read-only look can show; dropping it shows another frame), an explicit
-    viewport shading beside ``image``, and anything else.
-    """
+    """Rewrite unambiguous view refusals (RENDERED + extra named cameras -> RENDERED+LIT; ``image`` + 1 view ->
+    RENDERED SCENE_CAMERA) and validate whole; returns ``(calls, note)`` or None if ambiguous."""
     if type(args) is not dict or type(args.get("views")) is not list:
         return None
     views = args["views"]

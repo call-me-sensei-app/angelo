@@ -68,6 +68,95 @@ def _preserve_window(window_at, scene_at, layer_at):
         _restore_window(window_at(), scene_at(), layer_at())
 
 
+def is_camera_flatten_modifier(mod) -> bool:
+    """True when ``mod`` is an Angelo Camera-Axis Perspective Flatten GN modifier (view-dependent, never bake on export)."""
+    if mod is None or getattr(mod, "type", None) != "NODES":
+        return False
+    if getattr(mod, "name", "") == "Angelo_CameraFlatten_GN":
+        return True
+    ng = getattr(mod, "node_group", None)
+    if ng is not None and hasattr(ng, "get"):
+        raw = ng.get("_angelo_gn_manifest")
+        if isinstance(raw, str) and '"camera_flatten"' in raw:
+            return True
+    return False
+
+
+def is_through_bangs_helper(obj) -> bool:
+    """Return True if ``obj`` is a Blender-only Through-Bangs overlay or hair-raycast proxy."""
+    if obj is None:
+        return False
+    return ("angelo_through_bangs_overlay_v1" in obj) or (str(obj.get("angelo_through_bangs_role", "")) in ("overlay", "hair_proxy"))
+
+
+@contextmanager
+def suppress_camera_flatten(scene=None):
+    """Temporarily mute ``Angelo_CameraFlatten_GN`` and hide Blender-only Through-Bangs overlays during mesh/engine exports."""
+    try:
+        import bpy
+    except ImportError:
+        yield
+        return
+    objs = getattr(scene, "objects", None) if scene is not None else getattr(bpy.data, "objects", ())
+    saved = []
+    saved_helpers = []
+    touched = set()
+    vl = getattr(bpy.context, "view_layer", None)
+    for obj in objs or ():
+        if getattr(obj, "type", None) != "MESH":
+            continue
+        if is_through_bangs_helper(obj):
+            was_vp = bool(getattr(obj, "hide_viewport", False))
+            was_ren = bool(getattr(obj, "hide_render", False))
+            was_sel = False
+            if vl is not None:
+                try:
+                    was_sel = bool(obj.select_get(view_layer=vl))
+                    if was_sel:
+                        obj.select_set(False, view_layer=vl)
+                except Exception:
+                    was_sel = False
+            saved_helpers.append((obj, was_vp, was_ren, was_sel))
+            obj.hide_viewport = True
+            obj.hide_render = True
+            touched.add(obj)
+        for mod in getattr(obj, "modifiers", ()) or ():
+            is_tb_mod = (getattr(mod, "type", None) == "NODES" and getattr(mod, "name", "") == "Angelo_ThroughBangs_GN")
+            if (is_camera_flatten_modifier(mod) or is_tb_mod) and (getattr(mod, "show_viewport", False) or getattr(mod, "show_render", False)):
+                saved.append((obj, mod, bool(mod.show_viewport), bool(mod.show_render)))
+                mod.show_viewport = False
+                mod.show_render = False
+                touched.add(obj)
+    for obj in touched:
+        obj.update_tag()
+    if touched and vl is not None:
+        vl.update()
+    try:
+        yield
+    finally:
+        for obj, mod, was_vp, was_ren in saved:
+            try:
+                mod.show_viewport = was_vp
+                mod.show_render = was_ren
+                obj.update_tag()
+            except ReferenceError:
+                pass
+        for obj, was_vp, was_ren, was_sel in saved_helpers:
+            try:
+                obj.hide_viewport = was_vp
+                obj.hide_render = was_ren
+                if was_sel and vl is not None:
+                    obj.select_set(True, view_layer=vl)
+                obj.update_tag()
+            except Exception:
+                pass
+        if touched and vl is not None:
+            try:
+                vl.update()
+            except Exception:
+                pass
+
+
 def _restore_window(window, scene, layer):
     if window is not None and scene is not None:
         if window.scene != scene:

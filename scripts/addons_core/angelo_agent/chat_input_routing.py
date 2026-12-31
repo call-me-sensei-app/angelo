@@ -31,6 +31,26 @@ def drop_focus(areas, views):
             area.tag_redraw()
 
 
+def focus_composer(operator, areas, views, area):
+    """Give ``area``'s composer keyboard focus and reset its caret blink to visible."""
+    from . import chat_composer
+    if operator.focused_area != area.session_uid:
+        for other in areas:
+            if other.session_uid != area.session_uid:
+                other_state = views.get(other.session_uid)
+                if other_state is not None and (other_state.get("focused") or other_state.get("transcript_focus")):
+                    chat_key_arming.leave(other_state)
+                    other_state["focused"] = False
+                    chat_selection.blur(other_state)
+                    other.tag_redraw()
+    state = views.setdefault(area.session_uid, {})
+    operator.focused_area = area.session_uid
+    operator.just_sent = None
+    state["focused"] = True
+    chat_composer.touch_caret(state)
+    return state
+
+
 def startup_focus(areas, views, is_chat, fallback):
     chats = [(a.session_uid, views.get(a.session_uid, {})) for a in areas if is_chat(a)]
     focused = next((p for p, state in chats if state.get("focused")), None)
@@ -153,8 +173,7 @@ def requests(operator, areas, views, is_chat):
         cancel_pointer(operator, areas, views)
         operator.release_keyboard(areas)
     if focused and not blur:
-        operator.focused_area = focused.session_uid
-        views[operator.focused_area]["focused"] = True
+        focus_composer(operator, areas, views, focused)
         focused.tag_redraw()
 
 

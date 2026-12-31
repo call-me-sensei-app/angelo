@@ -24,7 +24,8 @@ from .view_spec import RENDERED, RENDERED_CAMERA, TOOL_NAME as VIEW_TOOL, render
 MAX_POST_VIEWS = 4
 _PLACEHOLDER_PREFIX = "scn:" + "0" * 32 + ":"
 _ALIAS_TARGET_TOOLS = frozenset({VIEW_TOOL, "angelo_scene_object", "angelo_scene_relationships"})
-_VIEW_RECEIPT_FIELDS = ("id", "view_id", "name", "view", "framing", "shading", "width", "height", "reference_guide")
+_VIEW_RECEIPT_FIELDS = ("id", "view_id", "name", "view", "framing", "shading", "width", "height", "reference_guide",
+                        "diff", "hotspots", "silhouette", "silhouette_diff", "against", "hotspot_crop", "sheet", "grid", "tiles")
 
 
 def _next_placeholder(used, counter):
@@ -89,7 +90,7 @@ def validate_post_views(post_views, *, aliases=frozenset(), consumed=frozenset()
         if placeholder_to_alias:
             checked["targets"] = [placeholder_to_alias.get(ref, ref) for ref in checked["targets"]]
         if checked.get("shading") != RENDERED:
-            counted_views += len(checked["views"])
+            counted_views += 1 if checked.get("sheet") else len(checked["views"])
             if counted_views > VIEW_IMAGE_LIMIT:
                 raise ValueError(f"post_views requests {counted_views} kept views, exceeding the "
                                  f"{VIEW_IMAGE_LIMIT}-view conversation limit")

@@ -712,12 +712,19 @@ bool wm_exit_session_recovery_write(Main *bmain)
 
   BlendFileWriteParams blend_file_write_params{};
   blend_file_write_params.use_durable = true;
+  FileIdentity written{};
+  bool written_valid = false;
+  blend_file_write_params.written = &written;
+  blend_file_write_params.written_valid = &written_valid;
   if (!BLO_write_file(bmain, filepath, fileflags, &blend_file_write_params, nullptr)) {
+    WM_angelo_quit_written_note(false);
     return false;
   }
   CLOG_INFO_NOCHECK(&LOG_BLEND, "Saved session recovery to \"%s\"", filepath);
-  /* Angelo: the session's unconfirmed Save over a restored document is asked again. */
-  WM_angelo_recovery_note_write(bmain, filepath);
+  /* Angelo: the session's unconfirmed Save over a restored document is asked again, and the
+   * private recovery receipt records the descriptor-backed identity of quit.blend. */
+  WM_angelo_recovery_note_write(bmain, filepath, written_valid ? &written : nullptr);
+  WM_angelo_quit_written_note(true);
   return true;
 }
 

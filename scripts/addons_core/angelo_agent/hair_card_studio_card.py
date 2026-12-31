@@ -4,12 +4,7 @@
 
 from dataclasses import dataclass
 
-from . import (
-    card_fold,
-    card_keep_clear as keep,
-    card_kit as kit,
-    studio_card_controls as ctrl,
-)
+from . import card_fold, card_keep_clear as keep, card_kit as kit, studio_card_controls as ctrl
 from .hair_card_studio_presets import COLOR_PALETTES
 from .ui_text import iface_, is_rtl, join, language, n_
 
@@ -24,6 +19,7 @@ CHIP_HAIR = n_("Editing: {name}")
 CHIP_SOURCE = n_("Source: {name}")
 LOCK_BTN = n_("Toggle Lock")
 SOURCE_LABEL = n_("Source")
+CARD_STYLE_LABEL = n_("Card Style")
 PRESET_LABEL = n_("Hairstyle Preset")
 VIEW_LABEL = n_("Viewport Display")
 MACROS_SECTION = n_("Art Direct Macros")
@@ -42,6 +38,8 @@ ROOT_LABEL = n_("Root Darkness")
 TIP_LABEL = n_("Tip Lightening")
 GREY_LABEL = n_("Silver / Grey")
 TELEM_FMT = n_("{tris}k / {budget}k tris · {cards} cards · Cov {cov}% · {clip} clip")
+TELEM_CONV_FMT = n_("{tris}k / {budget}k tris · {cards} cards · {clip} clip")
+TELEM_CONV_NOCLIP_FMT = n_("{tris}k / {budget}k tris · {cards} cards")
 LAYER_SUB_FMT = n_("{tris}k tris · {state}")
 STATE_LOCKED = n_("Locked")
 STATE_UNLOCKED = n_("Editable")
@@ -53,6 +51,8 @@ EXPORT_BTN = n_("Export GLB")
 DONE = n_("Done")
 
 SOURCE_CHOICES = (("PRESET", n_("Preset")), ("FROM_MESH", n_("From Mesh")), ("FROM_CURVES", n_("From Curves")))
+CARD_STYLE_CHOICES = (("STANDARD", n_("Standard")), ("ANIME_BLADES", n_("Anime 3D Blades")), ("REALISTIC_LAYERS", n_("Realistic Atlas")))
+CARD_STYLE_CURVE_CHOICES = (("ANIME_BLADES", n_("Anime 3D Blades")), ("STANDARD", n_("Standard")))
 VIEW_CHOICES = (("CURVES", n_("Curves")), ("SOLID", n_("Solid")), ("TEXTURED", n_("Textured")))
 PRESET_CHOICES = (
     ("WAVY_PONYTAIL", n_("Wavy Ponytail")), ("CURLY_FADE", n_("Curly Fade")), ("LAYERED_BOB", n_("Layered Bob")),
@@ -72,14 +72,11 @@ COLOR_SWATCHES_2 = (
     ("SILVER", n_("Silver"), COLOR_PALETTES["SILVER"]["swatch_rgba"]),
 )
 SLIDER_SPECS = {
-    "length": ("length", 0.35, 2.0, 0.05),
-    "volume": ("volume", 0.40, 1.8, 0.05),
-    "clump": ("clump", 0.20, 1.8, 0.05),
-    "wave": ("wave", 0.0, 2.0, 0.05),
+    "length": ("length", 0.35, 2.0, 0.05), "volume": ("volume", 0.40, 1.8, 0.05),
+    "clump": ("clump", 0.20, 1.8, 0.05), "wave": ("wave", 0.0, 2.0, 0.05),
     "hairline_softness": ("hairline_softness", 0.25, 2.0, 0.05),
     "root_darkness": ("root_darkness", 0.0, 0.80, 0.05),
-    "tip_lightening": ("tip_lightening", 0.0, 0.60, 0.05),
-    "grey_pct": ("grey_pct", 0.0, 1.0, 0.05),
+    "tip_lightening": ("tip_lightening", 0.0, 0.60, 0.05), "grey_pct": ("grey_pct", 0.0, 1.0, 0.05),
 }
 CHIP_DONE, CHIP_WARN, ERROR_KIND = "done", "needs_you", "error"  # i18n: status kinds
 SESSION = {"collapsed": None, "anchor": None}
@@ -126,6 +123,7 @@ class HairCardStudioCard(kit.BaseCard):
     def __init__(self, source):
         self.source = source
         self.source_mode = "PRESET"
+        self.card_style = "STANDARD"
         self.preset = "LAYERED_BOB"
         self.color_preset = "CHESTNUT"
         self.budget = "28000"
@@ -196,7 +194,7 @@ class HairCardStudioCard(kit.BaseCard):
         return (
             snap.head_name, snap.hair_name, snap.source_name, snap.display_mode,
             snap.revision, snap.tris, snap.cards, snap.penetrations, snap.layers, snap.keep_clear,
-            self.source_mode, self.preset, self.color_preset, self.budget, self.atlas_res,
+            self.source_mode, self.card_style, self.preset, self.color_preset, self.budget, self.atlas_res,
             self.shader_profile, self.seed, self.length, self.volume, self.clump, self.wave,
             self.hairline_softness, self.root_darkness, self.tip_lightening, self.grey_pct,
             self.include_accessories, self.open_section, self.selected_layer, self.open_choice,
@@ -217,7 +215,7 @@ class HairCardStudioCard(kit.BaseCard):
         )
 
     def _folded(self, b, snap):
-        target = snap.hair_name or snap.head_name or iface_(CHIP_NONE)
+        target = snap.hair_name or snap.head_name or snap.source_name or iface_(CHIP_NONE)
         b.heading(join([iface_(TITLE), target], card_fold.SEPARATOR), 15, width=b.inner - 2 * 28 * b.s - 16 * b.s)
         b.title_handle(self.drag_action, b.y + 6 * b.s, click="expand")
         b.collapse_button("collapse", True)
@@ -237,12 +235,20 @@ class HairCardStudioCard(kit.BaseCard):
         b.title_handle(self.drag_action, b.header_bottom, click=None)
         b.y = b.header_bottom + 4 * b.s
 
-        has_target = bool(snap.hair_name or snap.head_name)
-        target_txt = iface_(CHIP_HAIR, name=snap.hair_name) if snap.hair_name else (
-            iface_(CHIP_HEAD, name=snap.head_name) if snap.head_name else iface_(CHIP_NONE)
-        )
-        chips = [(CHIP_DONE if has_target else CHIP_WARN, target_txt)]
-        if self.source_mode != "PRESET" and snap.source_name:
+        has_src = self.source_mode != "PRESET" and bool(snap.source_name)
+        has_target = bool(snap.hair_name or snap.head_name or has_src)
+        chips = []
+        if snap.hair_name:
+            chips.append((CHIP_DONE, iface_(CHIP_HAIR, name=snap.hair_name)))
+        elif has_src:
+            chips.append((CHIP_DONE, iface_(CHIP_SOURCE, name=snap.source_name)))
+            if snap.head_name:
+                chips.append((CHIP_DONE, iface_(CHIP_HEAD, name=snap.head_name)))
+        elif snap.head_name:
+            chips.append((CHIP_DONE, iface_(CHIP_HEAD, name=snap.head_name)))
+        else:
+            chips.append((CHIP_WARN, iface_(CHIP_NONE)))
+        if snap.hair_name and has_src:
             chips.append((CHIP_DONE, iface_(CHIP_SOURCE, name=snap.source_name)))
         b.chips(chips)
         b.gap(3)
@@ -276,6 +282,13 @@ class HairCardStudioCard(kit.BaseCard):
                 "preset", [(k, iface_(l)) for k, l in PRESET_CHOICES], self.preset, "choice_open",
                 open=lambda: not self.fold.folded and self.open_choice == "preset", close_action="choice_close",
             )
+            b.gap(4)
+        else:
+            b.paragraph(iface_(CARD_STYLE_LABEL), 11.5, kit.MUTED, leading=1.2)
+            b.gap(2)
+            choices = CARD_STYLE_CURVE_CHOICES if self.source_mode == "FROM_CURVES" else CARD_STYLE_CHOICES
+            cur_st = self.card_style if any(k == self.card_style for k, _ in choices) else choices[0][0]
+            b.segmented("card_style", [(k, iface_(l)) for k, l in choices], cur_st, width=b.inner)
             b.gap(4)
 
         b.disclosure("sec_macros", iface_(MACROS_SECTION), self.open_section == "MACROS")
@@ -343,19 +356,22 @@ class HairCardStudioCard(kit.BaseCard):
 
         if snap.hair_name and snap.tris > 0:
             b.gap(3)
-            telem = iface_(
-                TELEM_FMT,
-                tris=f"{snap.tris / 1000.0:.1f}", budget=f"{snap.budget / 1000.0:.0f}",
-                cards=snap.cards, cov=f"{snap.coverage_pct:.0f}", clip=snap.penetrations,
-            )
-            b.paragraph(telem, 11.0, kit.MUTED, leading=1.2)
+            kw = {"tris": f"{snap.tris / 1000.0:.1f}", "budget": f"{snap.budget / 1000.0:.0f}", "cards": snap.cards}
+            if snap.coverage_pct < 0.0 and snap.penetrations < 0:
+                tfmt = TELEM_CONV_NOCLIP_FMT
+            elif snap.coverage_pct < 0.0:
+                tfmt, kw["clip"] = TELEM_CONV_FMT, snap.penetrations
+            else:
+                tfmt, kw["cov"], kw["clip"] = TELEM_FMT, f"{snap.coverage_pct:.0f}", max(0, snap.penetrations)
+            b.paragraph(iface_(tfmt, **kw), 11.0, kit.MUTED, leading=1.2)
 
         b.gap(5)
-        cta_action = "apply" if (snap.hair_name and self.source_mode == "PRESET") else "create"
+        is_preset_edit = bool(snap.hair_name and snap.layers and self.source_mode == "PRESET")
+        cta_action = "apply" if is_preset_edit else "create"
         cta_label = iface_(REBUILD_BTN) if cta_action == "apply" else iface_(CREATE_BTN)
         b.buttons([
             (cta_action, None, cta_label, "primary", True),
-            ("reseed", None, iface_(RESEED_BTN), "secondary", bool(snap.hair_name)),
+            ("reseed", None, iface_(RESEED_BTN), "secondary", bool(snap.hair_name and snap.layers)),
         ], align="left", height=30)
         b.gap(4)
         b.buttons([
@@ -369,22 +385,16 @@ class HairCardStudioCard(kit.BaseCard):
 
     def _params_payload(self):
         return {
-            "source_mode": self.source_mode,
-            "preset": self.preset,
-            "color_preset": self.color_preset,
-            "tri_budget": int(self.budget),
-            "atlas_resolution": int(self.atlas_res),
-            "shader_profile": self.shader_profile,
-            "seed": int(self.seed),
-            "include_accessories": bool(self.include_accessories),
+            "source_mode": self.source_mode, "card_style": self.card_style, "preset": self.preset,
+            "color_preset": self.color_preset, "tri_budget": int(self.budget),
+            "atlas_resolution": int(self.atlas_res), "shader_profile": self.shader_profile,
+            "seed": int(self.seed), "include_accessories": bool(self.include_accessories),
             "macros": {
-                "length": float(self.length), "volume": float(self.volume),
-                "clump": float(self.clump), "wave": float(self.wave),
-                "frizz": float(self.frizz), "hairline_softness": float(self.hairline_softness),
+                "length": float(self.length), "volume": float(self.volume), "clump": float(self.clump),
+                "wave": float(self.wave), "frizz": float(self.frizz), "hairline_softness": float(self.hairline_softness),
             },
             "color_overrides": {
-                "root_darkness": float(self.root_darkness),
-                "tip_lightening": float(self.tip_lightening),
+                "root_darkness": float(self.root_darkness), "tip_lightening": float(self.tip_lightening),
                 "grey_pct": float(self.grey_pct),
             },
         }
@@ -426,6 +436,12 @@ class HairCardStudioCard(kit.BaseCard):
             return
         elif action == "source_mode" and value:
             self.source_mode, self.open_choice = str(value), None
+            if self.source_mode == "PRESET":
+                self.card_style = "STANDARD"
+            elif self.source_mode == "FROM_CURVES" and self.card_style == "REALISTIC_LAYERS":
+                self.card_style = "ANIME_BLADES"
+        elif action == "card_style" and value:
+            self.card_style, self.open_choice = str(value), None
         elif action == "preset" and value:
             self.preset, self.open_choice = str(value), None
         elif action == "pick_color" and value:

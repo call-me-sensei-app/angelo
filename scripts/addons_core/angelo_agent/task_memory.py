@@ -222,7 +222,7 @@ def clean_memory(value, profile_id=None, rehydrating=False, moved_from_profile_i
     project, revision = scope.get("project"), scope.get("project_revision")
     if any(item is not None and (not isinstance(item, str) or not SCOPE_TOKEN_PATTERN.fullmatch(item))
            for item in (project, revision)) or (project is None) != (revision is None):
-        project = revision = None
+        return output
     output["scope"] = {"profile": supplied_profile, "document": document,
                        "project": project, "project_revision": revision}
     output["revision"] = _counter(value.get("revision"))

@@ -9,6 +9,14 @@ from . import card_kit as kit, face_rig_live as live, face_rig_stream as stream
 from .ui_text import iface_, n_, plural_
 
 WARN, ERROR, INFO = "warn", "error", "info"   # i18n: notice kinds (ui_kit_status), never shown
+STABILIZE_FACE = n_("Stabilize Face")
+TOGGLE_RAW = n_("Raw | Smooth")
+REVERT_RAW = n_("Revert Raw")
+STAB_DONE = n_("Stabilized {channels} channels (-{pct:.1f}% jitter)")
+STAB_SAME = n_("Already stabilized with current settings.")
+STAB_RAW_PREVIEW = n_("Previewing raw face take.")
+STAB_SMOOTH_PREVIEW = n_("Previewing stabilized face take.")
+STAB_REVERTED = n_("Reverted face animation to raw.")
 CAPTURE = n_("Import Capture")
 FULL = n_("The recording is full (an hour): later frames are not kept. Press Stop and Key.")
 LIVE_TITLE = n_("Live face capture")
@@ -53,6 +61,23 @@ def draw(card, b, face, board):
         b.gap(10)   # The next step is the primary one: the board first, then going live.
         b.buttons([("capture", None, iface_(CAPTURE), "secondary", True),
                    ("live", None, iface_(GO_LIVE), "primary" if board else "secondary", True)])
+        try:
+            from .studios.mocap_studio.blender.apply import inspect_face_smoothing_state
+            fst = inspect_face_smoothing_state(face)
+        except Exception:
+            fst = None
+        if fst and fst.get("has_animation"):
+            b.gap(6)
+            row = [("face_stabilize", None, iface_(STABILIZE_FACE), "secondary", True)]
+            if fst.get("can_toggle"):
+                row.append(("face_toggle_raw", None, iface_(TOGGLE_RAW), "secondary", True))
+            if fst.get("can_revert"):
+                row.append(("face_revert_raw", None, iface_(REVERT_RAW), "secondary", True))
+            b.buttons(row)
+        stab_note = getattr(card, "stabilize_note", "")
+        if stab_note:
+            b.gap(6)
+            b.notice(INFO, stab_note)
         return
     state = receiver.status()
     b.gap(6)
@@ -86,6 +111,50 @@ def draw(card, b, face, board):
                     12.5, kit.MUTED)
 
 def act(card, action, value, face, host):
+    if action in ("face_stabilize", "face_toggle_raw", "face_revert_raw"):
+        import bpy
+        from .studios.mocap_studio.blender.apply import (
+            clean_face_mesh_action,
+            revert_face_to_raw,
+            toggle_face_raw_preview,
+        )
+        scene = card._scene()
+        card.stabilize_note = ""
+        try:
+            if action == "face_stabilize":
+                res = clean_face_mesh_action(scene, face, preset="ADAPTIVE", strength=1.0, source="AUTO")
+                if not res.get("has_animation"):
+                    return str(res.get("error") or iface_("No animated face curves found to stabilize."))
+                if res.get("already_smoothed"):
+                    card.stabilize_note = iface_(STAB_SAME)
+                    return ""
+                try:
+                    bpy.ops.ed.undo_push(message=iface_(STABILIZE_FACE))
+                except RuntimeError:
+                    pass
+                card.stabilize_note = iface_(
+                    STAB_DONE,
+                    channels=int(res.get("channels_smoothed", 0)),
+                    pct=max(0.0, float(res.get("jitter_reduction_pct", 0.0))),
+                )
+                return ""
+            if action == "face_toggle_raw":
+                t_res = toggle_face_raw_preview(face)
+                if not t_res.get("ok"):
+                    return str(t_res.get("error") or "")
+                card.stabilize_note = iface_(STAB_RAW_PREVIEW if t_res.get("mode") == "RAW" else STAB_SMOOTH_PREVIEW)
+                return ""
+            rv = revert_face_to_raw(face)
+            if not rv.get("ok"):
+                return str(rv.get("error") or "")
+            try:
+                bpy.ops.ed.undo_push(message=iface_(REVERT_RAW))
+            except RuntimeError:
+                pass
+            card.stabilize_note = iface_(STAB_REVERTED)
+            return ""
+        except Exception as exc:
+            return str(exc)
     if action == "port":   # Another app: the last port's refusal no longer applies.
         card.port = int(value)
         live.forget_error()

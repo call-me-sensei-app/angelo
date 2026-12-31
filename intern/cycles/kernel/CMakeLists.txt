@@ -51,6 +51,12 @@ set(SRC_KERNEL_CLOSURE_HEADERS
 
 set(SRC_KERNEL_SVM_HEADERS
   svm/svm.h
+  svm/angelo_tools.h
+  svm/angelo_solid.h
+  svm/angelo_earth.h
+  svm/angelo_snow.h
+  svm/angelo_cloth.h
+  svm/angelo_scratches.h
   svm/ao.h
   svm/aov.h
   svm/attribute.h

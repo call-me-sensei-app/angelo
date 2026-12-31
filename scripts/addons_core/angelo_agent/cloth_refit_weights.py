@@ -186,9 +186,76 @@ def repaint_garment_weights(
     weight_transfer_mode="GEODESIC",
     body_ctx=None,
     seam_pairs=None,
+    inpaint_mode="POINT",
+    anatomy_guard="AUTO",
+    transfer_mask="",
+    invert_transfer_mask=False,
+    inpaint_mask="",
+    invert_inpaint_mask=False,
+    inpaint_threshold=0.5,
+    max_distance=None,
+    max_normal_angle=60.0,
+    smooth_strength=None,
+    prepared_source=None,
 ):
     """Transfer anatomically guarded, normal-compatible smoothed bone weights from ``body_obj`` onto ``garment_obj``."""
     import numpy as np
+
+    wmode_u = str(weight_transfer_mode or "GEODESIC").upper()
+    if wmode_u == "ROBUST_INPAINT":
+        from .weight_inpaint_blender import run_weight_transfer_blender
+        from .weight_inpaint_spec import normalize_transfer_options
+
+        arm = armature_obj or find_body_armature(body_obj)
+        eff_smooth = float(smooth_strength) if smooth_strength is not None else min(1.0, max(0.0, float(smooth_iters) / 10.0))
+        opts = normalize_transfer_options(
+            inpaint_mode=inpaint_mode,
+            anatomy_guard=anatomy_guard,
+            max_distance=max_distance,
+            max_normal_angle=max_normal_angle,
+            transfer_mask=transfer_mask,
+            invert_transfer_mask=invert_transfer_mask,
+            inpaint_mask=inpaint_mask,
+            invert_inpaint_mask=invert_inpaint_mask,
+            inpaint_threshold=inpaint_threshold,
+            smooth_strength=eff_smooth,
+            max_influences=max_influences,
+            preserve_rigid_islands=preserve_rigid_islands,
+            bind_armature="AUTO",
+        )
+        res = run_weight_transfer_blender(
+            body_obj,
+            [garment_obj],
+            armature_obj=arm,
+            options=opts,
+            prepared_source=prepared_source,
+            target_world_cos=[garment_world_co] if garment_world_co is not None else None,
+            pin_groups=pin_groups,
+            seam_pairs_map={garment_obj.name: seam_pairs} if seam_pairs is not None else None,
+            cloth_mask_map={garment_obj.name: cloth_mask} if cloth_mask is not None else None,
+            rigid_islands_map={garment_obj.name: rigid_islands} if rigid_islands is not None else None,
+        )
+        t_rec = res["targets"][0] if res.get("targets") else {}
+        return {
+            "bone_groups_written": int(t_rec.get("bone_groups_written", 0)),
+            "vertices_weighted": int(t_rec.get("vertices_written", 0)),
+            "rigid_islands_unified": int(t_rec.get("rigid_islands_unified", 0)),
+            "max_influences_enforced": int(max_influences),
+            "measured_max_influences": int(t_rec.get("measured_max_influences", 0)),
+            "armature_bound": bool(t_rec.get("armature_bound", False)),
+            "weight_transfer_mode": "ROBUST_INPAINT",
+            "blocked_cross_edges": int(t_rec.get("blocked_cross_edges", 0)),
+            "inpaint_mode": t_rec.get("inpaint_mode", opts.inpaint_mode),
+            "inpaint_backend": t_rec.get("backend", "NUMPY"),
+            "direct_samples": int(t_rec.get("direct_samples", 0)),
+            "direct_ratio": float(t_rec.get("direct_ratio", 0.0)),
+            "inpainted_verts": int(t_rec.get("inpainted_verts", 0)),
+            "shell_hard_ties": int(t_rec.get("shell_hard_ties", 0)),
+            "shell_soft_bridges": int(t_rec.get("shell_soft_bridges", 0)),
+            "shell_lining_bridges": int(t_rec.get("shell_lining_bridges", 0)),
+            "shell_detached_bridges": int(t_rec.get("shell_detached_bridges", 0)),
+            "warnings": list(t_rec.get("warnings") or ()),
+        }
 
     arm = armature_obj or find_body_armature(body_obj)
     k_work = max(MAX_BODY_SPARSE_K, int(max_influences) * 2) if int(max_influences) > 0 else MAX_BODY_SPARSE_K
@@ -286,9 +353,11 @@ def repaint_garment_weights(
     if use_geodesic and chains and not is_lower and not is_sleeveless and smooth_iters > 0 and fin_idx.shape[1] >= 2:
         blend_armholes(fin_idx, fin_val, canonical, g_edges, cloth_mask, ctx, seam_pairs)
 
-    # Clear ONLY groups transferred from the body (minus pin_groups), preserving garment-only deform bones (skirt/cape chains).
+    # Clear ONLY unlocked non-pinned body groups, preserving locked & garment-only deform bones (Astra P0-08).
     all_v = list(range(n_g))
-    clear_set = set(bone_names) - set(pin_groups or ())
+    locked_names = {vg.name for vg in garment_obj.vertex_groups if bool(getattr(vg, "lock_weight", False))}
+    protected_names = set(pin_groups or ()) | locked_names
+    clear_set = set(bone_names) - protected_names
     for vg in garment_obj.vertex_groups:
         if vg.name in clear_set and not _is_utility_group(vg.name):
             vg.remove(all_v)
@@ -300,6 +369,8 @@ def repaint_garment_weights(
             col = int(fin_idx[vi, j])
             if col < 0:
                 break
+            if bone_names[col] in protected_names:
+                continue
             wv = float(fin_val[vi, j])
             if wv <= 1e-5:
                 continue

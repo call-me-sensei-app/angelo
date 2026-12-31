@@ -246,10 +246,11 @@ class AppTests(unittest.TestCase):
         init = self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})["result"]
         self.assertEqual(init["serverInfo"]["name"], "angelo")
         self.assertNotIn("Blender MCP", init["instructions"], "Angelo never mentions another MCP server")
-        # v3.3.1 defaults External MCP to compact mode (22 Tier-0 tools incl. headless import/export, <= 20 KB).
+        # v3.3.1+ defaults External MCP to compact mode (23 Tier-0 tools incl. angelo_call_tool & headless I/O, <= 20 KB).
         compact_tools = self.rpc("tools/list")["result"]["tools"]
         compact_names = {tool["name"] for tool in compact_tools}
-        self.assertEqual(len(compact_names), 22)
+        self.assertEqual(len(compact_names), 23)
+        self.assertIn("angelo_call_tool", compact_names)
         self.assertTrue({"angelo_query", "angelo_measure", "angelo_action_catalog_search",
                          "angelo_scene_program", "angelo_execute_python", "angelo_job_start",
                          "angelo_job_cancel", "angelo_inspect_preview", "angelo_accept_preview",
@@ -266,7 +267,7 @@ class AppTests(unittest.TestCase):
         init_compact = srv.answer("initialize", {"protocolVersion": "2025-06-18",
                                                  "capabilities": {"experimental": {"angeloMode": "compact"}}})
         self.assertEqual(init_compact["capabilities"]["experimental"]["angelo"]["mode"], "compact")
-        self.assertEqual(len(srv.answer("tools/list", {})["tools"]), 22)
+        self.assertEqual(len(srv.answer("tools/list", {})["tools"]), 23)
         self.assertEqual(external_mcp._negotiate_mode({"mode": "compact"}), "compact")
         with mock.patch.object(external_mcp, "Server") as srv_cls, \
                 mock.patch.object(external_mcp, "utf8_stdio"), \

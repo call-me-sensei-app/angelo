@@ -93,9 +93,18 @@ def resolve_head_ellipsoid(obj):
         span = [hi[a] - lo[a] for a in range(3)]
         if span[2] > 1.8 * max(span[0], span[1], 1e-3):
             z_cut = hi[2] - span[2] * 0.18
-            top_w = [1.0 if v.co.z >= z_cut else 0.0 for v in mesh.vertices]
+            z_feather = max(span[2] * 0.04, 1e-3)
+            top_w = [
+                max(0.0, min(1.0, (v.co.z - (z_cut - z_feather)) / z_feather))
+                for v in mesh.vertices
+            ]
             center, radii = helpers.fit_ellipsoid(mesh, top_w, None, None)
-            return center, radii, None, top_w
+            mask_name = "Angelo_HeadNormals_Mask"
+            vg = obj.vertex_groups.get(mask_name) or obj.vertex_groups.new(name=mask_name)
+            for idx, w in enumerate(top_w):
+                if w > 1e-4:
+                    vg.add([idx], float(w), "REPLACE")
+            return center, radii, vg, top_w
 
     center, radii = helpers.fit_ellipsoid(mesh, None, None, None)
     return center, radii, None, None

@@ -92,7 +92,7 @@ SLIDER_SPECS = {
 }
 
 CHIP_DONE, CHIP_WARN, CHIP_LIVE, INFO_KIND, ERROR_KIND = (
-    "done", "needs_you", "working", "info", "error",  # i18n: status kinds
+    "done", "needs_you", "running", "info", "error",  # i18n: status kinds
 )
 
 

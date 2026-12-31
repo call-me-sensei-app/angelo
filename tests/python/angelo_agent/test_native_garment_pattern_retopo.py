@@ -54,7 +54,7 @@ class PurePythonContractsAndParsersTests(unittest.TestCase):
             "from angelo_agent import garment_pattern_spec, garment_pattern_parsers, "
             "garment_procedural_spec, deformable_solver_spec, garment_studio_card, cloth_fabric_library; "
             "assert len(cloth_fabric_library.FABRIC_PRESETS) == 16; "
-            "assert len(deformable_solver_spec.SOFT_BODY_PRESETS) == 4; "
+            "assert len(deformable_solver_spec.SOFT_BODY_PRESETS) == 8; "
             "assert garment_pattern_parsers.parse_length_expression('1cm + 2mm') == 0.012; "
             "assert garment_studio_card.KIND == 'garment_studio'"
         ) % str(ROOT / "scripts/addons_core")
@@ -164,12 +164,12 @@ class PurePythonContractsAndParsersTests(unittest.TestCase):
         for rtl in (False, True):
             with self.subTest(rtl=rtl), mock.patch.object(ui_text, "is_rtl", lambda: rtl):
                 plan = card.layout(VIEW, 1280, 800, 1.0, kit.UiState())
-                self.assertLessEqual(plan.card[3], 535.0, "Collapsed GarmentStudioCard too tall: %.1f" % plan.card[3])
+                self.assertLessEqual(plan.card[3], 625.0, "Collapsed GarmentStudioCard too tall: %.1f" % plan.card[3])   # Kit rhythm (4.1.0).
                 for act in ("toggle_patterns", "toggle_flat_retopo", "toggle_folds", "toggle_wrinkles", "toggle_trim"):
                     self.assertIn(act, plan.hit_actions())
 
         card.act("toggle_patterns", None, host)
-        plan_p = card.layout(VIEW, 1280, 800, 1.0, kit.UiState())
+        plan_p = card.layout(VIEW, 1280, 1400, 1.0, kit.UiState())   # Full open drawer (scrolls at 800).
         for act in ("import_pattern", "export_pattern", "extract_patterns", "pattern_edit_apply", "auto_arrange", "live_drape", "body_shell", "dat_physics"):
             self.assertIn(act, plan_p.hit_actions())
         card.act("toggle_patterns", None, host)
@@ -181,7 +181,7 @@ class PurePythonContractsAndParsersTests(unittest.TestCase):
         card.act("toggle_flat_retopo", None, host)
 
         card.act("toggle_trim", None, host)
-        plan_t = card.layout(VIEW, 1280, 800, 1.0, kit.UiState())
+        plan_t = card.layout(VIEW, 1280, 1400, 1.0, kit.UiState())   # Full open drawer (scrolls at 800).
         for act in ("proc_edge_grow", "proc_zipper", "proc_rips", "proc_hide_body"):
             self.assertIn(act, plan_t.hit_actions())
 

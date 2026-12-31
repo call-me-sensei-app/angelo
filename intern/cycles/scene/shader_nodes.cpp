@@ -1822,6 +1822,379 @@ void BrickTextureNode::compile(OSLCompiler &compiler)
   compiler.add(this, "node_brick_texture");
 }
 
+/* Angelo Solid PBR Texture (Matsynth MPL-2.0) */
+
+NODE_DEFINE(AngeloSolidTextureNode)
+{
+  NodeType *type = NodeType::add("angelo_solid_texture", create, NodeType::SHADER);
+
+  TEXTURE_MAPPING_DEFINE(AngeloSolidTextureNode);
+
+  SOCKET_INT(matter, "Matter", 0);
+  SOCKET_INT(face_mode, "Face Mode", 0);
+
+  SOCKET_IN_POINT(vector, "Vector", zero_float3(), SocketType::LINK_POSITION);
+  SOCKET_IN_NORMAL(normal, "Normal", zero_float3(), SocketType::LINK_NORMAL);
+  SOCKET_IN_COLOR(tint, "Tint", make_float3(0.62f, 0.34f, 0.24f));
+  SOCKET_IN_VECTOR(half_size, "Half Size", make_float3(0.25f, 0.25f, 0.05f));
+  SOCKET_IN_FLOAT(scale, "Scale", 1.0f);
+  SOCKET_IN_FLOAT(seed, "Seed", 1.0f);
+  SOCKET_IN_FLOAT(burn, "Burn", 0.0f);
+  SOCKET_IN_FLOAT(wet, "Wet", 0.0f);
+  SOCKET_IN_FLOAT(wear, "Wear", 0.0f);
+  SOCKET_IN_FLOAT(min_footprint, "Min Footprint", 0.00012f);
+
+  SOCKET_OUT_COLOR(color, "Color");
+  SOCKET_OUT_NORMAL(normal, "Normal");
+  SOCKET_OUT_FLOAT(roughness, "Roughness");
+  SOCKET_OUT_FLOAT(height, "Height");
+  SOCKET_OUT_FLOAT(metallic, "Metallic");
+
+  return type;
+}
+
+AngeloSolidTextureNode::AngeloSolidTextureNode() : TextureNode(get_node_type()) {}
+
+void AngeloSolidTextureNode::compile(SVMCompiler &compiler)
+{
+  ShaderInput *vector_in = input("Vector");
+  const SVMStackOffset vector_offset = tex_mapping.compile_begin(compiler, vector_in, nullptr);
+  compiler.add_node(this,
+                    NODE_TEX_ANGELO_SOLID,
+                    SVMNodeTexAngeloSolid{
+                        .matter = matter,
+                        .face_mode = face_mode,
+                        .normal = compiler.input_float3("Normal"),
+                        .tint = compiler.input_float3("Tint"),
+                        .half_size = compiler.input_float3("Half Size"),
+                        .scale = compiler.input_float("Scale"),
+                        .seed = compiler.input_float("Seed"),
+                        .burn = compiler.input_float("Burn"),
+                        .wet = compiler.input_float("Wet"),
+                        .wear = compiler.input_float("Wear"),
+                        .min_footprint = compiler.input_float("Min Footprint"),
+                        .coordinates = vector_offset,
+                        .color_offset = compiler.output("Color"),
+                        .normal_offset = compiler.output("Normal"),
+                        .roughness_offset = compiler.output("Roughness"),
+                        .height_offset = compiler.output("Height"),
+                        .metallic_offset = compiler.output("Metallic"),
+                        ._pad = {0, 0},
+                    });
+  tex_mapping.compile_end(compiler, vector_in, vector_offset);
+}
+
+void AngeloSolidTextureNode::compile(OSLCompiler &compiler)
+{
+  tex_mapping.compile(compiler);
+  compiler.parameter(this, "matter");
+  compiler.parameter(this, "face_mode");
+  compiler.add(this, "node_angelo_solid_texture");
+}
+
+/* Angelo Earth PBR Texture (Matsynth MPL-2.0) */
+
+NODE_DEFINE(AngeloEarthTextureNode)
+{
+  NodeType *type = NodeType::add("angelo_earth_texture", create, NodeType::SHADER);
+
+  TEXTURE_MAPPING_DEFINE(AngeloEarthTextureNode);
+
+  SOCKET_INT(earth_type, "Earth Type", 0);
+
+  SOCKET_IN_POINT(vector, "Vector", zero_float3(), SocketType::LINK_POSITION);
+  SOCKET_IN_NORMAL(normal, "Normal", zero_float3(), SocketType::LINK_NORMAL);
+  SOCKET_IN_FLOAT(scale, "Scale", 1.0f);
+  SOCKET_IN_FLOAT(depth, "Depth", 0.0f);
+  SOCKET_IN_FLOAT(loose, "Loose", 0.0f);
+  SOCKET_IN_FLOAT(saturation, "Saturation", 0.15f);
+  SOCKET_IN_FLOAT(water_film, "Water Film", 0.0f);
+  SOCKET_IN_FLOAT(wear, "Wear", 0.0f);
+  SOCKET_IN_FLOAT(cover, "Cover", 0.25f);
+  SOCKET_IN_FLOAT(min_footprint, "Min Footprint", 0.00025f);
+
+  SOCKET_OUT_COLOR(color, "Color");
+  SOCKET_OUT_NORMAL(normal, "Normal");
+  SOCKET_OUT_FLOAT(roughness, "Roughness");
+  SOCKET_OUT_FLOAT(height, "Height");
+
+  return type;
+}
+
+AngeloEarthTextureNode::AngeloEarthTextureNode() : TextureNode(get_node_type()) {}
+
+void AngeloEarthTextureNode::compile(SVMCompiler &compiler)
+{
+  ShaderInput *vector_in = input("Vector");
+  const SVMStackOffset vector_offset = tex_mapping.compile_begin(compiler, vector_in, nullptr);
+  compiler.add_node(this,
+                    NODE_TEX_ANGELO_EARTH,
+                    SVMNodeTexAngeloEarth{
+                        .earth_type = earth_type,
+                        .normal = compiler.input_float3("Normal"),
+                        .scale = compiler.input_float("Scale"),
+                        .depth = compiler.input_float("Depth"),
+                        .loose = compiler.input_float("Loose"),
+                        .saturation = compiler.input_float("Saturation"),
+                        .water_film = compiler.input_float("Water Film"),
+                        .wear = compiler.input_float("Wear"),
+                        .cover = compiler.input_float("Cover"),
+                        .min_footprint = compiler.input_float("Min Footprint"),
+                        .coordinates = vector_offset,
+                        .color_offset = compiler.output("Color"),
+                        .normal_offset = compiler.output("Normal"),
+                        .roughness_offset = compiler.output("Roughness"),
+                        .height_offset = compiler.output("Height"),
+                        ._pad = {0, 0, 0},
+                    });
+  tex_mapping.compile_end(compiler, vector_in, vector_offset);
+}
+
+void AngeloEarthTextureNode::compile(OSLCompiler &compiler)
+{
+  tex_mapping.compile(compiler);
+  compiler.parameter(this, "earth_type");
+  compiler.add(this, "node_angelo_earth_texture");
+}
+
+/* Angelo Snow PBR Texture (Matsynth MPL-2.0 + Entry #7 Chromatic Crystal Glints) */
+
+NODE_DEFINE(AngeloSnowTextureNode)
+{
+  NodeType *type = NodeType::add("angelo_snow_texture", create, NodeType::SHADER);
+
+  TEXTURE_MAPPING_DEFINE(AngeloSnowTextureNode);
+
+  SOCKET_INT(snow_preset, "Snow Preset", 0);
+
+  SOCKET_IN_POINT(vector, "Vector", zero_float3(), SocketType::LINK_POSITION);
+  SOCKET_IN_NORMAL(normal, "Normal", zero_float3(), SocketType::LINK_NORMAL);
+  SOCKET_IN_COLOR(under_color, "Under Color", make_float3(0.22f, 0.19f, 0.16f));
+  SOCKET_IN_FLOAT(scale, "Scale", 1.0f);
+  SOCKET_IN_FLOAT(density, "Density", 180.0f);
+  SOCKET_IN_FLOAT(grain_size, "Grain Size", 0.00025f);
+  SOCKET_IN_FLOAT(broken, "Broken", 0.0f);
+  SOCKET_IN_FLOAT(groomed, "Groomed", 0.0f);
+  SOCKET_IN_FLOAT(wind, "Wind", 0.25f);
+  SOCKET_IN_FLOAT(wind_angle, "Wind Angle", 0.0f);
+  SOCKET_IN_FLOAT(wetness, "Wetness", 0.0f);
+  SOCKET_IN_FLOAT(thickness, "Thickness", 0.35f);
+  SOCKET_IN_FLOAT(glint_scale, "Glint Scale", 1.0f);
+  SOCKET_IN_FLOAT(min_footprint, "Min Footprint", 0.00025f);
+
+  SOCKET_OUT_COLOR(color, "Color");
+  SOCKET_OUT_NORMAL(normal, "Normal");
+  SOCKET_OUT_FLOAT(roughness, "Roughness");
+  SOCKET_OUT_FLOAT(height, "Height");
+  SOCKET_OUT_VECTOR(subsurface_reach, "Subsurface Reach");
+  SOCKET_OUT_NORMAL(glint_normal, "Glint Normal");
+  SOCKET_OUT_FLOAT(glint_mask, "Glint Mask");
+  SOCKET_OUT_COLOR(glint_color, "Glint Color");
+  SOCKET_OUT_FLOAT(glint_roughness, "Glint Roughness");
+
+  return type;
+}
+
+AngeloSnowTextureNode::AngeloSnowTextureNode() : TextureNode(get_node_type()) {}
+
+void AngeloSnowTextureNode::compile(SVMCompiler &compiler)
+{
+  ShaderInput *vector_in = input("Vector");
+  const SVMStackOffset vector_offset = tex_mapping.compile_begin(compiler, vector_in, nullptr);
+  compiler.add_node(this,
+                    NODE_TEX_ANGELO_SNOW,
+                    SVMNodeTexAngeloSnow{
+                        .snow_preset = snow_preset,
+                        .normal = compiler.input_float3("Normal"),
+                        .under_color = compiler.input_float3("Under Color"),
+                        .scale = compiler.input_float("Scale"),
+                        .density = compiler.input_float("Density"),
+                        .grain_size = compiler.input_float("Grain Size"),
+                        .broken = compiler.input_float("Broken"),
+                        .groomed = compiler.input_float("Groomed"),
+                        .wind = compiler.input_float("Wind"),
+                        .wind_angle = compiler.input_float("Wind Angle"),
+                        .wetness = compiler.input_float("Wetness"),
+                        .thickness = compiler.input_float("Thickness"),
+                        .glint_scale = compiler.input_float("Glint Scale"),
+                        .min_footprint = compiler.input_float("Min Footprint"),
+                        .coordinates = vector_offset,
+                        .color_offset = compiler.output("Color"),
+                        .normal_offset = compiler.output("Normal"),
+                        .roughness_offset = compiler.output("Roughness"),
+                        .height_offset = compiler.output("Height"),
+                        .reach_offset = compiler.output("Subsurface Reach"),
+                        .glint_normal_offset = compiler.output("Glint Normal"),
+                        .glint_mask_offset = compiler.output("Glint Mask"),
+                        .glint_color_offset = compiler.output("Glint Color"),
+                        .glint_roughness_offset = compiler.output("Glint Roughness"),
+                        ._pad = {0, 0},
+                    });
+  tex_mapping.compile_end(compiler, vector_in, vector_offset);
+}
+
+void AngeloSnowTextureNode::compile(OSLCompiler &compiler)
+{
+  tex_mapping.compile(compiler);
+  compiler.parameter(this, "snow_preset");
+  compiler.add(this, "node_angelo_snow_texture");
+}
+
+/* Angelo Cloth / Knit / Pile / Hide PBR Texture (Matsynth MPL-2.0) */
+
+NODE_DEFINE(AngeloClothTextureNode)
+{
+  NodeType *type = NodeType::add("angelo_cloth_texture", create, NodeType::SHADER);
+
+  TEXTURE_MAPPING_DEFINE(AngeloClothTextureNode);
+
+  SOCKET_INT(cloth_family, "Cloth Family", 0);
+  SOCKET_INT(cloth_preset, "Cloth Preset", 3);
+
+  SOCKET_IN_POINT(vector, "Vector", zero_float3(), SocketType::LINK_POSITION);
+  SOCKET_IN_NORMAL(normal, "Normal", zero_float3(), SocketType::LINK_NORMAL);
+  SOCKET_IN_COLOR(tint, "Tint", make_float3(1.0f, 1.0f, 1.0f));
+  SOCKET_IN_FLOAT(tint_strength, "Tint Strength", 0.0f);
+  SOCKET_IN_FLOAT(scale, "Scale", 1.0f);
+  SOCKET_IN_FLOAT(seed, "Seed", 1.0f);
+  SOCKET_IN_FLOAT(width, "Width", 0.65f);
+  SOCKET_IN_FLOAT(wear, "Wear", 0.0f);
+  SOCKET_IN_FLOAT(rip, "Rip", 0.0f);
+  SOCKET_IN_FLOAT(min_footprint, "Min Footprint", 0.00005f);
+
+  SOCKET_OUT_COLOR(color, "Color");
+  SOCKET_OUT_NORMAL(normal, "Normal");
+  SOCKET_OUT_FLOAT(roughness, "Roughness");
+  SOCKET_OUT_FLOAT(height, "Height");
+  SOCKET_OUT_FLOAT(metallic, "Metallic");
+  SOCKET_OUT_FLOAT(alpha, "Alpha");
+  SOCKET_OUT_VECTOR(tangent, "Tangent");
+
+  return type;
+}
+
+AngeloClothTextureNode::AngeloClothTextureNode() : TextureNode(get_node_type()) {}
+
+void AngeloClothTextureNode::compile(SVMCompiler &compiler)
+{
+  ShaderInput *vector_in = input("Vector");
+  const SVMStackOffset vector_offset = tex_mapping.compile_begin(compiler, vector_in, nullptr);
+  compiler.add_node(this,
+                    NODE_TEX_ANGELO_CLOTH,
+                    SVMNodeTexAngeloCloth{
+                        .cloth_family = cloth_family,
+                        .cloth_preset = cloth_preset,
+                        .normal = compiler.input_float3("Normal"),
+                        .tint = compiler.input_float3("Tint"),
+                        .tint_strength = compiler.input_float("Tint Strength"),
+                        .scale = compiler.input_float("Scale"),
+                        .seed = compiler.input_float("Seed"),
+                        .width = compiler.input_float("Width"),
+                        .wear = compiler.input_float("Wear"),
+                        .rip = compiler.input_float("Rip"),
+                        .min_footprint = compiler.input_float("Min Footprint"),
+                        .coordinates = vector_offset,
+                        .color_offset = compiler.output("Color"),
+                        .normal_offset = compiler.output("Normal"),
+                        .roughness_offset = compiler.output("Roughness"),
+                        .height_offset = compiler.output("Height"),
+                        .metallic_offset = compiler.output("Metallic"),
+                        .alpha_offset = compiler.output("Alpha"),
+                        .tangent_offset = compiler.output("Tangent"),
+                    });
+  tex_mapping.compile_end(compiler, vector_in, vector_offset);
+}
+
+void AngeloClothTextureNode::compile(OSLCompiler &compiler)
+{
+  tex_mapping.compile(compiler);
+  compiler.parameter(this, "cloth_family");
+  compiler.parameter(this, "cloth_preset");
+  compiler.add(this, "node_angelo_cloth_texture");
+}
+
+/* Angelo Procedural Anisotropic Scratches Texture */
+
+NODE_DEFINE(AngeloScratchesTextureNode)
+{
+  NodeType *type = NodeType::add("angelo_scratches_texture", create, NodeType::SHADER);
+
+  TEXTURE_MAPPING_DEFINE(AngeloScratchesTextureNode);
+
+  SOCKET_INT(pattern, "Pattern", 0);
+
+  SOCKET_IN_POINT(vector, "Vector", zero_float3(), SocketType::LINK_POSITION);
+  SOCKET_IN_NORMAL(normal, "Normal", zero_float3(), SocketType::LINK_NORMAL);
+  SOCKET_IN_VECTOR(reference_tangent, "Reference Tangent", zero_float3());
+  SOCKET_IN_FLOAT(scale, "Scale", 1.0f);
+  SOCKET_IN_FLOAT(density, "Density", 0.55f);
+  SOCKET_IN_FLOAT(width, "Width", 0.00045f);
+  SOCKET_IN_FLOAT(length, "Length", 0.045f);
+  SOCKET_IN_FLOAT(direction, "Direction", 0.0f);
+  SOCKET_IN_FLOAT(spread, "Spread", 0.35f);
+  SOCKET_IN_FLOAT(curvature, "Curvature", 0.25f);
+  SOCKET_IN_FLOAT(roughness, "Roughness", 0.22f);
+  SOCKET_IN_FLOAT(anisotropy, "Anisotropy", 0.88f);
+  SOCKET_IN_FLOAT(relief, "Relief", 0.15f);
+  SOCKET_IN_FLOAT(seed, "Seed", 1.0f);
+  SOCKET_IN_FLOAT(min_footprint, "Min Footprint", 0.00005f);
+
+  SOCKET_OUT_FLOAT(mask, "Mask");
+  SOCKET_OUT_FLOAT(anisotropic, "Anisotropic");
+  SOCKET_OUT_VECTOR(tangent, "Tangent");
+  SOCKET_OUT_FLOAT(anisotropic_rotation, "Anisotropic Rotation");
+  SOCKET_OUT_FLOAT(roughness, "Roughness");
+  SOCKET_OUT_FLOAT(depth_order, "Depth Order");
+  SOCKET_OUT_NORMAL(normal, "Normal");
+  SOCKET_OUT_VECTOR(scratch_direction, "Scratch Direction");
+
+  return type;
+}
+
+AngeloScratchesTextureNode::AngeloScratchesTextureNode() : TextureNode(get_node_type()) {}
+
+void AngeloScratchesTextureNode::compile(SVMCompiler &compiler)
+{
+  ShaderInput *vector_in = input("Vector");
+  const SVMStackOffset vector_offset = tex_mapping.compile_begin(compiler, vector_in, nullptr);
+  compiler.add_node(this,
+                    NODE_TEX_ANGELO_SCRATCHES,
+                    SVMNodeTexAngeloScratches{
+                        .pattern = pattern,
+                        .normal = compiler.input_float3("Normal"),
+                        .ref_tangent = compiler.input_float3("Reference Tangent"),
+                        .scale = compiler.input_float("Scale"),
+                        .density = compiler.input_float("Density"),
+                        .width = compiler.input_float("Width"),
+                        .length = compiler.input_float("Length"),
+                        .direction = compiler.input_float("Direction"),
+                        .spread = compiler.input_float("Spread"),
+                        .curvature = compiler.input_float("Curvature"),
+                        .roughness = compiler.input_float("Roughness"),
+                        .anisotropy = compiler.input_float("Anisotropy"),
+                        .relief = compiler.input_float("Relief"),
+                        .seed = compiler.input_float("Seed"),
+                        .min_footprint = compiler.input_float("Min Footprint"),
+                        .coordinates = vector_offset,
+                        .mask_offset = compiler.output("Mask"),
+                        .anisotropic_offset = compiler.output("Anisotropic"),
+                        .tangent_offset = compiler.output("Tangent"),
+                        .rotation_offset = compiler.output("Anisotropic Rotation"),
+                        .roughness_offset = compiler.output("Roughness"),
+                        .depth_order_offset = compiler.output("Depth Order"),
+                        .normal_offset = compiler.output("Normal"),
+                        .scratch_dir_offset = compiler.output("Scratch Direction"),
+                    });
+  tex_mapping.compile_end(compiler, vector_in, vector_offset);
+}
+
+void AngeloScratchesTextureNode::compile(OSLCompiler &compiler)
+{
+  tex_mapping.compile(compiler);
+  compiler.parameter(this, "pattern");
+  compiler.add(this, "node_angelo_scratches_texture");
+}
+
 /* Normal */
 
 NODE_DEFINE(NormalNode)
@@ -7751,6 +8124,40 @@ void RGBRampNode::compile(SVMCompiler &compiler)
     return;
   }
 
+  /* Collapse globally linear interpolated ramps to 2 endpoints (32 bytes vs 4 KB SVM LUT). */
+  if (interpolate && ramp.size() > 2) {
+    const int last = ramp.size() - 1;
+    const float3 c0 = ramp[0];
+    const float3 c1 = ramp[last];
+    const float a0 = ramp_alpha[0];
+    const float a1 = ramp_alpha[last];
+    const float inv_n = 1.0f / float(last);
+    bool is_linear = true;
+    for (int i = 1; i < last; i++) {
+      const float t = float(i) * inv_n;
+      const float3 expected_c = mix(c0, c1, t);
+      const float expected_a = mix(a0, a1, t);
+      if (reduce_max(fabs(ramp[i] - expected_c)) > 1e-6f ||
+          fabsf(ramp_alpha[i] - expected_a) > 1e-6f)
+      {
+        is_linear = false;
+        break;
+      }
+    }
+    if (is_linear) {
+      compiler.add_node(this,
+                        NODE_RGB_RAMP,
+                        SVMNodeRGBRamp{.table_size = 2,
+                                       .fac = compiler.input_float("Fac"),
+                                       .interpolate = interpolate,
+                                       .color_offset = compiler.output("Color"),
+                                       .alpha_offset = compiler.output("Alpha")});
+      compiler.add_node_data_float4(make_float4(c0, a0));
+      compiler.add_node_data_float4(make_float4(c1, a1));
+      return;
+    }
+  }
+
   compiler.add_node(this,
                     NODE_RGB_RAMP,
                     SVMNodeRGBRamp{.table_size = uint(ramp.size()),
@@ -7803,6 +8210,55 @@ void SetNormalNode::compile(SVMCompiler &compiler)
 void SetNormalNode::compile(OSLCompiler &compiler)
 {
   compiler.add(this, "node_set_normal");
+}
+
+/* Voronoi 3-Tap Bump Node (internal SVM fusion) */
+
+NODE_DEFINE(Voronoi3TapNode)
+{
+  NodeType *type = NodeType::add("voronoi_3tap", create, NodeType::SHADER);
+
+  SOCKET_FLOAT(scale, "Scale", 5.0f);
+  SOCKET_FLOAT(randomness, "Randomness", 1.0f);
+  SOCKET_BOOLEAN(use_normalize, "Normalize", false);
+
+  SOCKET_IN_VECTOR(vector_center, "VectorCenter", zero_float3());
+  SOCKET_IN_VECTOR(vector_x, "VectorX", zero_float3());
+  SOCKET_IN_VECTOR(vector_y, "VectorY", zero_float3());
+
+  SOCKET_OUT_FLOAT(distance, "Distance");
+  SOCKET_OUT_COLOR(color, "Color");
+  SOCKET_OUT_POINT(position, "Position");
+  SOCKET_OUT_FLOAT(distance_x, "DistanceX");
+  SOCKET_OUT_FLOAT(distance_y, "DistanceY");
+
+  return type;
+}
+
+Voronoi3TapNode::Voronoi3TapNode() : ShaderNode(get_node_type()) {}
+
+void Voronoi3TapNode::compile(SVMCompiler &compiler)
+{
+  compiler.add_node(this,
+                    NODE_TEX_VORONOI_3TAP,
+                    SVMNodeTexVoronoi3Tap{
+                        .scale = scale,
+                        .randomness = randomness,
+                        .normalize = uint8_t(use_normalize ? 1 : 0),
+                        .coord_c = compiler.input_link("VectorCenter"),
+                        .coord_dx = compiler.input_link("VectorX"),
+                        .coord_dy = compiler.input_link("VectorY"),
+                        .distance_c_offset = compiler.output("Distance"),
+                        .color_c_offset = compiler.output("Color"),
+                        .position_c_offset = compiler.output("Position"),
+                        .distance_dx_offset = compiler.output("DistanceX"),
+                        .distance_dy_offset = compiler.output("DistanceY"),
+                    });
+}
+
+void Voronoi3TapNode::compile(OSLCompiler & /*compiler*/)
+{
+  assert(!"Voronoi3TapNode is SVM-only and must not be created for OSL");
 }
 
 /* OSLNode */

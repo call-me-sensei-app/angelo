@@ -14,7 +14,7 @@ from .cli_client_support import find_angelo_lite
 
 AGENT_SKILL_MD = """# Angelo 4.0.0 Coding-Agent Playbook
 
-Use Angelo's unified 11-tool headless MCP (`--mode headless`) + `angelo-lite` for fast, low-token 3D authoring.
+Use Angelo's unified 12-tool headless MCP (`--mode headless`, incl. `angelo_call_tool` for unlisted mode-supported tools) + `angelo-lite` for fast, low-token 3D authoring.
 
 ## Fast-Path Rules
 1. **Parametric CAD / CSG -> GLB (<15 ms, zero Blender/GPU):** Use `angelo-lite cad` (`angelo_lite_cad` MCP tool) for boxes, cylinders, cones, spheres, tori, extrudes, revolves, and boolean CSG solids.

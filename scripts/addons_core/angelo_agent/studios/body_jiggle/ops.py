@@ -17,7 +17,7 @@ except ImportError:  # Host unit tests outside Blender.
 from ...refusal_codes import RefusalError
 from ...ui_text import iface_, n_
 from .._shared.validation import make_measured_receipt
-from . import bake as bj_bake, export as bj_export, gn_builder, regions as bj_regions, sample as bj_sample, solver as bj_solver, weights as bj_weights
+from . import bake as bj_bake, coupled_ipc as bj_coupled, export as bj_export, gn_builder, regions as bj_regions, sample as bj_sample, solver as bj_solver, weights as bj_weights
 from .spec import (
     JIGGLE_LAYER_NAME,
     JIGGLE_MODIFIER_NAME,
@@ -176,6 +176,9 @@ def _resolve_armature_and_body(
         saved_names = list(state.get("garments") or ())
         for gnm in saved_names:
             go = bj_sample.find_mesh_by_uid_or_name(scene, saved_uids.get(gnm), gnm, arm_obj=arm_obj)
+            if go is None:
+                # Allow saved loose garments in COUPLED_IPC mode that are not bound to an Armature modifier
+                go = bj_sample.find_mesh_by_uid_or_name(scene, saved_uids.get(gnm), gnm, arm_obj=None)
             if go is not None and go.name not in seen:
                 seen.add(go.name)
                 garments.append(go)
@@ -398,8 +401,17 @@ def preflight_body_jiggle_staged(scene, params, *, operation_target=None, planne
     raw_mode = str(params.get("mode") or ("AUTO" if not prev_state else prev_state.get("mode", "MESH"))).upper()
     mode = (prev_state.get("mode", "MESH") if prev_state else "MESH") if raw_mode == "AUTO" else raw_mode
     all_meshes = [o for o in ([body_obj] + list(garments)) if o is not None]
-    if mode == "MESH":
+    if mode in ("MESH", "COUPLED_IPC"):
         _check_mesh_writable_for_mesh_mode(all_meshes)
+        if mode == "COUPLED_IPC":
+            from ...ipc_physics_bridge import ipc_backend_info
+            if not ipc_backend_info().get("available"):
+                raise RefusalError(
+                    "COUPLED_IPC mode requires Angelo's native Exact IPC solver (bf_intern_angelo_deformable); "
+                    "use mode='MESH' or mode='BONE' instead.",
+                    code="UNSUPPORTED",
+                    details={"reason": "IPC_UNAVAILABLE"},
+                )
     else:
         _check_mesh_writable_for_bone_mode(all_meshes)
         bj_bake.preflight_bone_mode(
@@ -413,6 +425,10 @@ def preflight_body_jiggle_staged(scene, params, *, operation_target=None, planne
         if not prev_state or prev_state.get("mode") != "MESH":
             will_create.append(f"{arm_obj.name}_JiggleProxies")
             will_create.append(f"{arm_obj.name}_Angelo_JiggleMesh")
+    elif mode == "COUPLED_IPC":
+        will_create.append(f"{arm_obj.name}_JiggleProxies")
+        for mo in all_meshes:
+            will_create.append(f"{arm_obj.name}_{mo.name}_JiggleIPC_Bake")
     else:
         for rk in REGION_KEYS:
             bn = REGION_SPECS[rk]["bone_name"]
@@ -467,6 +483,8 @@ def inspect_body_jiggle(scene, params, *, operation_target=None, allow_active_fa
             "support": state.get("support", "NONE"),
             "amount": float(state.get("amount", 1.0)),
             "loop": bool(state.get("loop", False)),
+            "cloth_fabric": state.get("cloth_fabric"),
+            "fabric_zone_mode": state.get("fabric_zone_mode"),
             "frame_start": fs,
             "frame_end": fe,
             "animation_changed": bool(anim_changed),
@@ -606,6 +624,79 @@ def _restore_mesh_backups_for_state(scene, state, *, arm_obj=None, delete_inject
     return restored, unresolved, warnings
 
 
+def _resolve_rigid_anchor_cluster(arm_obj, rkey, anchor_name):
+    """Return ``(primary_anchor, *rigid_siblings)`` sharing the same rigid pelvis frame (e.g. Rigify DEF-pelvis.L/R).
+
+    Only includes un-keyed, non-independently-constrained deform pelvis siblings rigidly attached to the same
+    hips hierarchy so weight stealing preserves the exact 0.0 mm zero-jiggle pose-drift invariant.
+    """
+    if not anchor_name or arm_obj is None or arm_obj.type != "ARMATURE":
+        return (anchor_name,) if anchor_name else ()
+    cluster = [anchor_name]
+    meta = REGION_SPECS.get(rkey) or {}
+    if meta.get("kind") != "GLUTE":
+        return tuple(cluster)
+
+    # Identify the rigid hips root name (e.g. DEF-spine <-> ORG-spine <-> hips)
+    anc_low = anchor_name.lower()
+    anc_roots = {anchor_name}
+    if anc_low.startswith(("def-", "def_")):
+        stem = anchor_name[4:]
+        for pfx in ("ORG-", "ORG_", "MCH-", "MCH_", ""):
+            cand = f"{pfx}{stem}"
+            if cand in arm_obj.data.bones:
+                anc_roots.add(cand)
+    b_anc = arm_obj.data.bones.get(anchor_name)
+    if b_anc is not None and b_anc.parent is not None and b_anc.parent.name.lower() not in ("root", "master", "rig"):
+        anc_roots.add(b_anc.parent.name)
+
+    # Collect any explicitly animated pose bones so we never absorb an independently animated pelvis bone
+    animated_bones = set()
+    ad = getattr(arm_obj, "animation_data", None)
+    act = getattr(ad, "action", None) if ad is not None else None
+    slot = getattr(ad, "action_slot", None) if ad is not None else None
+    if act is not None and slot is not None:
+        for lay in getattr(act, "layers", ()):
+            if lay.name == JIGGLE_LAYER_NAME or len(lay.strips) == 0:
+                continue
+            bag = lay.strips[0].channelbag(slot, ensure=False)
+            if bag is None:
+                continue
+            for fc in bag.fcurves:
+                if 'pose.bones["' in fc.data_path:
+                    try:
+                        animated_bones.add(fc.data_path.split('pose.bones["', 1)[1].split('"]', 1)[0])
+                    except Exception:
+                        pass
+
+    from .spec import tokenize_bone_name
+    for b in arm_obj.data.bones:
+        if b.name == anchor_name or not b.use_deform:
+            continue
+        if b.name in animated_bones:
+            continue
+        toks = set(tokenize_bone_name(b.name))
+        if "pelvis" not in toks:
+            continue
+        # Walk up at most 3 ancestors to verify rigid attachment to the same hips/spine frame
+        cur = b.parent
+        attached = False
+        for _ in range(3):
+            if cur is None:
+                break
+            if cur.name in anc_roots:
+                attached = True
+                break
+            cur = cur.parent
+        if not attached:
+            continue
+        pb = arm_obj.pose.bones.get(b.name) if arm_obj.pose is not None else None
+        if pb is not None and any(not getattr(c, "mute", False) for c in pb.constraints):
+            continue
+        cluster.append(b.name)
+    return tuple(cluster)
+
+
 def _build_injected_anchor_map(*bone_info_maps):
     """Build ``{injected_bone_name: anchor_bone_name}`` from one or more ``bone_info`` dicts."""
     jb_to_anchor = {}
@@ -720,8 +811,17 @@ def setup_or_update_body_jiggle(
     warnings = []
 
     # 1. PREFLIGHT ALL REFUSALS BEFORE ANY WRITE (atomic safety!)
-    if mode == "MESH":
+    if mode in ("MESH", "COUPLED_IPC"):
         _check_mesh_writable_for_mesh_mode(all_meshes)
+        if mode == "COUPLED_IPC":
+            from ...ipc_physics_bridge import ipc_backend_info
+            if not ipc_backend_info().get("available"):
+                raise RefusalError(
+                    "COUPLED_IPC mode requires Angelo's native Exact IPC solver (bf_intern_angelo_deformable); "
+                    "use mode='MESH' or mode='BONE' instead.",
+                    code="UNSUPPORTED",
+                    details={"reason": "IPC_UNAVAILABLE"},
+                )
     else:
         _check_mesh_writable_for_bone_mode(all_meshes)
 
@@ -800,6 +900,7 @@ def setup_or_update_body_jiggle(
     # Compute rest weights on body + transfer lockstep weights to garments whenever regions/garments/mode changed
     need_weights = (
         need_detect or is_region_adjust or mode_switched or regions_enabled_changed or garments_changed
+        or (mode == "COUPLED_IPC")
         or (mode == "BONE" and not (prev_state or {}).get("bone_info"))
     )
     body_rweights = None
@@ -928,7 +1029,9 @@ def setup_or_update_body_jiggle(
                     pass
             raise
 
-        # Deferred BONE -> MESH teardown ONLY AFTER MESH setup succeeded!
+        # Deferred BONE / COUPLED_IPC -> MESH teardown ONLY AFTER MESH setup succeeded!
+        if mode_switched and prev_mode == "COUPLED_IPC":
+            bj_coupled.remove_ipc_bake_artifacts(scene, arm_obj, [], state=prev_state)
         if mode_switched and prev_mode == "BONE":
             restored_m = set()
             _r_cnt, unres, r_warns = _restore_mesh_backups_for_state(
@@ -967,6 +1070,88 @@ def setup_or_update_body_jiggle(
             "peak_offset_mm": {rk: round(s["peak_offset_m"] * 1000.0, 3) for rk, s in solved.items()},
             "cuts": {rk: s["cuts"] for rk, s in solved.items() if s["cuts"]},
         }
+
+    elif mode == "COUPLED_IPC":
+        # Two-Way Cloth <-> Soft-Tissue Exact IPC Mode (animated rig targets + volumetric FLESH_TISSUE + frictional cloth)
+        cloth_fabric = str(params.get("cloth_fabric") or (prev_state or {}).get("cloth_fabric") or "SILK_CHIFFON").upper()
+        fabric_zone_mode = str(params.get("fabric_zone_mode") or (prev_state or {}).get("fabric_zone_mode") or "UNIFORM").upper()
+        fabric_zones = params.get("fabric_zones")
+        if fabric_zones is None and is_update and prev_state:
+            fabric_zones = prev_state.get("fabric_zones") or []
+        ipc_substeps = int(params.get("ipc_substeps") or (prev_state or {}).get("ipc_substeps") or 4)
+        ipc_device = str(params.get("ipc_device") or (prev_state or {}).get("ipc_device") or "AUTO").upper()
+        measure_cushion = bool(params.get("measure_cushioning", True))
+        if not garments:
+            warnings.append(
+                "No garments resolved for COUPLED_IPC mode; running volumetric FLESH_TISSUE soft-tissue simulation "
+                "on body only. Pass garments=[...] to enable two-way cloth <-> soft-tissue frictional contact."
+            )
+
+        anc_bones = sorted({
+            r.get("anchor_bone", "")
+            for r in regions_dict.values()
+            if r.get("enabled") and r.get("anchor_bone")
+        })
+        anim_hash = bj_sample.compute_anchor_animation_hash(scene, arm_obj, anc_bones, fs, fe)
+        gravity_z = -9.80665 * float(overrides.get("gravity_scale", 1.0))
+
+        ipc_res = bj_coupled.run_coupled_body_garment_ipc(
+            scene, arm_obj, body_obj, garments, regions_dict, body_rweights,
+            frame_start=fs,
+            frame_end=fe,
+            preset=preset,
+            support=support,
+            amount=amount,
+            cloth_fabric=cloth_fabric,
+            fabric_zone_mode=fabric_zone_mode,
+            fabric_zones=fabric_zones,
+            ipc_substeps=ipc_substeps,
+            ipc_device=ipc_device,
+            gravity_z=gravity_z,
+            measure_cushioning=measure_cushion,
+            setup_uid=setup_uid,
+            install_playback=True,
+        )
+
+        # Deferred teardown of prior MESH or BONE artifacts AFTER COUPLED_IPC succeeded!
+        if mode_switched and prev_mode == "MESH":
+            gn_builder.remove_mesh_mode_artifacts(scene, arm_obj, [], state=prev_state)
+        elif mode_switched and prev_mode == "BONE":
+            restored_m = set()
+            _r_cnt, unres, r_warns = _restore_mesh_backups_for_state(
+                scene, prev_state, arm_obj=arm_obj, delete_injected_groups=True, handled_out=restored_m,
+            )
+            warnings.extend(r_warns)
+            unres_set = set(unres)
+            prev_jb_map = _build_injected_anchor_map(prev_state.get("bone_info"))
+            prev_inj = prev_state.get("injected_bones") or ()
+            for mo in all_meshes:
+                if mo.name not in restored_m and mo.name not in unres_set:
+                    _clean_untracked_jiggle_weights(mo, prev_state.get("setup_uid"), prev_inj, prev_jb_map)
+            bj_bake.remove_bone_mode_artifacts(arm_obj, prev_state, delete_injected_bones=(not unres))
+            bj_export.remove_vrm_jiggle_springs(arm_obj, prev_state)
+        elif prev_state and prev_mode == "COUPLED_IPC":
+            new_bakes = set(ipc_res.get("bake_objects") or ())
+            stale_bakes = [b for b in (prev_state.get("ipc_bake_objects") or ()) if b not in new_bakes]
+            if stale_bakes:
+                bj_coupled.remove_ipc_bake_artifacts(scene, arm_obj, [], state={"ipc_bake_objects": stale_bakes})
+
+        for rg in removed_garments:
+            mod = rg.modifiers.get(JIGGLE_MODIFIER_NAME)
+            if mod is not None:
+                rg.modifiers.remove(mod)
+
+        state_out.update({
+            "anim_hash": anim_hash,
+            "proxy_collection": ipc_res.get("proxy_collection"),
+            "ipc_bake_objects": ipc_res.get("bake_objects") or [],
+            "cloth_fabric": cloth_fabric,
+            "fabric_zone_mode": fabric_zone_mode,
+            "fabric_zones": list(fabric_zones or ()),
+            "ipc_substeps": ipc_substeps,
+            "ipc_device": ipc_device,
+        })
+        metrics = ipc_res.get("metrics") or {}
 
     else:
         # BONE MODE (full transactional rollback: snapshots full weights, raw backups & bone rest transforms before any write!)
@@ -1024,7 +1209,10 @@ def setup_or_update_body_jiggle(
 
             if need_weights:
                 deform_set = {b.name for b in arm_obj.data.bones if b.use_deform}
-                inject_r2a = {rk: bone_info[rk]["anchor_bone"] for rk in bone_info if not bone_info[rk]["reused"]}
+                inject_r2a = {
+                    rk: _resolve_rigid_anchor_cluster(arm_obj, rk, bone_info[rk]["anchor_bone"])
+                    for rk in bone_info if not bone_info[rk]["reused"]
+                }
                 inject_r2j = {rk: bone_info[rk]["bone_name"] for rk in bone_info if not bone_info[rk]["reused"]}
                 # Map every injected bone (current or prior) -> anchor bone (prior anchor wins so inherited
                 # weights fold back to the exact bone they were originally split from!)
@@ -1034,7 +1222,9 @@ def setup_or_update_body_jiggle(
                     if _mo.name not in restored_objs:
                         _clean_untracked_jiggle_weights(_mo, setup_uid, all_known_injected, jb_to_anchor)
                 if inject_r2j:
-                    touched_groups = set(inject_r2a.values()) | set(inject_r2j.values())
+                    touched_groups = {
+                        a for cluster in inject_r2a.values() for a in cluster
+                    } | set(inject_r2j.values())
                     active_body_idx = np.flatnonzero(sum(body_rweights[rk] for rk in inject_r2j) > 1e-6)
                     body_vw = bj_sample.extract_vertex_weights(body_obj, active_indices=active_body_idx)
                     b_red = bj_weights.compute_bone_weight_redistribution(
@@ -1042,11 +1232,12 @@ def setup_or_update_body_jiggle(
                         max_influences=max_inf, deform_bone_set=deform_set,
                     )
                     if len(b_red["modified_indices"]) == 0:
+                        flat_anchors = sorted({a for cluster in inject_r2a.values() for a in cluster})
                         raise RefusalError(
                             f"Bone mode injected {sorted(inject_r2j.values())}, but 0 body vertices were weighted to "
-                            f"anchor bones {sorted(set(inject_r2a.values()))}; verify armature skinning or use mode='MESH'.",
+                            f"anchor bones {flat_anchors}; verify armature skinning or use mode='MESH'.",
                             code="CHECK_FAILED",
-                            details={"reason": "ZERO_ANCHOR_WEIGHTS", "anchors": sorted(set(inject_r2a.values()))},
+                            details={"reason": "ZERO_ANCHOR_WEIGHTS", "anchors": flat_anchors},
                         )
                     # Save backup BEFORE modifying vertex weights!
                     bj_sample.write_mesh_weight_backup(body_obj, setup_uid, b_red["backup"])
@@ -1134,9 +1325,11 @@ def setup_or_update_body_jiggle(
                     pass
             raise
 
-        # Deferred MESH -> BONE teardown ONLY AFTER BONE setup succeeded!
+        # Deferred MESH / COUPLED_IPC -> BONE teardown ONLY AFTER BONE setup succeeded!
         if mode_switched and prev_mode == "MESH":
             gn_builder.remove_mesh_mode_artifacts(scene, arm_obj, old_mode_meshes, state=prev_state)
+        elif mode_switched and prev_mode == "COUPLED_IPC":
+            bj_coupled.remove_ipc_bake_artifacts(scene, arm_obj, old_mode_meshes, state=prev_state)
         prev_jb_map = _build_injected_anchor_map(bone_info, (prev_state or {}).get("bone_info"))
         prev_inj_set = set((prev_state or {}).get("injected_bones") or ()) | set(injected_bones)
         for rg in removed_garments:
@@ -1465,7 +1658,11 @@ def remove_body_jiggle(scene, params, *, operation_target=None, allow_active_fal
     seen = set()
     for candidate in (
         [bj_sample.find_mesh_by_uid_or_name(scene, state.get("body_uid"), state.get("body_object"), arm_obj=arm_obj)]
-        + [bj_sample.find_mesh_by_uid_or_name(scene, (state.get("garment_uids") or {}).get(gnm), gnm, arm_obj=arm_obj) for gnm in (state.get("garments") or ())]
+        + [
+            bj_sample.find_mesh_by_uid_or_name(scene, (state.get("garment_uids") or {}).get(gnm), gnm, arm_obj=arm_obj)
+            or bj_sample.find_mesh_by_uid_or_name(scene, (state.get("garment_uids") or {}).get(gnm), gnm, arm_obj=None)
+            for gnm in (state.get("garments") or ())
+        ]
         + ([body_obj] if body_obj is not None else [])
         + list(garments)
     ):
@@ -1473,7 +1670,8 @@ def remove_body_jiggle(scene, params, *, operation_target=None, allow_active_fal
             seen.add(candidate.name)
             meshes.append(candidate)
 
-    # Clean Mesh artifacts, restore Bone weights safely (refuse deleting bones if a backup is unresolved!), & clean VRM springs
+    # Clean Mesh & Coupled IPC artifacts, restore Bone weights safely (refuse deleting bones if a backup is unresolved!), & clean VRM springs
+    bj_coupled.remove_ipc_bake_artifacts(scene, arm_obj, meshes, state=state)
     gn_builder.remove_mesh_mode_artifacts(scene, arm_obj, meshes, state=state)
     restored_verts, unresolved_meshes, r_warns = _restore_mesh_backups_for_state(scene, state, arm_obj=arm_obj, delete_injected_groups=True)
     bj_bake.remove_bone_mode_artifacts(arm_obj, state, delete_injected_bones=(not unresolved_meshes))

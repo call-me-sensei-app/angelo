@@ -58,7 +58,7 @@ class ContractTests(unittest.TestCase):
         # ATTRIBUTE and WEIGHT (doc/angelo/view_sources.rst) and the sculpt looks MATCAP, CURVATURE and DEPTH
         # (agent_execution.rst, "Sculpt looks") sit before LIT and RENDERED, which stay last.
         self.assertEqual(view_spec.SHADINGS, ("SOLID", "WIREFRAME", "MATCAP", "CURVATURE", "MATERIAL", "ATTRIBUTE", "UV_CHECKER",
-                                              "WEIGHT", "DEPTH", "LIT", "RENDERED"))
+                                              "WEIGHT", "DEPTH", "SILHOUETTE", "LIT", "RENDERED"))
         checked = view_spec.validate_view("angelo_view", {"views": ["TOP", "FIT", "SCENE_CAMERA"], "shading": "LIT"})
         self.assertEqual((checked["views"], checked["shading"]), (["TOP", "FIT", "SCENE_CAMERA"], "LIT"))
 

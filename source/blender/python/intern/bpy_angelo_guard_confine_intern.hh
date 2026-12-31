@@ -454,8 +454,9 @@ bool may_write(const std::string &path);
 enum class Refusal;
 /** As above, using the verdict already obtained for a tagged writer's final path (beside.cc). */
 bool may_write_with_verdict(const std::string &path, Refusal verdict);
-/** `may_write` for a writer that reads the property `*tag` (`typed_tag`): also a path the person typed there. */
-bool may_write_for(const std::string &path, const std::string *tag);
+/** `may_write` for a writer that reads the property `*tag` (`typed_tag`): also a path the person typed there, and
+ * with `allow_staging` a held job staging directory (`writer_staging`). */
+bool may_write_for(const std::string &path, const std::string *tag, bool allow_staging = false);
 bool may_write_confirmed_output(const std::string &path);
 /** writable_paths.cc's reading of a path, shared with beside.cc: the one spelling C judges (Windows' forms folded;
  * empty: refused), its resolved key (empty: unanswerable), whether its last part is a link, whether `key` lies in

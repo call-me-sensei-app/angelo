@@ -13,9 +13,16 @@ Standard library only; no bpy.
 import threading
 
 _current = None       # The newest published policy.
-_unverified = False   # The newest published checked read found a source present but unreadable.
+_unverified = False   # The newest published checked read found a machine source or unreadable source.
+_unreadable = False   # The newest published checked read found a present source unreadable or moving.
 _checker = None       # ``check_reads_with``: () -> (policy or None, unverified); never raises.
 _reads, _lock = [0, 0], threading.Lock()   # Reads started, and the newest one published.
+_thread_unreadable = threading.local()     # Checked read's readability verdict for this thread's publish.
+
+
+def note_unreadable(value):
+    """Record on this thread whether the in-flight checked read met an unreadable or moving policy source."""
+    _thread_unreadable.value = bool(value)
 
 
 def machine():
@@ -33,8 +40,12 @@ def reload_checked(checker=None, **readers):
     last checked verdict stands)."""
     from .managed_policy import load
     seq, checker = begin_read(), None if readers else (checker or _checker)
-    policy, unverified = checker() if checker else (load(**readers), None)
-    publish(seq, policy, unverified)
+    _thread_unreadable.value = None
+    try:
+        policy, unverified = checker() if checker else (load(**readers), None)
+        publish(seq, policy, unverified)
+    finally:
+        _thread_unreadable.value = None
     if policy is None:   # It read none: what is published stands (``reload``'s callers always get a policy, r12),
         with _lock:      # or with nothing published (a reset meanwhile), no policy.
             policy = _current
@@ -65,7 +76,9 @@ def publish(seq, policy, unverified=None):
     after a newer one changes neither. A read that read no policy (None) keeps the last snapshot, or with none yet
     leaves no policy (as ``managed_policy`` reads an unreadable source), its verdict standing beside it (r11).
     Returns whether it was published."""
-    global _current, _unverified
+    global _current, _unverified, _unreadable
+    noted = getattr(_thread_unreadable, "value", None)
+    unreadable = bool(noted) if noted is not None else (unverified is True if unverified is not None else None)
     with _lock:
         if seq <= _reads[1]:
             return False
@@ -75,6 +88,7 @@ def publish(seq, policy, unverified=None):
             policy = Policy()
         _current = policy if policy is not None else _current
         _unverified = unverified if unverified is not None else _unverified
+        _unreadable = unreadable if unreadable is not None else _unreadable
         return True
 
 
@@ -86,8 +100,16 @@ def machine_checked():
         return _current, _unverified
 
 
+def machine_unreadable():
+    """``(machine(), unreadable)`` from one publication: ``unreadable`` is True only when a policy source was present
+    but couldn't be read or changed while read, never merely because a readable machine policy source exists."""
+    machine()
+    with _lock:
+        return _current, _unreadable
+
+
 def reset(policy=None):
     """Tests and add-on reload: forget (or replace) the cached policy; reads already started publish nothing over it."""
-    global _current, _unverified
+    global _current, _unverified, _unreadable
     with _lock:
-        _current, _unverified, _reads[1] = policy, False, _reads[0]
+        _current, _unverified, _unreadable, _reads[1] = policy, False, False, _reads[0]

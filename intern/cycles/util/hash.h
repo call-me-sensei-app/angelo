@@ -86,7 +86,13 @@ ccl_ignore_integer_overflow ccl_device_inline int4 hash_pcg4d_i(int4 v)
 
 /* Source: http://burtleburtle.net/bob/c/lookup3.c */
 
-#define rot(x, k) (((x) << (k)) | ((x) >> (32 - (k))))
+#if defined(__KERNEL_METAL__)
+#  define rot(x, k) metal::rotate(uint(x), uint(k))
+#elif defined(__KERNEL_CUDA__) && !defined(CYCLES_CUBIN_CC)
+#  define rot(x, k) __funnelshift_l((x), (x), (k))
+#else
+#  define rot(x, k) (((x) << (k)) | ((x) >> (32 - (k))))
+#endif
 
 #define mix(a, b, c) \
   { \
@@ -169,6 +175,40 @@ ccl_device_inline uint hash_uint3(const uint kx, const uint ky, const uint kz)
   a += kx;
   final(a, b, c);
 
+  return c;
+}
+
+/* Split hash_uint3 into X-independent (Y, Z) preamble + X finalizer so Perlin 3D can share the
+ * preamble across adjacent (X, X+1) lattice corners with bit-exact parity. */
+ccl_device_inline void hash_uint3_pre_yz(const uint ky,
+                                         const uint kz,
+                                         ccl_private uint &b_out,
+                                         ccl_private uint &c_out)
+{
+  const uint base = 0xdeadbeefu + (3u << 2) + 13u;
+  const uint b = base + ky;
+  uint c = base + kz;
+  c ^= b;
+  c -= rot(b, 14);
+  b_out = b;
+  c_out = c;
+}
+
+ccl_device_inline uint hash_uint3_finish_x(const uint kx, uint b, uint c)
+{
+  uint a = (0xdeadbeefu + (3u << 2) + 13u) + kx;
+  a ^= c;
+  a -= rot(c, 11);
+  b ^= a;
+  b -= rot(a, 25);
+  c ^= b;
+  c -= rot(b, 16);
+  a ^= c;
+  a -= rot(c, 4);
+  b ^= a;
+  b -= rot(a, 14);
+  c ^= b;
+  c -= rot(b, 24);
   return c;
 }
 

@@ -7,6 +7,7 @@ Compatible with UniVRM 0.x, VSeeFace, VMagicMirror, Luppet, and legacy VRChat/Un
 
 import math
 
+from . import vrm_coords
 from .vrm_glb import append_image_bytes
 from .vrm_spec import (
     DEFAULT_LOOKAT,
@@ -96,7 +97,7 @@ def apply_vrm0_extension(doc, bin_data, payload, *, yaw_radians=math.pi):
         "violentUssageName": "Allow" if raw_meta.get("allowExcessivelyViolentUsage") else "Disallow",
         "sexualUssageName": "Allow" if raw_meta.get("allowExcessivelySexualUsage") else "Disallow",
         "commercialUssageName": VRM1_TO_VRM0_COMMERCIAL.get(raw_meta.get("commercialUsage", "personalNonProfit"), "Disallow"),
-        "otherPermissionUrl": "",
+        "otherPermissionUrl": str(raw_meta.get("otherPermissionUrl") or ""),
         "licenseName": raw_meta.get("vrm0LicenseName", "Redistribution_Prohibited"),
         "otherLicenseUrl": str(raw_meta.get("otherLicenseUrl") or ""),
     }
@@ -193,23 +194,24 @@ def _secondary(springs_in, colliders_in, node_by_name):
         ni = node_by_name.get(col.get("bone"))
         if ni is None:
             continue
-        grp = str(col.get("group") or "Default")
-        key = (grp, ni)
-        if key not in by_key:
-            cgi = len(collider_groups)
-            by_key[key] = cgi
-            group_to_ids.setdefault(grp, []).append(cgi)
-            collider_groups.append({"node": ni, "colliders": []})
-        cg = collider_groups[by_key[key]]
+        c_groups = vrm_coords.parse_collider_groups(col.get("group")) or ("Default",)
         rad = max(0.001, float(col.get("radius", 0.05)))
         off = _vrm1_to_vrm0_vec3(col.get("offset", (0.0, 0.0, 0.0)))
-        if col.get("shape") == "capsule":
-            tail = _vrm1_to_vrm0_vec3(col.get("tail", (0.0, -0.1, 0.0)))
-            for t in (0.0, 0.5, 1.0):
-                p = [off[k] + (tail[k] - off[k]) * t for k in range(3)]
-                cg["colliders"].append({"offset": {"x": p[0], "y": p[1], "z": p[2]}, "radius": rad})
-        else:
-            cg["colliders"].append({"offset": {"x": off[0], "y": off[1], "z": off[2]}, "radius": rad})
+        for grp in c_groups:
+            key = (grp, ni)
+            if key not in by_key:
+                cgi = len(collider_groups)
+                by_key[key] = cgi
+                group_to_ids.setdefault(grp, []).append(cgi)
+                collider_groups.append({"node": ni, "colliders": []})
+            cg = collider_groups[by_key[key]]
+            if col.get("shape") == "capsule":
+                tail = _vrm1_to_vrm0_vec3(col.get("tail", (0.0, -0.1, 0.0)))
+                for t in (0.0, 0.5, 1.0):
+                    p = [off[k] + (tail[k] - off[k]) * t for k in range(3)]
+                    cg["colliders"].append({"offset": {"x": p[0], "y": p[1], "z": p[2]}, "radius": rad})
+            else:
+                cg["colliders"].append({"offset": {"x": off[0], "y": off[1], "z": off[2]}, "radius": rad})
 
     bone_groups = []
     for sp in springs_in:
@@ -268,13 +270,16 @@ def _materials(doc, mat_configs, tex_map):
 
         tp = {}
         if "baseColorTexture" in pbr:
-            tp["_MainTex"] = tp["_ShadeTexture"] = pbr["baseColorTexture"]["index"]
+            tp["_MainTex"] = pbr["baseColorTexture"]["index"]
+            if m.get("shadeUsesBaseTexture", True):
+                tp["_ShadeTexture"] = pbr["baseColorTexture"]["index"]
         if "normalTexture" in mat:
             tp["_BumpMap"] = mat["normalTexture"]["index"]
         if "emissiveTexture" in mat:
             tp["_EmissionMap"] = mat["emissiveTexture"]["index"]
         for k, prop in (("shadeTextureKey", "_ShadeTexture"), ("matcapTextureKey", "_SphereAdd"),
-                        ("rimTextureKey", "_RimTexture"), ("outlineTextureKey", "_OutlineWidthTexture")):
+                        ("rimTextureKey", "_RimTexture"), ("outlineTextureKey", "_OutlineWidthTexture"),
+                        ("uvAnimMaskTextureKey", "_UvAnimMaskTexture"), ("emissiveTextureKey", "_EmissionMap")):
             if cfg.get(k) in tex_map:
                 tp[prop] = tex_map[cfg[k]]
 
@@ -300,6 +305,10 @@ def _materials(doc, mat_configs, tex_map):
             m["shadingShiftFactor"], m["shadingToonyFactor"], m["giEqualizationFactor"],
         )
         rim, ol, em = m["parametricRimColorFactor"], m["outlineColorFactor"], m.get("emissiveFactor", [0.0, 0.0, 0.0])
+        em_str = max(0.0, float(m.get("emissiveStrength", 1.0)))
+        # Match Blender VRM Add-on vrm0_exporter: _RimColor & _EmissionColor in VRM 0.x are sRGB (with HDR scale).
+        rim_s = [linear_to_srgb(rim[0]), linear_to_srgb(rim[1]), linear_to_srgb(rim[2]), 1.0]
+        em_s = [linear_to_srgb(em[0]) * em_str, linear_to_srgb(em[1]) * em_str, linear_to_srgb(em[2]) * em_str, 1.0]
         kw = {}
         if "_BumpMap" in tp:
             kw["_NORMALMAP"] = True
@@ -308,6 +317,8 @@ def _materials(doc, mat_configs, tex_map):
         elif am == "BLEND":
             kw["_ALPHABLEND_ON"] = True
         om = MTOON_OUTLINE_TO_VRM0_INT.get(m["outlineWidthMode"], 0.0)
+        # Per Blender VRM Add-on: worldCoordinates multiplies by 100; screenCoordinates multiplies by 200.
+        ow_mult = 200.0 if m["outlineWidthMode"] == "screenCoordinates" else 100.0
         ol_mix = float(m["outlineLightingMixFactor"])
         if om == 1.0:
             kw["MTOON_OUTLINE_WIDTH_WORLD"] = True
@@ -325,16 +336,19 @@ def _materials(doc, mat_configs, tex_map):
                 "_RimLightingMix": float(m["rimLightingMixFactor"]),
                 "_RimFresnelPower": float(m["parametricRimFresnelPowerFactor"]),
                 "_RimLift": float(m["parametricRimLiftFactor"]),
-                "_OutlineWidthMode": om, "_OutlineWidth": float(m["outlineWidthFactor"]) * 100.0,
+                "_OutlineWidthMode": om, "_OutlineWidth": float(m["outlineWidthFactor"]) * ow_mult,
                 "_OutlineScaledMaxDistance": 1.0, "_OutlineColorMode": 1.0 if ol_mix > 1e-4 else 0.0,
                 "_OutlineLightingMix": ol_mix, "_BlendMode": blend,
                 "_SrcBlend": src_b, "_DstBlend": dst_b, "_ZWrite": z_w, "_AlphaToMask": a2m,
                 "_CullMode": 0.0 if m.get("doubleSided") else 2.0, "_OutlineCullMode": 1.0, "_DebugMode": 0.0,
+                "_UvAnimScrollX": float(m.get("uvAnimationScrollXSpeedFactor", 0.0)),
+                "_UvAnimScrollY": float(m.get("uvAnimationScrollYSpeedFactor", 0.0)),
+                "_UvAnimRotation": float(m.get("uvAnimationRotationSpeedFactor", 0.0)),
             },
             "vectorProperties": {
                 "_Color": base_s, "_ShadeColor": shade_s,
-                "_EmissionColor": [float(em[0]), float(em[1]), float(em[2]), 1.0],
-                "_RimColor": [float(rim[0]), float(rim[1]), float(rim[2]), 1.0],
+                "_EmissionColor": em_s,
+                "_RimColor": rim_s,
                 "_OutlineColor": [linear_to_srgb(ol[0]), linear_to_srgb(ol[1]), linear_to_srgb(ol[2]), 1.0],
             },
             "textureProperties": tp, "keywordMap": kw, "tagMap": {"RenderType": rtype},

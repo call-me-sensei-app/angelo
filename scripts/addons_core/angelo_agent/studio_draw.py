@@ -42,7 +42,7 @@ def button(state, rect, title, action, value=None, active=False, primary=False, 
     hovered = canvas_focus.hover_shown(state) == (action, value)   # One indicator: the ring hides a resting hover.
     pressed = state.get("pressed") == (action, value)
     color = (tk.TEAL_PRESSED if pressed else tk.TEAL_HOVER if hovered else tk.TEAL) if primary and enabled \
-        else tk.TEAL_SOFT if active else tk.PANEL_HOVER if hovered else tk.CARD
+        else tk.over(tk.TEAL_SOFT, tk.CARD) if active else tk.PANEL_HOVER if hovered else tk.CARD
     canvas.shape(x, y, w, h, tk.LINE, 8)
     canvas.shape(x + 1, y + 1, w - 2, h - 2, color, 7)
     foreground = (tk.INK if primary else tk.TEXT) if enabled else tk.MUTED
@@ -360,10 +360,10 @@ def asset_grid(state, rect):
                 if not ready:
                     canvas.shape(ax + 16, ay + ch / 2 - 12, cw - 32, 4, tk.LINE, 2)
                     canvas.shape(ax + 16, ay + ch / 2 - 12, (cw - 32) * asset.get("progress", 0) / 100, 4, tk.TEAL, 2)
-            # The kind badge is as wide as its words in the interface language (never a 45 px box cut at 36 px).
+            # The kind badge sits over arbitrary generated thumbnails: always-dark scrim pill + light text.
             kind = canvas.elide(iface_(KIND_LABELS.get(asset["kind"], asset["kind"])), cw - 30, 11)
-            canvas.shape(ax + 9, ay + ch - 27, canvas.measure(kind, 11) + 12, 18, tk.TEAL_SOFT, 5)
-            canvas.text(kind, ax + 15, ay + ch - 22, 11, tk.TEXT)
+            canvas.shape(ax + 9, ay + ch - 27, canvas.measure(kind, 11) + 12, 18, tk.OVERLAY_FILL, 5)
+            canvas.text(kind, ax + 15, ay + ch - 22, 11, tk.OVERLAY_TEXT)
             paragraph(asset["prompt"], ax + 11, ay + 64, cw - 22, 11, tk.TEXT, 2)
             canvas.text(canvas.elide(model_label(asset["model"]), cw - 22, 11), ax + 11, ay + 21, 11, tk.MUTED)
             canvas.text(canvas.elide(format_date(asset["created"]), cw - 22, 11), ax + 11, ay + 7, 11, tk.MUTED)

@@ -22,6 +22,7 @@ from .action_schema_types import (
 )
 from .cloth_fabric_kes import FABRIC_BEHAVIORS
 from .cloth_fabric_library import FABRIC_PRESETS, LAYER_ORDER_MAX, LAYER_ORDER_MIN
+from .studios.tailor.spec import SEAM_ALLOWANCE_MODES, SEAM_ALLOWANCE_SIDES, SEAM_FOLD_DIRECTIONS
 
 PATTERN_GRAPH_PROP = "angelo_pattern_graph"
 PATTERN_SNAPSHOTS_PROP = "angelo_pattern_snapshots"
@@ -39,6 +40,9 @@ PATTERN_GRAPH_OPS = (
     "SIMULATE",
     "SNAPSHOT",
     "INSPECT",
+    "SUGGEST_SEAMS",
+    "APPLY_SEAM",
+    "TAILOR_INSPECT",
 )
 
 PATTERN_TEMPLATES = (
@@ -127,11 +131,17 @@ _SEAM_SCHEMA = stated(obj({
     "seam_kind": enum(SEAM_KINDS, "STITCH"),
     "puckering": number(0.0, 1.0, 0.0),
     "elastic_ratio": number(0.5, 1.3, 1.0),
+    "planned_ba_ratio": number(0.25, 4.0, 1.0),
     "zipper_open": number(0.0, 1.0, 0.0),
     "button_count": integer(1, 16, 4),
     # Signed dihedral target deg: + = valley/outward fold (collar/lapel roll), - = mountain/inward fold.
     "fold_angle_deg": number(-180.0, 180.0, 90.0),
     "fold_stiffness_mult": nullable(number(0.5, 40.0)),
+    "allowance_mode": enum(SEAM_ALLOWANCE_MODES, "NONE"),
+    "allowance_width_mm": number(2.0, 45.0, 12.0),
+    "allowance_side": enum(SEAM_ALLOWANCE_SIDES, "BOTH"),
+    "seam_fold_deg": nullable(number(-180.0, 180.0)),
+    "fold_direction": enum(SEAM_FOLD_DIRECTIONS, "OUTWARD"),
 }, required=("panel_a", "panel_b")))
 
 _FABRIC_OVERRIDES_SCHEMA = obj({
@@ -181,6 +191,21 @@ GARMENT_PATTERN_GRAPH_SCHEMA = obj({
     "snapshot_mode": enum(SNAPSHOT_MODES, "LIST"),
     "snapshot_name": nullable(text(48)),
     "detail": enum(INSPECT_DETAILS, "STANDARD"),
+    "max_ease_pct": number(1.0, 100.0, 35.0),
+    "max_gap_m": number(0.02, 2.0, 0.45),
+    "suggestion_handle": nullable(text(96)),
+    "expected_revision": nullable(text(32)),
+    "verts_a": array(integer(0, 1000000), 0, 2048, []),
+    "verts_b": array(integer(0, 1000000), 0, 2048, []),
+    "seam_pairs": array(array(integer(0, 1000000), 2, 2), 0, 2048, []),
+    "reversed_b": boolean(False),
+    "seam_kind": enum(SEAM_KINDS, "STITCH"),
+    "allowance_mode": nullable(enum(SEAM_ALLOWANCE_MODES)),
+    "allowance_width_mm": nullable(number(2.0, 45.0)),
+    "allowance_side": enum(SEAM_ALLOWANCE_SIDES, "BOTH"),
+    "seam_fold_deg": nullable(number(-180.0, 180.0)),
+    "fold_direction": enum(SEAM_FOLD_DIRECTIONS, "OUTWARD"),
+    "fold_stiffness_mult": number(0.5, 40.0, 10.0),
 }, required=("operation",))
 
 GARMENT_PATTERN_GRAPH_SCHEMAS = {"garment_pattern_graph": GARMENT_PATTERN_GRAPH_SCHEMA}
@@ -191,13 +216,12 @@ GARMENT_PATTERN_GRAPH_MUTATIONS = {
 GARMENT_PATTERN_GRAPH_GEOMETRY_KEEPS = frozenset(GARMENT_PATTERN_GRAPH_SCHEMAS)
 GARMENT_PATTERN_GRAPH_NOTES = {
     "garment_pattern_graph": (
-        "garment_pattern_graph: declarative 2D pattern-graph garment builder & multi-fabric KES GPU drape. "
-        "Operations: BUILD (custom panels with outline_mm CCW vertices [0..N-1], seams with edge_a=[i0,i1] CCW walk "
-        "or internal_line_*, reversed=true|false|'AUTO', seam_kind=STITCH|ZIPPER|BUTTONS|FOLD), PRESET_TEMPLATE "
-        "(PULLOVER_HOODIE 11p, TAILORED_JACKET 6p, PLEATED_DRESS 4p, CARGO_PANTS 6p; supports alias for $chaining), "
-        "EDIT_PANEL (sparse patch preserving untouched fields), DELETE_PANEL, ADD_SEAM, EDIT_SEAM, REMOVE_SEAM, "
-        "SET_PANEL_FABRIC (syncs KES physics & materials), SIMULATE (sim_frames, substeps, quality verdict), "
-        "SNAPSHOT (SAVE|RESTORE|LIST|DELETE), INSPECT (returns outline_mm, internal_lines, seams, warnings)."
+        "garment_pattern_graph: 2D pattern-graph garment builder & KES GPU drape. Ops: BUILD (outline_mm CCW, "
+        "edge_a=[i0,i1]|internal_line_*, reversed=true|false|'AUTO', seam_kind=STITCH|ZIPPER|BUTTONS|FOLD, planned_ba_ratio), "
+        "PRESET_TEMPLATE (PULLOVER_HOODIE, TAILORED_JACKET, PLEATED_DRESS, CARGO_PANTS; alias), EDIT_PANEL, DELETE_PANEL, "
+        "ADD_SEAM, EDIT_SEAM, REMOVE_SEAM, SET_PANEL_FABRIC, SIMULATE (sim_frames, substeps), SNAPSHOT (SAVE|RESTORE|LIST|DELETE), "
+        "INSPECT, SUGGEST_SEAMS (read-only ease GREEN/AMBER/RED), APPLY_SEAM, TAILOR_INSPECT (read-only); "
+        "seams support allowance_mode=NONE|PRESSED_OPEN|TO_ONE_SIDE|FELLED|FRENCH, allowance_width_mm, seam_fold_deg."
     ),
 }
 
@@ -212,7 +236,8 @@ def canonical_garment_pattern_graph(result, _raw=None):
             if "outline_mm" not in p or not p["outline_mm"]:
                 raise ValueError("garment_pattern_graph BUILD panel %r requires outline_mm" % (p.get("id"),))
     if op in ("EDIT_PANEL", "DELETE_PANEL", "ADD_SEAM", "EDIT_SEAM", "REMOVE_SEAM",
-              "SET_PANEL_FABRIC", "SIMULATE", "SNAPSHOT", "INSPECT"):
+              "SET_PANEL_FABRIC", "SIMULATE", "SNAPSHOT", "INSPECT", "SUGGEST_SEAMS",
+              "APPLY_SEAM", "TAILOR_INSPECT"):
         if params["garment_object"] is None:
             raise ValueError("garment_pattern_graph %s requires garment_object" % op)
     if op == "EDIT_PANEL" and not params["panels"] and params["mesh_resolution_mm"] is None:
@@ -266,7 +291,7 @@ def garment_pattern_graph_work_counts(kind, params, base_counts):
         return None
     v, e, f = int(base_counts[0]), int(base_counts[1]), int(base_counts[2])
     op = str((params or {}).get("operation") or "INSPECT").upper()
-    if op == "INSPECT" or (op == "SNAPSHOT" and str((params or {}).get("snapshot_mode") or "LIST").upper() == "LIST"):
+    if op in ("INSPECT", "SUGGEST_SEAMS", "TAILOR_INSPECT") or (op == "SNAPSHOT" and str((params or {}).get("snapshot_mode") or "LIST").upper() == "LIST"):
         return v, e, f
     res_mm = max(4.0, float((params or {}).get("mesh_resolution_mm") or 18.0))
     tri_area_mm2 = 0.433 * res_mm * res_mm

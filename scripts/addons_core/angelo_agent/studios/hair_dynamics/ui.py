@@ -3,7 +3,7 @@
 """Blender F3 / menu operators for Angelo v4.0.0 Strand Hair Dynamics & Collision."""
 
 import bpy
-from bpy.props import BoolProperty, EnumProperty, FloatProperty, StringProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
 from ... import card_scene, v260_card_ctx
 from ...refusal_codes import RefusalError
@@ -18,6 +18,8 @@ _MSG_COL_OK = n_("Added {count} colliders to {name}")
 _MSG_BAKE_OK = n_("Baked {frames} Hair Dynamics frames into Sim Cache")
 _MSG_DEMO_OK = n_("Spawned Hand-Sweep Collision Test ({hair})")
 _MSG_REM_OK = n_("Removed Hair Dynamics from {name}")
+_MSG_COSSERAT_OK = n_("Cosserat Rod Hair baked {frames} frames on {name} ({device})")
+_MSG_COSSERAT_RESET_OK = n_("Restored Cosserat hair rest pose on {name}")
 
 
 def _selected_groom_and_extras(context):
@@ -241,12 +243,93 @@ class ANGELO_OT_hair_dynamics_remove(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class ANGELO_OT_hair_dynamics_cosserat_bake(bpy.types.Operator):
+    bl_idname = "angelo.hair_dynamics_cosserat_bake"
+    bl_label = "Hair Dynamics: Bake Exact Cosserat Rod Hair"
+    bl_description = "Solve exact banded O(N) Cosserat rod hair with measured keratin fibre physics and collider contacts"
+    bl_options = {"REGISTER", "UNDO"}
+
+    fibre_preset: EnumProperty(
+        name="Fibre Preset",
+        items=(
+            ("HUMAN_HAIR", "Human Hair", "Standard human hair keratin rod"),
+            ("FINE_HAIR", "Fine Hair", "Thin, light strands"),
+            ("COARSE_HAIR", "Coarse Hair", "Thick, stiffer locks"),
+            ("FUR", "Fur", "Animal coat fur"),
+            ("UNDERFUR", "Underfur", "Dense soft undercoat"),
+            ("GUARD_HAIR", "Guard Hair", "Stiffer outer guard hairs"),
+            ("MANE_TAIL", "Mane / Tail", "Long heavy horsehair strands"),
+            ("BRISTLE", "Bristle", "High-stiffness brush/whisker rod"),
+        ),
+        default="HUMAN_HAIR",
+    )
+    hold_groom: FloatProperty(name="Groom Hold", default=0.65, min=0.0, max=1.0)
+    frames: IntProperty(name="Frames", default=24, min=2, max=240)
+    wind_x: FloatProperty(name="Wind X", default=0.0, min=-25.0, max=25.0)
+    bake_animation: BoolProperty(name="Bake Timeline Playback", default=True)
+
+    def execute(self, context):
+        groom, extras = _selected_groom_and_extras(context)
+        if groom is None:
+            self.report({"WARNING"}, rpt_(_MSG_NO_GROOM))
+            return {"CANCELLED"}
+        col_names = [o.name for o in extras if o.type == "MESH"]
+        live_ctx = v260_card_ctx.LiveCardContext(context.scene, context.view_layer)
+        rec = apply_hair_dynamics_sim(live_ctx, {
+            "kind": "hair_dynamics_sim", "target": None,
+            "parameters": {
+                "operation": "BAKE_COSSERAT",
+                "groom_object": groom.name,
+                "collider_objects": col_names,
+                "fibre_preset": self.fibre_preset,
+                "hold_groom": float(self.hold_groom),
+                "frames": int(self.frames),
+                "wind": [float(self.wind_x), 0.0, 0.0],
+                "bake_animation": bool(self.bake_animation),
+            },
+        })
+        if not rec.get("ok"):
+            self.report({"ERROR"}, str(rec.get("message") or rec.get("error") or "Cosserat hair bake failed"))
+            return {"CANCELLED"}
+        det = rec.get("details") or {}
+        self.report({"INFO"}, rpt_(
+            _MSG_COSSERAT_OK,
+            frames=det.get("frames", self.frames),
+            name=groom.name,
+            device=str(det.get("device") or "cpu").upper(),
+        ))
+        return {"FINISHED"}
+
+
+class ANGELO_OT_hair_dynamics_cosserat_reset(bpy.types.Operator):
+    bl_idname = "angelo.hair_dynamics_cosserat_reset"
+    bl_label = "Hair Dynamics: Reset Cosserat Rod Hair"
+    bl_description = "Restore the groom's pre-Cosserat rest pose and clear Cosserat playback cache"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        groom, _extras = _selected_groom_and_extras(context)
+        if groom is None:
+            self.report({"WARNING"}, rpt_(_MSG_NO_GROOM))
+            return {"CANCELLED"}
+        from ... import ipc_physics_ops
+        try:
+            ipc_physics_ops.reset_ipc_cosserat_hair(groom)
+        except Exception as exc:  # noqa: BLE001
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        self.report({"INFO"}, rpt_(_MSG_COSSERAT_RESET_OK, name=groom.name))
+        return {"FINISHED"}
+
+
 CLASSES = (
     ANGELO_OT_hair_dynamics_setup,
     ANGELO_OT_hair_dynamics_add_collider,
     ANGELO_OT_hair_dynamics_bake,
     ANGELO_OT_hair_dynamics_hand_sweep_test,
     ANGELO_OT_hair_dynamics_remove,
+    ANGELO_OT_hair_dynamics_cosserat_bake,
+    ANGELO_OT_hair_dynamics_cosserat_reset,
 )
 
 

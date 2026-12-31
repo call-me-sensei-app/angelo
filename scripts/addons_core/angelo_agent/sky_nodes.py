@@ -384,7 +384,8 @@ def build_world(world, sky, night_layer=None, layers=None, scene=None):
     moon = sky.get("moon")
     night_layer = (moon is not None and sky["night"] > 0.0) if night_layer is None else (night_layer and moon)
     sun = None
-    if with_clouds or night_layer:
+    with_halo = float(sky.get("ice_halo", 0.0)) > 1e-4
+    if with_clouds or night_layer or with_halo:
         sun = sky_sun_nodes.sun_direction(t, sky, SUN_DIRECTION)
     if with_clouds:
         direction = t.out(t.node("ShaderNodeTexCoord"), "Generated")
@@ -400,6 +401,17 @@ def build_world(world, sky, night_layer=None, layers=None, scene=None):
         if sky["wind"]:
             _drive_wind(node, sky["wind"], scene)
         colour = t.out(node)
+    if with_halo:
+        from . import sky_ice_halo
+        h_node = t.node("ShaderNodeGroup", name=sky_ice_halo.ICE_HALO_NODE)
+        h_group = reusable.get("ice_halo")
+        h_node.node_tree = _record(world, "ice_halo", h_group or sky_ice_halo.build_ice_halo_group(), None)
+        h_dir = t.out(t.node("ShaderNodeTexCoord"), "Generated")
+        h_sun_sky = _sky(t, "Angelo Sky Halo Sun", sky, False, sun)
+        for key, value in (("Direction", h_dir), ("Sun Direction", sun), ("Sun Sky", t.out(h_sun_sky)),
+                           ("Strength", float(sky["ice_halo"])), ("Cloud Cover", float(sky["clouds"]))):
+            t.set(h_node, key, value)
+        colour = t.vmath("ADD", colour, t.out(h_node))
     background = t.node("ShaderNodeBackground", {"Color": colour, "Strength": daylight_strength(sky)},
                         name=DAYLIGHT_NODE)
     surface = t.out(background)

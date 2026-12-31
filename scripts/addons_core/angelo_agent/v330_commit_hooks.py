@@ -224,14 +224,37 @@ def _apply_drivers(stage, live_scene, source_map, undo_journal, field_journal=No
 
 
 def _apply_compositor(stage, live_scene, field_journal, keep_roots):
-    if not stage.extras.get("v330_compositor"):
+    comp_meta = stage.extras.get("v330_compositor")
+    if not comp_meta:
         return
-    staged_tree = getattr(stage.scene, "compositing_node_group", None)
+    if isinstance(comp_meta, dict):
+        staged_tree = comp_meta.get("tree")
+        eff_idx = comp_meta.get("effect_index")
+    else:
+        staged_tree = getattr(stage.scene, "compositing_node_group", None)
+        eff_idx = None
     if staged_tree is None:
         return
     from .program_object_clones import MATERIAL_SOURCE
     if MATERIAL_SOURCE in staged_tree.keys():
         del staged_tree[MATERIAL_SOURCE]
+    effects = getattr(live_scene, "compositor_effects", None)
+    if effects is not None:
+        if eff_idx is not None and 0 <= int(eff_idx) < len(effects):
+            target_eff = effects[int(eff_idx)]
+            prev_ng = getattr(target_eff, "node_group", None)
+            field_journal.append((target_eff, "node_group", prev_ng))
+            target_eff.node_group = staged_tree
+            keep_roots.append(staged_tree)
+            return
+        if len(effects) > 0:
+            active_idx = int(getattr(effects, "active_index", 0) or 0)
+            target_eff = effects[active_idx] if 0 <= active_idx < len(effects) else effects[0]
+            prev_ng = getattr(target_eff, "node_group", None)
+            field_journal.append((target_eff, "node_group", prev_ng))
+            target_eff.node_group = staged_tree
+            keep_roots.append(staged_tree)
+            return
     prev = getattr(live_scene, "compositing_node_group", None)
     field_journal.append((live_scene, "compositing_node_group", prev))
     live_scene.compositing_node_group = staged_tree
@@ -327,6 +350,11 @@ def apply(stage, live_scene, source_map, field_journal, undo_journal, keep_roots
         if ex.get("v330_hair_card_commits"):
             from .hair_card_build import commit_v330_hair_card_effects
             commit_v330_hair_card_effects(stage, live_scene, _resolve_live, field_journal, undo_journal, keep_roots)
+        if ex.get("v330_hair_panel_commits") or ex.get("v330_hair_panel_deletes"):
+            from .hair_panel_workflow_ops import commit_v410_hair_panel_effects
+            commit_v410_hair_panel_effects(
+                stage, live_scene, _resolve_live, _resolve_staged, field_journal, undo_journal, keep_roots
+            )
         _apply_keep_images(stage, field_journal, keep_roots)
     finally:
         if hasattr(stage, "_v330_smap"):
@@ -342,7 +370,7 @@ def publish(stage, originals, live_scene, view_layer, disk_journal, field_journa
     if ex.get("v330_pending_image_saves"):
         from .v330_texture_bake_ops import publish_texture_bake_saves
         publish_texture_bake_saves(stage, live_scene, disk_journal, field_journal=field_journal, keep_roots=keep_roots)
-    if ex.get("v330_pending_groom_abcs") or ex.get("v330_pending_gltf_sanitizes"):
+    if ex.get("v330_pending_groom_abcs") or ex.get("v330_pending_groom_xgens") or ex.get("v330_pending_gltf_sanitizes"):
         from .v330_character_commit import publish_character_exports
         publish_character_exports(stage, live_scene, disk_journal)
     if ex.get("v330_hair_card_renders"):

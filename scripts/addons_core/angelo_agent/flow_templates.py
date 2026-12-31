@@ -95,6 +95,11 @@ RESTYLE_PROMPT = ("Restyle this 3D render into a finished image. Keep the exact 
                   "composition, and the position, pose, shape and proportions of every object and character. Change "
                   "only the look (rendering style, materials, lighting, surface detail and atmosphere) as described "
                   "below. No text, no borders, no frame.")
+POSE_CHARACTER_PROMPT = ("Generate a finished illustration or photograph of the character from the character reference "
+                         "image placed cleanly into the exact 3D body pose, hand gestures, camera angle, and framing "
+                         "shown in the 3D pose capture reference. Preserve the character's identity, face, hairstyle, "
+                         "outfit, colors, and proportions while matching the 3D pose silhouette and perspective "
+                         "accurately. Apply any additional scene, lighting, or style notes below. No text or borders.")
 
 
 GAP = 80   # Node Editor units between steps laid out side by side.
@@ -196,6 +201,28 @@ TEMPLATES = {
                                       "fields": {"prompt": RESTYLE_PROMPT}}], -620),
                  "links": [{"from": "Camera", "to": "AI render", "input": "references"},
                            {"from": "Style", "to": "AI render", "input": "prompt"}]},
+    },
+    "pose_my_character": {
+        "format": FORMAT, "id": "pose_my_character", "version": 1,
+        "title": n_("Pose my character"),
+        "summary": n_("Capture your 3D pose reference camera and combine it with a character reference image to "
+                      "restyle your character into that exact pose"),
+        "inputs": [
+            {"node": CHARACTER_IMAGE, "kind": "IMAGE", "label": n_("Character image")},
+            {"node": STYLE_STEP, "kind": "TEXT", "label": n_("Style")},
+        ],
+        "review": [],
+        "roles": {"render": RENDER_ROLE},
+        "flow": {"nodes": _in_a_row([{"id": CAMERA_STEP, "type": "SCENE_CAPTURE",
+                                      "fields": {"framing": "CAMERA", "shading": "CLAY", "subject": "SCENE",
+                                                 "resolution": 1024}},
+                                     {"id": CHARACTER_IMAGE, "type": "IMAGE", "fields": {"source": None}},
+                                     {"id": STYLE_STEP, "type": "TEXT", "fields": {"text": ""}},
+                                     {"id": AI_RENDER_STEP, "type": "GENERATE_IMAGE", "role": "render",
+                                      "fields": {"prompt": POSE_CHARACTER_PROMPT}}], -860),
+                 "links": [{"from": CAMERA_STEP, "to": AI_RENDER_STEP, "input": "references"},
+                           {"from": CHARACTER_IMAGE, "to": AI_RENDER_STEP, "input": "references"},
+                           {"from": STYLE_STEP, "to": AI_RENDER_STEP, "input": "prompt"}]},
     },
     "character-in-parts": {
         "format": FORMAT, "id": "character-in-parts", "version": 1, "studio": True,

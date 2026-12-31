@@ -154,6 +154,8 @@ _OFFLINE_NODES = {
                            [("Image", "Image", "RGBA")], [("filter_type", "ENUM", "GAUSS", ["FLAT", "TENT", "QUAD", "CUBIC", "GAUSS", "FAST_GAUSS", "CATROM", "MITCH"])]),
     "CompositorNodeOutputFile": ("File Output", "COMPOSITOR", [("Image", "Image", "RGBA", [0.0, 0.0, 0.0, 1.0], False)], [], []),
 }
+from .matsynth_pbr_spec import MATSYNTH_OFFLINE_NODES as _MATSYNTH_OFFLINE_NODES  # noqa: E402
+from .studios.weathering.scratches_math import ANGELO_SCRATCHES_OFFLINE_NODES as _SCRATCHES_OFFLINE_NODES; _OFFLINE_NODES.update(_MATSYNTH_OFFLINE_NODES); _OFFLINE_NODES.update(_SCRATCHES_OFFLINE_NODES)  # noqa: E402,E702
 
 
 def node_family_of(bl_idname):
@@ -355,29 +357,35 @@ def build_action_family_index():
     return out
 
 
-def search_tool_catalog(query="", category=None, limit=6, *, include_schema=False):
-    """Search registered ``TOOL_MAP`` tools returning compact descriptions and top-level parameter schemas."""
-    from . import agent_catalog_examples, tool_specs
-    q_raw = str(query or "").strip().lower()
-    tokens = [t for t in re.split(r"[^a-z0-9]+", q_raw) if t]
-    cat_low = str(category or "").strip().lower()
-    scored = []
+def search_tool_catalog(query="", category=None, limit=6, *, compact=None, include_schema=False, tool_context=None):
+    """Search registered ``TOOL_MAP`` tools (or mode-filtered MCP tools when ``tool_context`` is supplied)."""
+    if tool_context is not None:
+        from . import mcp_tool_routing
+        return mcp_tool_routing.search_mode_tool_catalog(query=query, category=category, limit=limit, compact=compact, include_schema=include_schema, tool_context=tool_context)
+    from . import agent_catalog_examples, tool_specs, view_diag_math
+    q_raw, cat_low = str(query or "").strip().lower(), str(category or "").strip().lower()
+    tokens, scored = [t for t in re.split(r"[^a-z0-9\u3040-\u9fff]+", q_raw) if t], []
+    diag_kw = view_diag_math.TOOL_DIAG_KEYWORDS
     for name, tool in tool_specs.TOOL_MAP.items():
         desc = str(tool.get("description") or "")
         schema = tool.get("inputSchema") if isinstance(tool.get("inputSchema"), dict) else {}
         props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
         name_low, desc_low, props_low = name.lower(), desc.lower(), tuple(p.lower() for p in props)
-        if cat_low and cat_low not in " ".join((name_low, desc_low, " ".join(props_low))):
+        kw_blob = " ".join(diag_kw.get(name, ()))
+        if cat_low and cat_low not in " ".join((name_low, desc_low, " ".join(props_low), kw_blob)):
             continue
         if not tokens:
             score = 1.0
         else:
             score = 10000.0 if q_raw == name_low else (400.0 if q_raw and name_low.startswith(q_raw) else 0.0)
+            if kw_blob and q_raw and any(q_raw == kw or kw in q_raw for kw in diag_kw.get(name, ())):
+                score += 60.0
             for tok in tokens:
                 if tok in name_low.split("_"): score += 25.0
                 elif tok in name_low: score += 10.0
                 if tok in desc_low: score += 3.0
                 if any(tok in p for p in props_low): score += 2.0
+                if kw_blob and tok in kw_blob: score += 15.0
         if score > 0.0:
             scored.append((score, name, tool, desc, schema))
     scored.sort(key=lambda x: (-x[0], x[1]))
@@ -410,7 +418,7 @@ def search_node_type_catalog(query="", family="ALL", limit=16, *, bpy_module=Non
             "total_matched": info["total_matched"], "matches": info["nodes"], "nodes": info["nodes"]}
 
 
-def execute_catalog_search(arguments):
+def execute_catalog_search(arguments, *, tool_context=None):
     """Run read-only catalog search across ACTION, TOOL, NODE_TYPE scopes, batch kinds, or return family_index."""
     from . import agent_catalog_ux, headless_mcp_contract
     if arguments.get("family_index"):
@@ -430,7 +438,7 @@ def execute_catalog_search(arguments):
     queries = arguments.get("queries")
 
     def _one(q):
-        if scope == "TOOL": return search_tool_catalog(query=q, category=cat, limit=limit, include_schema=include_schema)
+        if scope == "TOOL": return search_tool_catalog(query=q, category=cat, limit=limit, compact=compact, include_schema=include_schema, tool_context=tool_context)
         if scope == "NODE_TYPE": return search_node_type_catalog(query=q, family=cat or "ALL", limit=limit)
         if scope == "FEATURE":
             from . import agent_discovery_guides
@@ -441,7 +449,7 @@ def execute_catalog_search(arguments):
         batch_compact = True if (compact is None and not include_schema and len(queries) > 1) else compact
         batch_lim = min(limit, 4) if (len(queries) > 1 and "limit" not in arguments) else limit
         def _one_batch(q):
-            if scope == "TOOL": return search_tool_catalog(query=q, category=cat, limit=batch_lim, include_schema=include_schema)
+            if scope == "TOOL": return search_tool_catalog(query=q, category=cat, limit=batch_lim, compact=batch_compact, include_schema=include_schema, tool_context=tool_context)
             if scope == "NODE_TYPE": return search_node_type_catalog(query=q, family=cat or "ALL", limit=batch_lim)
             if scope == "FEATURE":
                 from . import agent_discovery_guides
@@ -460,28 +468,22 @@ def _full_kind_signatures(kinds, *, include_schema=False):
     brief = (len(kinds) > 2 and not include_schema)
     for raw in kinds[:headless_mcp_contract.MAX_TIER2_BATCH_KINDS]:
         k = str(raw or "").strip()
-        if not k or k in seen:
-            continue
+        if not k or k in seen: continue
         seen.add(k)
         schema = schemas.get(k)
-        if schema is None:
-            missing.append({"kind": k})
-            continue
+        if schema is None: missing.append({"kind": k}); continue
         scope = "create" if k in create_kinds else ("scene" if k in scene_kinds else "object")
         params_out, _ex = agent_catalog_examples._compact_param_summary(schema)
         entry = {"kind": k, "target_scope": scope, "summary": str(notes.get(k, ""))[:140 if brief else 240], "parameters": params_out}
         if not brief:
-            entry["minimal_example"] = agent_catalog_examples.minimal_example_for_action(
-                k, schema, scene_kinds=scene_kinds, create_kinds=create_kinds,
-            )
+            entry["minimal_example"] = agent_catalog_examples.minimal_example_for_action(k, schema, scene_kinds=scene_kinds, create_kinds=create_kinds)
         if include_schema:
             exact = agent_catalog_ux._exact_parameters_schema(k, schema)
             if exact is not None:
                 entry["parameters_schema"] = headless_mcp_contract._strip_descriptions(exact, root=False) if len(kinds) > 2 else exact
         matches.append(entry)
     out = {"ok": True, "scope": "ACTION", "compact": False, "total_actions": len(schemas), "matches": matches}
-    if missing:
-        out["missing"] = missing
+    if missing: out["missing"] = missing
     return out
 
 

@@ -18,10 +18,10 @@ import functools
 import json
 
 from .blender_release import RELEASE
-from . import action_signature_card, agent_discovery_guides, measure_tool_spec, query_tool_spec, view_spec
+from . import action_signature_card, agent_discovery_guides, mcp_tool_routing, measure_tool_spec, query_tool_spec, studio_profiles, view_spec
 from .job_spec import FORMATS as JOB_FORMATS
 
-# Canonical 11-tool unified headless surface (100% live in zero-UI background & angelo-server; <= 8 KB JSON).
+# Canonical 12-tool unified headless surface (100% live in zero-UI background & angelo-server; <= 8 KB JSON).
 HEADLESS_TOOL_NAMES = (
     "angelo_open_file",
     "angelo_file_status",
@@ -31,6 +31,7 @@ HEADLESS_TOOL_NAMES = (
     "angelo_view",
     "angelo_scene_program",
     "angelo_action_catalog_search",
+    "angelo_call_tool",
     "angelo_job_start",
     "angelo_import_file",
     "angelo_export_file",
@@ -49,7 +50,7 @@ LIFECYCLE_TOOLS = frozenset({
     "angelo_open_file", "angelo_file_status", "angelo_close_file",
     "angelo_import_file", "angelo_export_file",
 })
-DISCOVERY_TOOLS = frozenset({"angelo_action_catalog_search"})
+DISCOVERY_TOOLS = frozenset({"angelo_action_catalog_search", mcp_tool_routing.CALL_TOOL_NAME})
 PARALLEL_TOOLS = frozenset({"angelo_part_open", "angelo_part_list", "angelo_part_merge", "angelo_part_close"})
 
 
@@ -149,6 +150,8 @@ def _strip_descriptions(node, *, root=True):
     return out
 
 
+_STUDIO_ENUM = list(studio_profiles.PROFILE_ORDER)
+
 _HEADLESS_OPEN_FILE_SCHEMA = {
     "type": "object", "required": ["file"], "additionalProperties": False,
     "properties": {
@@ -197,22 +200,28 @@ _HEADLESS_CATALOG_SCHEMA = {
     "properties": {
         "query": {"type": "string"}, "queries": {"type": "array", "items": {"type": "string"}},
         "kinds": {"type": "array", "items": {"type": "string"}},
-        "studios": {"type": "array", "items": {"type": "string"}}, "profile": {"type": "string"},
+        "studios": {"type": "array", "items": {"type": "string", "enum": _STUDIO_ENUM}}, "profile": {"type": "string"},
         "scope": {"type": "string", "enum": ["ACTION", "TOOL", "NODE_TYPE", "FEATURE"]},
         "family_index": {"type": "boolean"}, "category": {"type": "string"},
         "limit": {"type": "integer"}, "compact": {"type": "boolean"}, "include_schema": {"type": "boolean"},
     },
 }
 
+_HEADLESS_CALL_TOOL_SCHEMA = {
+    "type": "object", "required": ["tool"], "additionalProperties": False,
+    "properties": {"tool": {"type": "string"}, "arguments": {"type": "object"}},
+}
+
 _HEADLESS_DESCRIPTIONS = {
-    "angelo_open_file": "Open .blend (new scenes auto-open).",
-    "angelo_file_status": "Active .blend status/rev/job.",
+    "angelo_open_file": "Open .blend (auto-opens).",
+    "angelo_file_status": "Active .blend status/rev.",
     "angelo_close_file": "Save & close .blend.",
-    "angelo_query": "1-16 queries (SUMMARY/OBJECT/SLICE/ASSERT/DIFF/SETTINGS; handle/name).",
-    "angelo_measure": "1-16 measures (bounds/dims/gaps/volume/manifold; handle/name).",
-    "angelo_view": "Views (SOLID/MATERIAL/LIT/RENDERED).",
-    "angelo_scene_program": "Run ops/.ang.json + export_glb/post; returns mesh_summary.",
-    "angelo_action_catalog_search": "Lookup studios/kinds/FEATURE.",
+    "angelo_query": "1-16 queries (handle/name).",
+    "angelo_measure": "1-16 measures (handle/name).",
+    "angelo_view": "Views: sheet, SILHOUETTE, isolate, diff, HOTSPOT.",
+    "angelo_scene_program": "Run ops/.ang.json + export_glb/post.",
+    "angelo_action_catalog_search": "Search actions/tools/FEATURE.",
+    "angelo_call_tool": "Call tool from catalog_search.",
     "angelo_job_start": "Sync render (PNG/JPEG/EXR).",
     "angelo_import_file": "Import 3D/CAD.",
     "angelo_export_file": "Export 3D/CAD/engine.",
@@ -243,12 +252,12 @@ def _headless_query_schema():
             "queries": {
                 "type": "array",
                 "items": {"type": "object", "properties": {k: _compact_prop(real[k]) for k in keep if k in real},
-                          "required": list(q_arr["items"]["required"]), "additionalProperties": True},
+                          "required": list(q_arr["items"]["required"])},
             },
             "detail": {"type": "string", "enum": ["delta", "full"]},
             "max_bytes": {"type": "integer"},
         },
-        "required": list(raw["required"]), "additionalProperties": True,
+        "required": list(raw["required"]),
     }
 
 
@@ -262,9 +271,9 @@ def _headless_measure_schema():
         "properties": {"measurements": {
             "type": "array",
             "items": {"type": "object", "properties": {k: _compact_prop(real[k]) for k in keep if k in real},
-                      "required": list(m_arr["items"]["required"]), "additionalProperties": True},
+                      "required": list(m_arr["items"]["required"])},
         }},
-        "required": list(raw["required"]), "additionalProperties": True,
+        "required": list(raw["required"]),
     }
 
 
@@ -272,22 +281,24 @@ def _headless_view_schema():
     raw = view_spec.VIEW_TOOLS[0]["inputSchema"]
     real = raw["properties"]
     props = {}
-    for k in ("views", "shading", "targets", "resolution", "frame", "annotate", "crop"):
+    for k in ("views", "shading", "targets", "resolution", "frame", "annotate", "crop", "sheet", "isolate", "against"):
         if k not in real:
             continue
         props[k] = ({"type": "array", "items": {}} if k == "views"
-                    else {"type": "string"} if k == "crop"
+                    else {"type": ["string", "object"]} if k in ("crop", "against")
                     else _compact_prop(real[k]))
-    return {"type": "object", "properties": props, "required": list(raw["required"]), "additionalProperties": True}
+    return {"type": "object", "properties": props, "required": list(raw["required"])}
 
 
 def build_headless_mcp_tools(all_tools_by_name):
-    """Build the canonical 11-tool headless MCP tool list (<= 8 KB JSON, 100% live in background & server)."""
+    """Build the canonical 12-tool headless MCP tool list (<= 8 KB JSON, 100% live in background & server)."""
     from . import perf_flags
     apvm_on, zl_on = perf_flags.p1_apvm(), perf_flags.p1_zero_lifecycle()
     out = []
     for name in HEADLESS_TOOL_NAMES:
         base = all_tools_by_name.get(name)
+        if base is None and name == mcp_tool_routing.CALL_TOOL_NAME:
+            base = {"name": name, "annotations": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True}}
         if base is None:
             continue
         if name == "angelo_open_file": schema = copy.deepcopy(_HEADLESS_OPEN_FILE_SCHEMA)
@@ -297,13 +308,7 @@ def build_headless_mcp_tools(all_tools_by_name):
         elif name == "angelo_scene_program":
             schema = copy.deepcopy(_HEADLESS_PROGRAM_SCHEMA)
             if apvm_on:
-                schema["properties"]["script"] = {
-                    "type": "string",
-                    "description": (
-                        "DSL(1-call): box/cyl/cone/sphere/torus/mesh/gear_mesh/lathe_mesh/arch_mesh/tube_mesh, "
-                        "sdf_*, a-b|a+b, .at/.rot/.scale/.bevel/.mat, tree/anime_*/op, export_glb/deliver."
-                    ),
-                }
+                schema["properties"]["script"] = {"type": "string"}
             else: schema["properties"].pop("script", None)
             if not zl_on:
                 schema["properties"].pop("studios", None); schema["properties"].pop("profile", None)
@@ -313,22 +318,26 @@ def build_headless_mcp_tools(all_tools_by_name):
             schema = copy.deepcopy(_HEADLESS_JOB_START_SCHEMA)
             if not zl_on: schema["properties"].pop("file", None)
         elif name == "angelo_action_catalog_search": schema = copy.deepcopy(_HEADLESS_CATALOG_SCHEMA)
+        elif name == mcp_tool_routing.CALL_TOOL_NAME: schema = copy.deepcopy(_HEADLESS_CALL_TOOL_SCHEMA)
         else:
             schema = _strip_descriptions(copy.deepcopy(base.get("inputSchema") or {}), root=True)
             if isinstance(schema, dict) and isinstance(schema.get("properties"), dict):
                 schema["properties"].pop("part", None)
         desc = _HEADLESS_DESCRIPTIONS.get(name) or base.get("description", "")
         if name == "angelo_scene_program" and apvm_on:
-            desc = "Run DSL/zones/ops + export_glb/post; returns mesh_summary."
+            desc = "Run DSL/zones/ops + export_glb/post."
         entry = {"name": name, "description": _short(desc, limit=96), "inputSchema": schema}
         if isinstance(base.get("annotations"), dict):
-            entry["annotations"] = dict(base["annotations"])
+            ann = dict(base["annotations"])
+            if ann.get("readOnlyHint"):
+                ann.pop("destructiveHint", None)
+            entry["annotations"] = ann
         out.append(entry)
     return out
 
 
 def build_headless_manifest_standalone():
-    """Build the 11-tool headless catalog + instructions without importing ``action_schemas`` or ``tool_specs``."""
+    """Build the 12-tool headless catalog + instructions without importing ``action_schemas`` or ``tool_specs``."""
     from .external_mcp_hidden_tools import HIDDEN_TOOLS
     base_by_name = {t["name"]: t for t in HIDDEN_TOOLS}
     base_by_name["angelo_query"] = query_tool_spec.QUERY_TOOLS[0]
@@ -337,6 +346,7 @@ def build_headless_manifest_standalone():
     base_by_name["angelo_scene_program"] = {"name": "angelo_scene_program", "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}}
     base_by_name["angelo_job_start"] = {"name": "angelo_job_start", "annotations": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False}}
     base_by_name["angelo_action_catalog_search"] = {"name": "angelo_action_catalog_search", "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}}
+    base_by_name[mcp_tool_routing.CALL_TOOL_NAME] = {"name": mcp_tool_routing.CALL_TOOL_NAME, "annotations": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True}}
     return {"tools": build_headless_mcp_tools(base_by_name), "instructions": build_headless_instructions()}
 
 
@@ -345,18 +355,19 @@ def build_headless_instructions():
     from . import perf_flags
     apvm_on, zl_on = perf_flags.p1_apvm(), perf_flags.p1_zero_lifecycle()
     open_l = (
-        "1. Skip open_file/close_file for new scenes (blank auto-opens; file:'x.blend' only for existing .blend).\n"
+        "1. Skip open_file/close_file for new scenes (blank auto-opens; file:'x.blend' for existing .blend).\n"
         if zl_on else
         "1. open_file(file,studios?:[cad,anime,environment,lookdev,rig_anim,vfx,arch_bim,game_dev,subd_sculpt]) -> cards.\n")
     prog_l = (
-        "2. 1-call build: scene_program(script=...,export_glb='x.glb',on_error,detail=delta) — DSL: box/cyl/sphere/cone/torus/mesh, "
-        "a-b|a+b, .at/.rot/.scale/.bevel/.mat, camera/light/sky/cycles, export_glb()/render_still()/deliver(glb=,renders=[shot()]).\n"
+        "2. 1-call build: scene_program(script|ops|zones,export_glb='x.glb',on_error,detail=delta) — DSL: box/cyl/sphere/cone/torus/mesh, "
+        "a-b|a+b, .at/.rot/.scale/.bevel/.mat, camera/light/sky/cycles, deliver(glb=,renders=[shot()]).\n"
         if apvm_on else
         "2. 1-call build: scene_program(ops|programs|file:.ang.json,export_glb,post:{measure,assert,export,render},on_error,detail=delta).\n")
     return (f"Angelo (Blender {RELEASE}, {len(HEADLESS_TOOL_NAMES)} headless tools, 3-OS).\n"
             f"{agent_discovery_guides.HEADLESS_STUDIO_LINE}\n{open_l}{prog_l}"
-            "3. Inline QA: scene_program returns mesh_summary(name,handle,verts,tris,bbox,watertight,volume); only render/view if visual check/PNG asked.\n"
-            "4. query(SLICE $res_N)/measure take handle/name; catalog_search(studios|kinds|FEATURE) & angelo://guides/beyond-blender.")
+            "3. Inline QA: scene_program returns mesh_summary(name,handle,verts,tris,bbox,watertight,volume); render/view only if visual check asked.\n"
+            "4. Discover all 319+ actions/tools: catalog_search(family_index=true|studios=[...]|kinds|scope=TOOL|FEATURE), "
+            "run unlisted tools via angelo_call_tool, guides: angelo://guides/beyond-blender.")
 
 
 @functools.lru_cache(maxsize=8)
@@ -364,7 +375,7 @@ def _cached_core_signature_card(kinds_key, apvm_on, zl_on, tg_on):
     from . import action_schemas, studio_profiles
     op_schemas = action_schemas.OPERATION_SCHEMAS
     create_kinds, scene_kinds, dual_kinds = action_signature_card._target_sets()
-    lines = ["Core ops ({kind,target:o<n>|$alias|null,parameters}; studio packs: studios:[...]):"]
+    lines = ["Core ops ({kind,target:o<n>|$alias|null,parameters}; studios:[...]):"]
     for kind in HEADLESS_CORE_CARD_KINDS:
         schema = op_schemas.get(kind)
         if schema is None:
@@ -378,7 +389,7 @@ def _cached_core_signature_card(kinds_key, apvm_on, zl_on, tg_on):
         lines.append(
             "FAST DSL (scene_program(script|zones|variants)): box/cyl/cone/sphere/torus/plane/mesh/gear_mesh/lathe_mesh/arch_mesh/tube_mesh, "
             "sdf_*/smooth_union, a-b|a+b|a&b, .at/.rot/.scale/.bevel/.shade/.mat, grove/vine/vault_use/auto_camera/fit_mat/tree/anime_*/weather/op, "
-            "camera/light/sky/cycles/measure/assert_check/deliver(glb=,renders=[shot()]). post:{measure:[],assert:[],export:{},render:[{}]}."
+            "camera/light/sky/cycles/measure/assert_check/deliver(glb=,renders=[shot()]). post:{measure,assert,export,render}."
         )
     else:
         lines.append(
@@ -392,10 +403,10 @@ def _cached_core_signature_card(kinds_key, apvm_on, zl_on, tg_on):
         if apvm_on else
         "Tips: studios(treegen_studio,anime_*,weathering_ops,repeat)>mesh_from_data; "
         "light.settings={light_type,energy,color,size}; camera auto-active; "
-        "node_graph_patch steps:[add/set/link]; GPU:{'render.engine':'CYCLES','cycles.device':'GPU'}; SETTINGS:no target."
+        "node_graph_patch steps:[add/set/link/layout]; GPU:{'render.engine':'CYCLES','cycles.device':'GPU'}; SETTINGS:no target."
     )
     if tg_on:
-        tips += " treegen_studio: alias,location,rotation_deg,scale,detail:'PROXY'|'LOW'|'SCENE'|'HERO'."
+        tips += " treegen_studio: alias,location,rotation_deg,scale,detail:PROXY|LOW|SCENE|HERO."
     lines.append(tips)
     lines.append(studio_profiles.PROFILE_INDEX_LINE)
     lines.append(agent_discovery_guides.HEADLESS_CARD_STUDIO_FOOTER)
@@ -420,48 +431,51 @@ def compact_kind_signature_entry(kind):
     create_kinds, scene_kinds, dual_kinds = action_signature_card._target_sets()
     tag = action_signature_card._target_tag_for(kind, create_kinds, scene_kinds, dual_kinds)
     p_props, p_req, defs = action_signature_card._param_object(op_schema)
-    sig = action_signature_card.format_action_signature(
-        kind, op_schema, target_tag=tag, max_params=8, max_enums=4, sep=", ",
-    )
-    ordered = sorted(p_props.keys(), key=lambda k: (k not in p_req, k))
+    prio = action_signature_card._PRIORITY_PARAMS.get(kind, ())
+    prio_rank = {k: i for i, k in enumerate(prio)}
+    ordered = sorted(p_props.keys(), key=lambda k: (k not in p_req, prio_rank.get(k, len(prio)), k not in action_signature_card.DISCRIMINATOR_PARAMS, k))
     req_list = sorted(p_req)
+    sig = action_signature_card.format_action_signature(kind, op_schema, target_tag=tag, max_params=6, max_enums=4, sep=", ")
 
     def _entry_bytes(s, p_map, trunc):
         obj = {"kind": kind, "target": tag, "required": req_list, "signature": s, "params": p_map}
-        if trunc > 0:
-            obj["truncated_params"] = trunc
-        return len(json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        if trunc > 0: obj["truncated_params"] = trunc
+        return len(json.dumps(obj, ensure_ascii=True, separators=(",", ":")).encode("utf-8"))
 
-    # Shrink signature first if even an empty params map would exceed MAX_TIER2_KIND_BYTES (e.g. wide-enum kinds).
+    # Reserve budget for required discriminator enums + priority params before letting `sig` crowd them out.
+    if _entry_bytes(sig, {}, len(ordered)) > MAX_TIER2_KIND_BYTES - 360:
+        sig = action_signature_card.format_action_signature(kind, op_schema, target_tag=tag, max_params=4, max_enums=3, sep=",", full_discriminators=False)
+    if _entry_bytes(sig, {}, len(ordered)) > MAX_TIER2_KIND_BYTES - 380:
+        sig = action_signature_card.format_action_signature(kind, op_schema, target_tag=tag, max_params=2, max_enums=2, sep=",", full_discriminators=False)
     if _entry_bytes(sig, {}, len(ordered)) > MAX_TIER2_KIND_BYTES:
-        sig = action_signature_card.format_action_signature(
-            kind, op_schema, target_tag=tag, max_params=4, max_enums=2, sep=",",
-        )
-    if _entry_bytes(sig, {}, len(ordered)) > MAX_TIER2_KIND_BYTES:
-        max_sig = max(48, MAX_TIER2_KIND_BYTES - _entry_bytes("", {}, len(ordered)) - 4)
-        sig = sig[:max_sig]
-        while _entry_bytes(sig + "…", {}, len(ordered)) > MAX_TIER2_KIND_BYTES and len(sig) > 48:
-            sig = sig[:-1]
-        sig = sig + "…"
+        sig = sig[:max(48, MAX_TIER2_KIND_BYTES - _entry_bytes("", {}, len(ordered)) - 4)]
+        while _entry_bytes(sig + "…", {}, len(ordered)) > MAX_TIER2_KIND_BYTES and len(sig) > 48: sig = sig[:-1]
+        sig += "…"
 
     params_compact = {}
     for idx, key in enumerate(ordered):
-        t_str = action_signature_card._short_type(
-            p_props[key], defs, max_enums=5, full_enum=(key in p_req or key in action_signature_card.DISCRIMINATOR_PARAMS),
-        )
-        candidate = dict(params_compact, **{key: t_str})
-        remaining = len(ordered) - (idx + 1)
+        is_disc = key in p_req or key in action_signature_card.DISCRIMINATOR_PARAMS
+        t_str = action_signature_card._short_type(p_props[key], defs, max_enums=5, full_enum=is_disc)
+        if is_disc and len(t_str.encode("utf-8")) > 200:
+            t_str = action_signature_card.compact_enum_summary(kind, key, p_props[key]) or t_str
+        candidate, remaining = dict(params_compact, **{key: t_str}), len(ordered) - (idx + 1)
         if _entry_bytes(sig, candidate, remaining) > MAX_TIER2_KIND_BYTES:
-            if len(t_str) > 64:
+            if not is_disc and len(t_str) > 64:
                 candidate = dict(params_compact, **{key: t_str[:63] + "…"})
-                if _entry_bytes(sig, candidate, remaining) <= MAX_TIER2_KIND_BYTES:
-                    params_compact = candidate
-                    continue
+                if _entry_bytes(sig, candidate, remaining) <= MAX_TIER2_KIND_BYTES: params_compact = candidate; continue
+            if is_disc:
+                proj = action_signature_card.compact_enum_summary(kind, key, p_props[key], max_bytes=120)
+                if proj:
+                    candidate = dict(params_compact, **{key: proj})
+                    if _entry_bytes(sig, candidate, remaining) <= MAX_TIER2_KIND_BYTES: params_compact = candidate; continue
+                shrunk = sig[:max(36, MAX_TIER2_KIND_BYTES - _entry_bytes("", candidate, remaining) - 4)]
+                while _entry_bytes(shrunk + "…", candidate, remaining) > MAX_TIER2_KIND_BYTES and len(shrunk) > 36: shrunk = shrunk[:-1]
+                if _entry_bytes(shrunk + "…", candidate, remaining) <= MAX_TIER2_KIND_BYTES:
+                    sig, params_compact = shrunk + "…", candidate; continue
             break
         params_compact = candidate
     entry = {"kind": kind, "target": tag, "required": req_list, "signature": sig, "params": params_compact}
-    if len(params_compact) < len(ordered):
-        entry["truncated_params"] = len(ordered) - len(params_compact)
+    if len(params_compact) < len(ordered): entry["truncated_params"] = len(ordered) - len(params_compact)
     return entry
 
 
@@ -469,17 +483,13 @@ def compact_kind_signatures(kinds):
     """Tier-2 batch lookup: return compact <= 600 B auto-derived signatures for 1-16 exact action kinds."""
     from . import action_schemas
     import difflib
-    all_kinds = sorted(action_schemas.OPERATION_SCHEMAS.keys())
-    matches, missing = [], []
-    seen = set()
+    all_kinds, matches, missing, seen = sorted(action_schemas.OPERATION_SCHEMAS.keys()), [], [], set()
     for raw in kinds[:MAX_TIER2_BATCH_KINDS]:
         k = str(raw or "").strip()
-        if not k or k in seen:
-            continue
+        if not k or k in seen: continue
         seen.add(k)
         entry = compact_kind_signature_entry(k)
-        if entry is not None:
-            matches.append(entry)
+        if entry is not None: matches.append(entry)
         else:
             close = difflib.get_close_matches(k, all_kinds, n=3, cutoff=0.45)
             missing.append({"kind": k, **({"suggestions": close} if close else {})})

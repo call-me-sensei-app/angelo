@@ -71,6 +71,9 @@ class Denoiser {
    * NOTE: The `progress` is an optional argument, can be nullptr. */
   virtual bool load_kernels(Progress *progress);
 
+  /* Optionally warm up denoiser device/filters asynchronously while path tracing runs. */
+  virtual void warm_up_async(int /*width*/, int /*height*/) {}
+
   /* Denoise the entire buffer.
    *
    * Buffer parameters denotes an effective parameters used during rendering. It could be

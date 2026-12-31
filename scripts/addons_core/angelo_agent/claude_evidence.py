@@ -120,6 +120,10 @@ class ClaudeVisualEvidence:
             # whole-call adaptive resolution), then split into per-angle keys while keeping as-asked arguments.
             from .program_run import canonical_view
             canonical = canonical_view(arguments)
+            if arguments.get('sheet') is True:
+                signature = dict(canonical, region=canonical.get('region', ''),
+                                 framing_reference=self._frame(canonical.get('framing_reference')))
+                return [(json.dumps([name, signature], sort_keys=True, separators=(',', ':')), (name, arguments))]
         parts = []
         for angle, canon_angle in zip(arguments['views'], canonical['views']):
             request = dict(arguments, views=[angle])
@@ -218,8 +222,10 @@ class ClaudeVisualEvidence:
             name, args = self.requests[key]
             if key not in self.dirty:
                 continue
-            if name == 'angelo_sculpt_review':
-                entries.append(({'tool': name, 'arguments': copy.deepcopy(args)}, [key], None, None))
+            if name == 'angelo_sculpt_review' or (name == 'angelo_view' and args.get('sheet') is True):
+                res = self._slot_signature(key).get('resolution') if name == 'angelo_view' else None
+                sh = self._slot_signature(key).get('shading', 'SOLID') if name == 'angelo_view' else None
+                entries.append(({'tool': name, 'arguments': copy.deepcopy(args)}, [key], res, sh))
                 continue
             common = {field: copy.deepcopy(value) for field, value in args.items() if field != 'views'}
             resolution, shading = None, None
@@ -270,7 +276,8 @@ class ClaudeVisualEvidence:
         report = {'stale_visual_evidence_discarded': True, 'refreshed_views': []}
         stale, started, measured, attempted = [], self.clock(), 0.0, False
         for operation, keys, resolution, shading in self._refresh_groups():
-            views = operation['arguments'].get('views') or [None]
+            atomic_sheet = operation['tool'] == 'angelo_view' and operation['arguments'].get('sheet') is True
+            views = [None] if atomic_sheet else (operation['arguments'].get('views') or [None])
             pending = [(key, angle, self.cost.get(key, 0.0)) for key, angle in zip(keys, views)]
             while pending:
                 estimate = max(measured, max(cost for _key, _angle, cost in pending))

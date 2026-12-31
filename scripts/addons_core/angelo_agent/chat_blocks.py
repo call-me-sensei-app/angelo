@@ -138,4 +138,10 @@ def cards(controller, area, workspace_cards, expanded, state, width, size, line_
                  (lambda card=card: chat_card_draw.job_block(card, width, size, line_height)))
         blocks.append(chat_guard.card("A workspace card", build, lambda error, card=card, key=key:   # i18n: a log line
                                       chat_guard.fallback_block(card, key, error, width, size, line_height)))
+    from . import session_inherit_ui
+    if getattr(controller, "awaited_file", None) is not None or getattr(controller, "document_invalid", False):
+        blocks.append(chat_guard.card(
+            "The recovery banner",   # i18n: a log line, never drawn
+            lambda: session_inherit_ui.recovery_banner_block(controller, width, size, line_height, expanded),
+            lambda _error: None))
     return [block for block in blocks if block is not None]

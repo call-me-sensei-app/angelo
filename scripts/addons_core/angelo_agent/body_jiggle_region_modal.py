@@ -12,7 +12,7 @@ import gpu
 from gpu_extras.batch import batch_for_shader
 from mathutils import Vector
 
-from . import app_hooks, card_identity, viewport_hud
+from . import app_hooks, card_identity, input_policy, viewport_hud
 from .display_text import error_message
 from .studios.body_jiggle import ops as bj_ops, regions as bj_regions, sample as bj_sample, weights as bj_weights
 from .studios.body_jiggle.spec import REGION_KEYS
@@ -73,7 +73,7 @@ def _draw_regions_3d(op):
     # Cached GPU heatmap point cloud (zero per-redraw VBO rebuilds!)
     if op._show_heatmap and op._heat_batch is not None:
         pt_shader = gpu.shader.from_builtin("SMOOTH_COLOR")
-        gpu.state.point_size_set(4.5)
+        gpu.state.point_size_set(6.5)
         pt_shader.bind()
         op._heat_batch.draw(pt_shader)
 
@@ -370,6 +370,8 @@ class ANGELO_OT_body_jiggle_regions_modal(bpy.types.Operator):
         self._wire_batches = None
 
     def modal(self, context, event):
+        if input_policy.overlay_passes(event, context.window_manager):
+            return {"PASS_THROUGH"}
         if event.type in {"MOUSEMOVE", "LEFTMOUSE", "WHEELUPMOUSE", "WHEELDOWNMOUSE"}:
             self._armed = True
 

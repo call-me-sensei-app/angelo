@@ -2,12 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Stateful session ops, scene/GLB security vetting, and GPU-guarded view capture for ``server_worker``."""
 
-import base64
-import json
-import ntpath
-import os
+import base64, json, math, ntpath, os, struct  # noqa: E401
 from pathlib import Path
-import struct
 
 from . import owned_paths
 
@@ -20,11 +16,8 @@ _AGENT_BLOCKED_LOAD_KEYS = frozenset({
 
 
 def is_within(path, root):
-    try:
-        Path(path).resolve().relative_to(Path(root).resolve())
-        return True
-    except ValueError:
-        return False
+    try: Path(path).resolve().relative_to(Path(root).resolve()); return True
+    except ValueError: return False
 
 
 def first_live_window(bpy):
@@ -259,17 +252,10 @@ def session_state_snapshot(bpy):
         objs.append(entry)
     active = layer.objects.active
     return {
-        "scene": scene.name,
-        "frame_current": int(scene.frame_current),
-        "frame_start": int(scene.frame_start),
-        "frame_end": int(scene.frame_end),
-        "camera": scene.camera.name if scene.camera else None,
-        "active_object": active.name if active else None,
-        "object_count": len(objs),
-        "objects": objs,
-        "materials": sorted(m.name for m in bpy.data.materials),
-        "dirty": bool(bpy.data.is_dirty),
-        "rss_mb": headless_main.self_rss_mb(),
+        "scene": scene.name, "frame_current": int(scene.frame_current), "frame_start": int(scene.frame_start),
+        "frame_end": int(scene.frame_end), "camera": scene.camera.name if scene.camera else None,
+        "active_object": active.name if active else None, "object_count": len(objs), "objects": objs,
+        "materials": sorted(m.name for m in bpy.data.materials), "dirty": bool(bpy.data.is_dirty), "rss_mb": headless_main.self_rss_mb(),
     }
 
 
@@ -336,15 +322,9 @@ def op_session_export(bpy, payload, job_dir, *, export_scene_fn):
             except OSError:
                 pass
     return {
-        "exported_path": str(out_p),
-        "relative_path": rel_path,
-        "export_format": fmt,
-        "target": None,
-        "bytes": out_p.stat().st_size if out_p.is_file() else 0,
-        "written": True,
-        "verified": "skipped",
-        "verdict": "unverified",
-        "upload_ready": False,
+        "exported_path": str(out_p), "relative_path": rel_path, "export_format": fmt, "target": None,
+        "bytes": out_p.stat().st_size if out_p.is_file() else 0, "written": True, "verified": "skipped",
+        "verdict": "unverified", "upload_ready": False,
     }
 
 
@@ -447,12 +427,44 @@ def op_session_tool(host, bpy, window, payload, job_dir, allowed_roots, *,
         return op_mesh_to_hair_fn(bpy, args, job_dir, allowed_roots, preserve_scene=True)
     if tool_name in {"angelo_batch_rig_export", "batch_rig_export"}:
         return op_batch_rig_export_fn(bpy, args, job_dir, allowed_roots)
+    if tool_name == "angelo_import_file":
+        from . import worker_import
+        raw_in = args.get("input_file") or args.get("input_glb") or args.get("input_blend") or args.get("file") or args.get("path")
+        if not raw_in: raise ValueError("angelo_import_file requires upload_id or file")
+        ikw = {}
+        if args.get("format") is not None: ikw["asset_format"] = str(args["format"])
+        if args.get("scale") is not None:
+            sc = args["scale"]
+            if isinstance(sc, bool) or not isinstance(sc, (int, float)) or not math.isfinite(float(sc)) or not (1e-5 <= float(sc) <= 10000.0):
+                raise ValueError("scale must be a finite number between 1e-5 and 10000")
+            ikw["scale"] = float(sc)
+        for ak, cap in (("max_objects", worker_import.MAX_IMPORT_OBJECTS), ("max_vertices", worker_import.MAX_IMPORT_VERTICES)):
+            if args.get(ak) is not None:
+                val = args[ak]
+                if isinstance(val, bool) or not isinstance(val, int) or not (1 <= val <= cap): raise ValueError(f"{ak} must be an integer between 1 and {cap}")
+                ikw[ak] = val
+        return worker_import.import_into_scene(bpy, window, confine_input_path(raw_in, job_dir, allowed_roots), **ikw)
+    if tool_name == "angelo_job_start":
+        from types import SimpleNamespace
+        from . import job_spec, worker_render
+        j_args = dict(args); j_args.pop("file", None); had_min = "minutes" in j_args
+        ow = j_args.pop("overwrite", False); thumb = j_args.pop("attach_thumbnail", False)
+        if not isinstance(ow, bool): raise ValueError("overwrite must be a boolean")
+        if not isinstance(thumb, bool): raise ValueError("attach_thumbnail must be a boolean")
+        req = job_spec.validate_job("angelo_job_start", job_spec.still_frame(j_args))
+        if req["kind"] != "RENDER_STILL": raise ValueError(f"angelo_job_start supports kind='RENDER_STILL' only in headless server sessions (got {req['kind']!r}); use angelo_server_submit_job for async jobs")
+        cap_s = min(240.0, max(30.0, float(payload.get("max_still_seconds") or 240.0)))
+        if had_min and req["minutes"] * 60.0 > cap_s: raise ValueError(f"Synchronous angelo_job_start on angelo-server is capped at {cap_s / 60.0:.1f} minutes; lower samples/resolution or export the .blend and render locally")
+        h_shim = SimpleNamespace(bpy=bpy, ui=SimpleNamespace(main_window=lambda: window, state_directory=lambda: str(Path(job_dir))), part=Path(job_dir) / "session.blend", gpu=lambda _r=None: host.ensure_gpu())
+        r_out = worker_render.render_still_in_worker(h_shim, {"relative_output": req["output"], "format": req.get("format", "PNG"), "resolution": req.get("resolution"), "samples": req.get("samples"), "frame_start": req.get("frame_start"), "budget_seconds": min(float(req["minutes"]) * 60.0, cap_s), "overwrite": ow, "attach_thumbnail": thumb})
+        if isinstance(r_out, dict) and r_out.get("output_path"):
+            try: r_out["relative_path"] = Path(r_out["output_path"]).resolve().relative_to(Path(job_dir).resolve()).as_posix()
+            except ValueError: pass
+        return r_out
     if tool_name == "angelo_engine_check":
         from . import engine_check_spec, engine_preflight
         req = engine_check_spec.validate_engine("angelo_engine_check", args)
-        report, _facts, _opts = engine_preflight.run(
-            window, req["target"], req["format"], req.get("engine_version"), req.get("selection_only", False), None,
-        )
+        report, _facts, _opts = engine_preflight.run(window, req["target"], req["format"], req.get("engine_version"), req.get("selection_only", False), None)
         return engine_preflight.for_agent(report, req.get("code"))
 
     from . import worker_refusals
@@ -460,8 +472,9 @@ def op_session_tool(host, bpy, window, payload, job_dir, allowed_roots, *,
     reads, edits = worker_refusals.worker_tools()
     if tool_name not in reads and tool_name not in edits:
         raise ValueError(f"Tool {tool_name!r} is not supported in headless sessions")
-
     executor = BlenderExecutor(window)
+    if tool_name == "angelo_agent_capabilities":
+        from types import SimpleNamespace; executor.studio_context = SimpleNamespace(worker_shadow=True)
     store = None
     if worker_refusals.draws(tool_name):
         shading = str(args.get("shading") or "SOLID").upper()
@@ -493,8 +506,6 @@ def op_session_tool(host, bpy, window, payload, job_dir, allowed_roots, *,
             res = native_programs.commit_job(res.id, window)
 
     if isinstance(res, dict):
-        obs_roots = [Path(job_dir).resolve()]
-        if store is not None and getattr(store, "directory", None):
-            obs_roots.append(Path(store.directory).resolve())
+        obs_roots = [Path(job_dir).resolve()] + ([Path(store.directory).resolve()] if store is not None and getattr(store, "directory", None) else [])
         return _collect_confined_images(dict(res), store, obs_roots)
     return res

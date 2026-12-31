@@ -13,11 +13,26 @@ from .action_schema_types import (
     text,
 )
 
+from .studios.anyhair.presets import (
+    CARD_STYLES as MESH_TO_HAIR_CARD_STYLES,
+    FACIAL_PRESETS as MESH_TO_HAIR_FACIAL_PRESETS,
+    FACIAL_TOPOLOGY_MODES as MESH_TO_HAIR_FACIAL_TOPO,
+    FLOW_PRECISION_MODES as MESH_TO_HAIR_FLOW,
+    GROOM_MODES as MESH_TO_HAIR_MODES,
+    GROOM_PRESETS as MESH_TO_HAIR_GROOM_PRESETS,
+    HAIR_STYLE_PRESETS as MESH_TO_HAIR_STYLE_PRESETS,
+    PARTING_MODES as MESH_TO_HAIR_PARTING,
+    PREFAB_SCALP_PRESETS,
+    SOLVER_BACKENDS as MESH_TO_HAIR_BACKENDS,
+    XGEN_PROFILES,
+    XGEN_SCALE_MODES,
+)
+
 NEURAL_DEFORM_PROP = "angelo_neural_deformer_v1"
 
 NEURAL_OPS = ("TRAIN_FROM_SIM", "EVALUATE_POSE", "EXPORT_WEIGHTS", "EXPORT_ONNX", "EXPORT_HLSL", "INSTALL_LIVE_HOOK", "REMOVE_LIVE_HOOK")
 NEURAL_ARCHS = ("RBF_RIDGE", "MLP_2LAYER")
-GROOM_TYPES = ("REALISTIC_HAIR", "FUR_COAT", "PROCEDURAL_FEATHERS")
+GROOM_TYPES = ("REALISTIC_HAIR", "FUR_COAT", "PROCEDURAL_FEATHERS", "FIT_PREFAB_SCALP", "EXPORT_XGEN")
 GROOM_BRUSH_MODES = ("NONE", "COMB", "CUT", "LENGTH", "PUFF")
 MESH_TO_HAIR_OUTPUTS = ("CURVES", "HAIR_CARDS", "POLY_CURVE")
 MESH_TO_HAIR_CHROMA_MODES = ("AUTO", "FORCE", "OFF")
@@ -60,6 +75,13 @@ GROOM_STACK_SCHEMA = obj({
     "brush_strength": number(0.01, 1.0, 0.65),
     "simulate_dynamics": boolean(False),
     "sim_frames": integer(1, 60, 10),
+    "prefab_preset": enum(PREFAB_SCALP_PRESETS, "AUTO"),
+    "prefab_resolution": integer(12, 96, 32),
+    "facing_axis": enum(MESH_TO_HAIR_FACING, "-Y"),
+    "export_xgen_path": nullable(text(512)),
+    "xgen_profile": enum(XGEN_PROFILES, "GUIDES"),
+    "xgen_scale_mode": enum(XGEN_SCALE_MODES, "SCENE_METERS_TO_CM"),
+    "xgen_scale_cm": number(0.01, 10000.0, 100.0),
     "groom_name": text(64, "Angelo_Groom"),
     "seed": integer(0, 100000, 19),
 }, required=("groom_type",))
@@ -71,9 +93,9 @@ MESH_TO_HAIR_SCHEMA = obj({
     "chroma_key_mode": enum(MESH_TO_HAIR_CHROMA_MODES, "AUTO"),
     "chroma_key_color": array(number(0.0, 1.0), 4, 4, [0.22, 0.92, 0.22, 1.0]),
     "chroma_key_threshold": number(0.05, 0.9, 0.36),
-    "strand_count": integer(16, 4096, 384),
-    "segments_per_strand": integer(4, 32, 12),
-    "macro_lock_count": integer(4, 128, 28),
+    "strand_count": nullable(integer(16, 64000)),
+    "segments_per_strand": nullable(integer(4, 48)),
+    "macro_lock_count": nullable(integer(4, 4096)),
     "child_multiplier": integer(1, 64, 12),
     "clump_strength": number(0.0, 1.0, 0.55),
     "curl_amplitude": number(0.0, 0.25, 0.008),
@@ -99,9 +121,26 @@ MESH_TO_HAIR_SCHEMA = obj({
     "write_ue5_attributes": boolean(True),
     "export_abc_path": nullable(text(512)),
     "export_abc_preset": enum(GROOM_ABC_PRESETS, "ALEMBIC_YUP_CM"),
+    "export_abc_cubic": boolean(False),
     "export_groups": nullable(array(integer(0, 4), 1, 5)),
     "ue5_scale": number(0.01, 100.0, 1.0),
     "ue5_offset_cm": array(number(-1e4, 1e4), 3, 3, [0.0, 0.0, 0.0]),
+    "solver_backend": enum(MESH_TO_HAIR_BACKENDS, "AUTO"),
+    "groom_mode": enum(MESH_TO_HAIR_MODES, "HEAD_HAIR"),
+    "groom_preset": nullable(enum(MESH_TO_HAIR_GROOM_PRESETS)),
+    "hair_style_preset": enum(MESH_TO_HAIR_STYLE_PRESETS, "DEFAULT"),
+    "facial_preset": enum(MESH_TO_HAIR_FACIAL_PRESETS, "SHORT_BEARD"),
+    "facial_topology_mode": enum(MESH_TO_HAIR_FACIAL_TOPO, "AUTO"),
+    "parting_mode": enum(MESH_TO_HAIR_PARTING, "AUTO"),
+    "flow_precision": enum(MESH_TO_HAIR_FLOW, "AUTO"),
+    "card_style": enum(MESH_TO_HAIR_CARD_STYLES, "AUTO"),
+    "card_triangle_budget": integer(1000, 120000, 16000),
+    "card_atlas_resolution": integer(256, 4096, 1024),
+    "under_scalp_root_cap": boolean(False),
+    "export_xgen_path": nullable(text(512)),
+    "xgen_profile": enum(XGEN_PROFILES, "GUIDES"),
+    "xgen_scale_mode": enum(XGEN_SCALE_MODES, "SCENE_METERS_TO_CM"),
+    "xgen_scale_cm": number(0.01, 10000.0, 100.0),
     "groom_name": text(64, "Angelo_MeshHair"),
     "seed": integer(0, 100000, 19),
 })
@@ -130,7 +169,7 @@ V27_CHAR_SCHEMAS = {
 V27_CHAR_SCENE_KINDS = frozenset({"creature_rig_locomotion"})
 V27_CHAR_MUTATIONS = {
     "neural_deformer_ops": ("object", "mesh"),
-    "groom_stack_ops": ("object", "curve"),
+    "groom_stack_ops": ("object", "curve", "mesh"),
     "mesh_to_hair_groom": ("object", "curve", "mesh"),
     "creature_rig_locomotion": ("object", "armature"),
 }
@@ -145,9 +184,9 @@ V27_CHAR_NOTES = {
         "curl, frizz, cut mask, and procedural feathers) optionally coupled with dynamic XPBD hair strands."
     ),
     "mesh_to_hair_groom": (
-        "mesh_to_hair_groom: converts sculpted or AI-generated hairstyle and facial-hair meshes into "
-        "Blender 5.3 Hair Curves or Hair Cards with 5-zone head/facial segmentation, watertight dermal "
-        "reconstruction, 3-stage linear despill, UE5 Groom v1.5 attributes, and optional .abc export."
+        "mesh_to_hair_groom: converts sculpted or AI-generated hairstyle and beard/facial-hair meshes into "
+        "Blender 5.3 volumetric Hair Curves (up to 64k native C++20 strands with scalp binding) or Cards v2 "
+        "(VRoid anime 3D blades or MetaHuman alpha strips), with UE5 5um cubic .abc & Maya XGen export."
     ),
     "creature_rig_locomotion": (
         "creature_rig_locomotion: auto-rigs quadrupeds, arachnids, hexapods, winged and serpentine creatures "
@@ -162,16 +201,28 @@ def v27_char_spec_rules():
         if p["operation"] in {"EXPORT_WEIGHTS", "EXPORT_ONNX", "EXPORT_HLSL"} and not p.get("export_path"):
             raise ValueError(f"neural_deformer_ops {p['operation']} requires export_path")
 
+    def _canon_groom(result, _raw):
+        p = result["parameters"]
+        if p.get("groom_type") == "EXPORT_XGEN":
+            ep = p.get("export_xgen_path")
+            if not ep or not str(ep).strip().lower().endswith(".abc"):
+                raise ValueError("groom_stack_ops EXPORT_XGEN requires export_xgen_path ending with '.abc'")
+
     def _canon_m2h(result, _raw):
         p = result["parameters"]
-        abc_path = p.get("export_abc_path")
-        if abc_path is not None and str(abc_path).strip():
-            if str(p.get("output_mode") or "CURVES").upper() != "CURVES":
-                raise ValueError("mesh_to_hair_groom export_abc_path requires output_mode='CURVES'")
-            if not str(abc_path).strip().lower().endswith(".abc"):
-                raise ValueError("mesh_to_hair_groom export_abc_path must end with '.abc'")
+        paths = {}
+        for key in ("export_abc_path", "export_xgen_path"):
+            ep = p.get(key)
+            if ep is not None and str(ep).strip():
+                if str(p.get("output_mode") or "CURVES").upper() != "CURVES":
+                    raise ValueError(f"mesh_to_hair_groom {key} requires output_mode='CURVES'")
+                if not str(ep).strip().lower().endswith(".abc"):
+                    raise ValueError(f"mesh_to_hair_groom {key} must end with '.abc'")
+                paths[key] = str(ep).strip().lower()
+        if "export_abc_path" in paths and "export_xgen_path" in paths and paths["export_abc_path"] == paths["export_xgen_path"]:
+            raise ValueError("mesh_to_hair_groom export_abc_path and export_xgen_path must be distinct files")
 
-    return {"neural_deformer_ops": _canon_nd, "mesh_to_hair_groom": _canon_m2h}
+    return {"neural_deformer_ops": _canon_nd, "groom_stack_ops": _canon_groom, "mesh_to_hair_groom": _canon_m2h}
 
 
 def v27_char_references(operation):

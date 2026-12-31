@@ -5,11 +5,13 @@
 from .action_schema_types import NULLABLE_POINTER, array, boolean, enum, integer, nullable, number, obj, text
 from .animator_leg_antipop_math import (
     CONTACT_MODES,
+    DEFAULT_JITTER_DAMP,
     DEFAULT_MAX_DROP_RATIO,
     DEFAULT_MAX_RATIO,
     DEFAULT_SOFT_RATIO,
     KEY_MODES as ANTIPOP_KEY_MODES,
     LEG_SCOPES,
+    LIMB_SCOPES,
     MAX_ANTIPOP_FRAMES,
     MAX_DROP_CAP,
     MAX_MAX_RATIO,
@@ -22,10 +24,14 @@ from .animator_leg_antipop_math import (
 )
 from .animator_pivot_math import (
     BASE_MOTION_MODES as PIVOT_BASE_MOTION_MODES,
+    DEFAULT_SPARSE_SLIP_MM,
     MAX_MULTI_PIVOTS,
     MAX_PIVOT_KEYS,
+    MAX_SPARSE_SLIP_MM,
+    MIN_SPARSE_SLIP_MM,
     OUTPUT_MODES as PIVOT_OUTPUT_MODES,
     PIVOT_EASES,
+    PIVOT_KEY_MODES,
     PIVOT_SPACES,
 )
 from .animator_path_timing_math import (
@@ -57,6 +63,10 @@ MOTION_TOOL_OPERATIONS = (
     "TEMP_PIVOT",
     "MULTI_PIVOT_APPLY",
     "MULTI_PIVOT_INSPECT",
+    "PIVOT_BANK_SET",
+    "PIVOT_BANK_PRESETS",
+    "PIVOT_BANK_ROTATE",
+    "PIVOT_BANK_REMOVE",
     "XFORM_HOLD",
     "XFORM_TRANSFER",
     "GLOBAL_OFFSET",
@@ -111,6 +121,7 @@ ANIM_LEG_ANTIPOP_SCHEMA = obj({
     "frame_start": nullable(integer(-10000, 100000)),
     "frame_end": nullable(integer(-10000, 100000)),
     "legs": enum(LEG_SCOPES, "BOTH"),
+    "limb_scope": enum(LIMB_SCOPES, "LEGS"),
     "soft_ratio": number(MIN_SOFT_RATIO, MAX_SOFT_RATIO, DEFAULT_SOFT_RATIO),
     "max_ratio": number(MIN_MAX_RATIO, MAX_MAX_RATIO, DEFAULT_MAX_RATIO),
     "strength": number(0.0, 1.0, 1.0),
@@ -121,6 +132,7 @@ ANIM_LEG_ANTIPOP_SCHEMA = obj({
     "key_mode": enum(ANTIPOP_KEY_MODES, "DENSE"),
     "layer_name": nullable(text(63)),
     "pin_boundaries": nullable({"type": "boolean"}),
+    "jitter_damp": number(0.0, 1.0, DEFAULT_JITTER_DAMP),
     "pelvis_bone": nullable(text(63)),
     "left_foot_bone": nullable(text(63)),
     "right_foot_bone": nullable(text(63)),
@@ -194,7 +206,8 @@ ANIM_MOTION_TOOLS_SCHEMA = obj({
     "set_color": enum(SELECT_SET_COLORS, "BLUE"),
     "pivots": array(obj({
         "name": nullable(text(32)),
-        "at": array(number(-10000.0, 10000.0), 3, 3),
+        "bank_name": nullable(text(32)),
+        "at": nullable(array(number(-10000.0, 10000.0), 3, 3)),
         "space": enum(PIVOT_SPACES, "WORLD"),
         "axes_deg": nullable(array(number(-3600.0, 3600.0), 3, 3)),
         "ease": enum(PIVOT_EASES, "SMOOTH"),
@@ -203,9 +216,18 @@ ANIM_MOTION_TOOLS_SCHEMA = obj({
             "rotation_deg": array(number(-3600.0, 3600.0), 3, 3),
             "slide": nullable(array(number(-10000.0, 10000.0), 3, 3)),
         }, ["frame", "rotation_deg"]), 2, MAX_PIVOT_KEYS),
-    }, ["at", "keys"]), 0, MAX_MULTI_PIVOTS, []),
+    }, ["keys"]), 0, MAX_MULTI_PIVOTS, []),
+    "pivot_name": nullable(text(32)),
+    "bank_name": nullable(text(32)),
+    "pivot_kind": nullable(text(24)),
+    "pivot_space": enum(PIVOT_SPACES, "WORLD"),
+    "axes_local_deg": nullable(array(number(-3600.0, 3600.0), 3, 3)),
+    "keyframe": nullable({"type": "boolean"}),
+    "clear_all": boolean(False),
     "base_motion": enum(PIVOT_BASE_MOTION_MODES, "HOLD"),
     "output_mode": enum(PIVOT_OUTPUT_MODES, "BASE"),
+    "key_mode": enum(PIVOT_KEY_MODES, "DENSE"),
+    "max_slip_mm": number(MIN_SPARSE_SLIP_MM, MAX_SPARSE_SLIP_MM, DEFAULT_SPARSE_SLIP_MM),
     "layer_name": nullable(text(63)),
 }, ["operation"])
 
@@ -242,10 +264,10 @@ ANIMATOR_PACK_NOTES = {
         "on any MESH without rebuilding a rig picker, prefer anim_motion_tools operation='SPEED_GHOSTS'."
     ),
     "anim_leg_antipop": (
-        "anim_leg_antipop: inspect (operation='INSPECT', read-only) or fix ('APPLY') straight-leg knee popping and "
-        "hyperextension on Angelo IK, external IK (Rigify/MMD), or FK armatures via C1 Soft-IK pelvis/effector easing. "
-        "Supports output_mode BASE|OFFSET_LAYER (non-destructive Blender 5.3 OFFSET Action Layer, default layer_name='Leg Anti-Pop') "
-        "and key_mode DENSE|KEYFRAMES_ONLY|CURRENT_FRAME."
+        "anim_leg_antipop: inspect (INSPECT/LIVE_SOFT_IK_INSPECT, read-only), install C-driver real-time Soft-IK "
+        "(LIVE_SOFT_IK_SET/REMOVE, zero Python handlers, scale-invariant), or bake-fix (APPLY) knee/elbow pop & "
+        "hyperextension across limb_scope LEGS|ARMS|ALL with mid-clip IK/FK auto-segmentation, optional jitter_damp, "
+        "output_mode BASE|OFFSET_LAYER, and key_mode DENSE|KEYFRAMES_ONLY|CURRENT_FRAME."
     ),
     "anim_sliders": (
         "anim_sliders: applies any of 17 Animbot/Animo-grade keyframe sliders (TWEEN, BLEND_NEIGHBOR, BLEND_DEFAULT, "
@@ -264,8 +286,9 @@ ANIMATOR_PACK_NOTES = {
         "bank_strength [-2,2], smoothing, Action-bound backup), FACE_TRAVEL_RESTORE (exact curve + static rotation restore), "
         "KNOT_NUDGE & HANDLE_NUDGE (direct 3D knot/Bezier handle edits), SPEED_GHOSTS (standalone Speed Ghosts on any "
         "MESH or ARMATURE skin with ghost_mode/ghost_step/ghost_use_range/color_by_speed). Also TEMP_PIVOT, "
-        "MULTI_PIVOT_APPLY (ordered chain of clamped rigid contact pivots on one controller with BASE|OFFSET_LAYER output "
-        "& whole/half-frame verification), MULTI_PIVOT_INSPECT (read-only open sessions + suggested heel/toe/edge pivots), "
+        "MULTI_PIVOT_APPLY (ordered contact pivots via world 'at' or 'bank_name', BASE|OFFSET_LAYER, DENSE|SPARSE_FIT "
+        "minimal keys within max_slip_mm), MULTI_PIVOT_INSPECT (read-only sessions + bank + contact presets), "
+        "PIVOT_BANK_SET|PRESETS|ROTATE|REMOVE (persistent Pose-Mode pivot bank on one controller), "
         "XFORM_HOLD, XFORM_TRANSFER, GLOBAL_OFFSET, REPATH_EXTRACT, REPATH_APPLY, MIRROR_ANIMATION, SELECTION_SET_*."
     ),
 }
@@ -278,15 +301,21 @@ _ARMATURE_DATA_OPS = frozenset({
     "SELECTION_SET_AUTO_HUMANOID",
 })
 _READ_ONLY_TARGET_OPS = frozenset({"PATH_INSPECT", "SELECTION_SET_INSPECT", "SPEED_GHOSTS", "MULTI_PIVOT_INSPECT"})
+_PIVOT_BANK_META_OPS = frozenset({"PIVOT_BANK_SET", "PIVOT_BANK_PRESETS", "PIVOT_BANK_REMOVE"})
 _TIMING_RANGE_OPS = frozenset({"APPLY_EASE_PRESET", "EVEN_SPEED", "FACE_TRAVEL", "PATH_INSPECT"})
 
 
 def animator_pack_resource_overrides(kind, params):
     """Operation-aware mutation families so non-armature animation ops never swap shared Mesh/Camera data."""
+    if kind == "anim_leg_antipop":
+        op = str(params.get("operation") or "APPLY").upper()
+        if op in ("INSPECT", "LIVE_SOFT_IK_INSPECT", "LIVE_SOFT_IK_SET", "LIVE_SOFT_IK_REMOVE"):
+            return ["object"]
+        return None
     if kind != "anim_motion_tools":
         return None
     op = str(params.get("operation") or "").upper()
-    if op in _READ_ONLY_TARGET_OPS:
+    if op in _READ_ONLY_TARGET_OPS or op in _PIVOT_BANK_META_OPS:
         return ["object"]
     if op == "REPATH_EXTRACT":
         return ["scene", "object"]
@@ -350,15 +379,35 @@ def canonical_anim_motion_tools(result, _raw):
             raise ValueError(f"anim_motion_tools {op} requires frame")
         if params.get("delta_location") is None:
             raise ValueError(f"anim_motion_tools {op} requires delta_location [dx, dy, dz]")
+    if op == "PIVOT_BANK_SET":
+        if not (params.get("pivot_name") or params.get("bank_name") or "").strip():
+            raise ValueError("anim_motion_tools PIVOT_BANK_SET requires pivot_name or bank_name")
+    if op == "PIVOT_BANK_REMOVE":
+        if not (params.get("pivot_name") or params.get("bank_name") or "").strip() and not bool(params.get("clear_all", False)):
+            raise ValueError(
+                "anim_motion_tools PIVOT_BANK_REMOVE requires pivot_name/bank_name (or explicit clear_all=True)"
+            )
+    if op == "PIVOT_BANK_ROTATE":
+        d_rot = params.get("delta_rotation_deg")
+        if d_rot is None or max(abs(float(c)) for c in d_rot) <= 1e-6:
+            raise ValueError("anim_motion_tools PIVOT_BANK_ROTATE requires a nonzero delta_rotation_deg [rx, ry, rz]")
     if op == "MULTI_PIVOT_APPLY":
         pivs = params.get("pivots") or ()
         if not pivs:
             raise ValueError("anim_motion_tools MULTI_PIVOT_APPLY requires at least one entry in pivots")
         all_k_frames = []
         for p_idx, pv in enumerate(pivs):
+            has_at = pv.get("at") is not None
+            has_bn = bool((pv.get("bank_name") or "").strip())
+            if has_at == has_bn:
+                raise ValueError(
+                    f"anim_motion_tools MULTI_PIVOT_APPLY pivots[{p_idx}] must supply exactly one of 'at' or 'bank_name'"
+                )
             k_frames = [int(k["frame"]) for k in pv.get("keys", ())]
-            if len(set(k_frames)) < 2:
-                raise ValueError(f"anim_motion_tools MULTI_PIVOT_APPLY pivots[{p_idx}] requires >= 2 distinct key frames")
+            if len(k_frames) < 2 or len(set(k_frames)) != len(k_frames):
+                raise ValueError(
+                    f"anim_motion_tools MULTI_PIVOT_APPLY pivots[{p_idx}] requires >= 2 unique key frames (no duplicate frames)"
+                )
             all_k_frames.extend(k_frames)
         rel = max(0, int(params.get("falloff_frames") or 0))
         eff_fs = min(all_k_frames) if fs is None else min(int(fs), min(all_k_frames))
@@ -405,8 +454,12 @@ def animator_pack_work_counts(kind, params, base_counts):
         # action_catalog.estimated_work passes a 3-tuple (vertices, edges, faces) — animation ops do not add mesh topology.
         return base_counts
     if kind in ("anim_leg_antipop", "anim_space_switch", "anim_sliders", "anim_motion_tools"):
-        op = str(params.get("operation") or "").upper() if kind == "anim_motion_tools" else ""
-        if op in ("PATH_INSPECT", "SELECTION_SET_INSPECT", "MULTI_PIVOT_INSPECT"):
+        op = str(params.get("operation") or "").upper() if kind in ("anim_motion_tools", "anim_leg_antipop") else ""
+        if op in (
+            "PATH_INSPECT", "SELECTION_SET_INSPECT", "MULTI_PIVOT_INSPECT",
+            "PIVOT_BANK_SET", "PIVOT_BANK_PRESETS", "PIVOT_BANK_REMOVE",
+            "INSPECT", "LIVE_SOFT_IK_INSPECT", "LIVE_SOFT_IK_SET", "LIVE_SOFT_IK_REMOVE",
+        ):
             return dict(base_counts)
         fs = params.get("frame_start")
         fe = params.get("frame_end")

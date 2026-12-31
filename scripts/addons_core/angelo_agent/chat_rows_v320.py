@@ -126,8 +126,15 @@ def _post_receipt(post):
         else:
             views = preview.get("views") or ()
             if views:
-                parts.append(plural_(len(views), "Captured {count} preview", "Captured {count} previews"))
                 first = views[0] if isinstance(views[0], dict) else {}
+                if first.get("sheet"):
+                    n_tiles = len(first.get("tiles") or ()) or (first.get("grid") or [1, 1])[0] * (first.get("grid") or [1, 1])[1]
+                    parts.append(plural_(n_tiles, "Contact sheet ({count} view)", "Contact sheet ({count} views)"))
+                else:
+                    parts.append(plural_(len(views), "Captured {count} preview", "Captured {count} previews"))
+                diff = first.get("diff")
+                if isinstance(diff, dict) and isinstance(diff.get("changed_pct"), (int, float)):
+                    parts.append(iface_("Diff {pct:.1f}%", pct=float(diff["changed_pct"])))
                 cand = first.get("path")
                 if isinstance(cand, str) and os.path.isfile(cand):
                     thumb = cand

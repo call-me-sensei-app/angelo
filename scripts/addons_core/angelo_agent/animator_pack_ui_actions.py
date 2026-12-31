@@ -7,11 +7,13 @@ import bpy
 from . import (
     animator_leg_antipop as leg_antipop,
     animator_leg_antipop_math as leg_math,
+    animator_limb_hud as limb_hud,
     animator_pack_card as card_mod,
     animator_pack_ops as ap_ops,
     animator_space_switch as sw,
     animator_trails_ghost as tg,
     ik_controls,
+    ik_soft,
 )
 from .refusal_codes import RefusalError
 from .rig_edit import RigError, explain
@@ -146,6 +148,79 @@ def apply_rig_and_space_action(source, action, _value, opts, scene, vl, arm, tar
             mode=target_mode,
         ), ""
 
+    if action in ("live_soft_ik_toggle", "live_soft_ik_strength", "live_soft_ik_remove"):
+        if arm is None:
+            return False, card_mod.ERROR_KIND, iface_(ap_ops._MSG_NEED_RIG), ""
+        soft_ratio = float(opts.get("antipop_threshold", leg_math.DEFAULT_SOFT_RATIO))
+        max_ratio = min(leg_math.MAX_MAX_RATIO, max(leg_math.DEFAULT_MAX_RATIO, soft_ratio + 0.01))
+        legs_scope = str(opts.get("antipop_legs", "BOTH")).upper()
+        l_scope = str(opts.get("antipop_limb_scope", "LEGS")).upper()
+        source._soft_ik_cache = None
+        try:
+            if action == "live_soft_ik_remove":
+                res = leg_antipop.manage_live_soft_ik(
+                    arm, operation="LIVE_SOFT_IK_REMOVE", legs=legs_scope, limb_scope=l_scope,
+                )
+                bpy.ops.ed.undo_push(message="Remove Live Soft-IK Helpers")  # i18n: Blender undo step label
+                n_rm = int(res.get("removed_bones", 0))
+                n_lm = len(res.get("affected_limbs") or res.get("restored_limbs") or ())
+                return True, card_mod.INFO_KIND, iface_(
+                    "{bones} ({limbs}).",
+                    bones=plural_(n_rm, "Removed {n} Live Soft-IK helper bone", "Removed {n} Live Soft-IK helper bones", n=n_rm),
+                    limbs=plural_(n_lm, "{limbs} limb restored", "{limbs} limbs restored", limbs=n_lm),
+                ), ""
+            if action == "live_soft_ik_strength":
+                target_str = max(0.0, min(1.0, float(value or 1.0)))
+                res = leg_antipop.manage_live_soft_ik(
+                    arm, operation="LIVE_SOFT_IK_SET", legs=legs_scope, limb_scope=l_scope,
+                    strength=target_str, soft_ratio=soft_ratio, max_ratio=max_ratio,
+                )
+                bpy.ops.ed.undo_push(message="Set Live Soft-IK Strength")  # i18n: Blender undo step label
+                n_upd = len(res.get("limbs_updated") or ())
+                return True, card_mod.SUCCESS_KIND, plural_(
+                    n_upd,
+                    "Live Soft-IK set to {pct}% on {n} limb.",
+                    "Live Soft-IK set to {pct}% on {n} limbs.",
+                    pct=int(round(target_str * 100)), n=n_upd,
+                ), ""
+            ins = leg_antipop.manage_live_soft_ik(
+                arm, operation="LIVE_SOFT_IK_INSPECT", legs=legs_scope, limb_scope=l_scope,
+            )
+            scoped = ins.get("limbs") or ()
+            all_on = bool(scoped) and all(st["installed"] and float(st["strength"]) > 1e-4 for st in scoped)
+            res = leg_antipop.manage_live_soft_ik(
+                arm,
+                operation="LIVE_SOFT_IK_SET",
+                legs=legs_scope,
+                limb_scope=l_scope,
+                strength=0.0 if all_on else 1.0,
+                soft_ratio=soft_ratio,
+                max_ratio=max_ratio,
+            )
+        except (ValueError, RefusalError) as exc:
+            return False, card_mod.ERROR_KIND, str(exc), ""
+        bpy.ops.ed.undo_push(message="Toggle Live Soft-IK")  # i18n: Blender undo step label
+        state_lbl = iface_("disabled") if all_on else iface_("enabled")
+        n_upd = len(res.get("limbs_updated") or ())
+        return True, card_mod.SUCCESS_KIND, plural_(
+            n_upd,
+            "Live Soft-IK {state} on {n} limb.",
+            "Live Soft-IK {state} on {n} limbs.",
+            state=state_lbl, n=n_upd,
+        ), ""
+
+    if action == "limb_hud_toggle":
+        if limb_hud.is_hud_enabled():
+            limb_hud.disable_hud()
+            return True, card_mod.INFO_KIND, iface_("Disabled Limb Extension HUD."), ""
+        if arm is None:
+            return False, card_mod.ERROR_KIND, iface_(ap_ops._MSG_NEED_RIG), ""
+        soft_ratio = float(opts.get("antipop_threshold", leg_math.DEFAULT_SOFT_RATIO))
+        max_ratio = min(leg_math.MAX_MAX_RATIO, max(leg_math.DEFAULT_MAX_RATIO, soft_ratio + 0.01))
+        l_scope = str(opts.get("antipop_limb_scope", "LEGS")).upper()
+        limb_hud.enable_hud(arm.name, soft_ratio=soft_ratio, max_ratio=max_ratio, limb_scope=l_scope)
+        return True, card_mod.SUCCESS_KIND, iface_("Enabled Limb Extension HUD on {rig}.", rig=arm.name), ""
+
     if action == "check_knee_pop":
         if arm is None:
             return False, card_mod.ERROR_KIND, iface_(ap_ops._MSG_NEED_RIG), ""
@@ -153,11 +228,13 @@ def apply_rig_and_space_action(source, action, _value, opts, scene, vl, arm, tar
         soft_ratio = float(opts.get("antipop_threshold", leg_math.DEFAULT_SOFT_RATIO))
         max_ratio = min(leg_math.MAX_MAX_RATIO, max(leg_math.DEFAULT_MAX_RATIO, soft_ratio + 0.01))
         legs_scope = str(opts.get("antipop_legs", "BOTH")).upper()
+        l_scope = str(opts.get("antipop_limb_scope", "LEGS")).upper()
         try:
             res = leg_antipop.inspect_leg_knee_pop(
                 scene, arm,
                 frame_start=fs, frame_end=fe,
                 legs=legs_scope,
+                limb_scope=l_scope,
                 soft_ratio=soft_ratio,
                 max_ratio=max_ratio,
                 view_layer=vl,
@@ -165,7 +242,9 @@ def apply_rig_and_space_action(source, action, _value, opts, scene, vl, arm, tar
         except (ValueError, RefusalError) as exc:
             return False, card_mod.ERROR_KIND, str(exc), ""
         incidents = sorted(set(res["pop_frame_numbers"]) | set(res["hyperextended_frame_numbers"]))
-        worst_f = res["worst_snap_frame"] if res["pop_frames"] > 0 and res["worst_snap_frame"] is not None else res["worst_extension_frame"]
+        worst_ext_f = res["worst_extension_frame"]
+        worst_snap_f = res["worst_snap_frame"]
+        worst_f = worst_snap_f if (res["pop_frames"] > 0 and worst_snap_f is not None) else worst_ext_f
         if res["verdict"] == "CLEAN":
             summary = iface_(
                 ap_ops._MSG_ANTIPOP_CHECK_CLEAN,
@@ -175,13 +254,16 @@ def apply_rig_and_space_action(source, action, _value, opts, scene, vl, arm, tar
             )
             kind = card_mod.INFO_KIND
         else:
+            ext_f_lbl = worst_ext_f if worst_ext_f is not None else res["frame_start"]
+            snap_f_lbl = worst_snap_f if worst_snap_f is not None else ext_f_lbl
             summary = iface_(
-                ap_ops._MSG_ANTIPOP_CHECK_FOUND,
+                "Peak reach {ext:.1f}% @ f{ef} · worst snap {snap:.1f}° @ f{sf} ({hyper} hyper, {pops} pops).",
                 ext=res["max_extension_ratio"] * 100.0,
-                worst=worst_f if worst_f is not None else res["frame_start"],
+                ef=ext_f_lbl,
+                snap=res["max_knee_snap_deg"],
+                sf=snap_f_lbl,
                 hyper=res["hyperextended_frames"],
                 pops=res["pop_frames"],
-                snap=res["max_knee_snap_deg"],
             )
             kind = card_mod.WARN_KIND
         if source.card is not None:
@@ -215,6 +297,8 @@ def apply_rig_and_space_action(source, action, _value, opts, scene, vl, arm, tar
         soft_ratio = float(opts.get("antipop_threshold", leg_math.DEFAULT_SOFT_RATIO))
         max_ratio = min(leg_math.MAX_MAX_RATIO, max(leg_math.DEFAULT_MAX_RATIO, soft_ratio + 0.01))
         legs_scope = str(opts.get("antipop_legs", "BOTH")).upper()
+        l_scope = str(opts.get("antipop_limb_scope", "LEGS")).upper()
+        jitter_damp = float(opts.get("antipop_jitter", 0.0))
         solve_mode = str(opts.get("antipop_mode", "AUTO")).upper()
         contact_mode = str(opts.get("antipop_contact", "AUTO")).upper()
         pin_choice = str(opts.get("antipop_pin", "AUTO")).upper()
@@ -226,6 +310,7 @@ def apply_rig_and_space_action(source, action, _value, opts, scene, vl, arm, tar
                 scene, arm,
                 frame_start=fs, frame_end=fe,
                 legs=legs_scope,
+                limb_scope=l_scope,
                 soft_ratio=soft_ratio,
                 max_ratio=max_ratio,
                 solve_mode=solve_mode,
@@ -233,6 +318,7 @@ def apply_rig_and_space_action(source, action, _value, opts, scene, vl, arm, tar
                 output_mode=output_mode,
                 key_mode=key_mode,
                 pin_boundaries=pin_arg,
+                jitter_damp=jitter_damp,
                 view_layer=vl,
             )
         except (ValueError, RefusalError) as exc:
@@ -254,22 +340,26 @@ def apply_rig_and_space_action(source, action, _value, opts, scene, vl, arm, tar
         else:
             hint_txt = iface_(ap_ops._MSG_ANTIPOP_PARTIAL_HINT)
 
-        if res["frames_adjusted"] <= 0:
-            if source.card is not None:
-                source.card.clear_antipop_diag()
-            kind = card_mod.WARN_KIND if res["verdict"] == "UNCHANGED" else card_mod.INFO_KIND
-            body = hint_txt if res["verdict"] == "UNCHANGED" else ""
-            return True, kind, iface_(
-                ap_ops._MSG_ANTIPOP_CLEAN, ext_after=res["max_extension_after"] * 100.0,
-            ), body
-        bpy.ops.ed.undo_push(message="Soften Leg Knee Pop")  # i18n: Blender undo step label
-        verdict = res.get("verdict", "SOLVED")
+        verdict = str(res.get("verdict", "SOLVED")).upper()
         if verdict == "FAILED":
             return True, card_mod.ERROR_KIND, iface_(
                 ap_ops._MSG_ANTIPOP_FAILED,
                 drift=res["max_foot_drift_mm"],
                 flips=res["flip_frames_after"],
             ), ""
+        if verdict == "CLEAN":
+            if source.card is not None:
+                source.card.clear_antipop_diag()
+            return True, card_mod.INFO_KIND, iface_(
+                ap_ops._MSG_ANTIPOP_CLEAN, ext_after=res["max_extension_after"] * 100.0,
+            ), ""
+        if verdict == "UNCHANGED" or res["frames_adjusted"] <= 0:
+            if source.card is not None:
+                source.card.clear_antipop_diag()
+            return True, card_mod.WARN_KIND, iface_(
+                "No frames adjusted (peak reach {ext:.1f}%).", ext=res["max_extension_after"] * 100.0,
+            ), hint_txt
+        bpy.ops.ed.undo_push(message="Soften Limb Pop")  # i18n: Blender undo step label
         if source.card is not None:
             rem = sorted(set(res["pop_frame_numbers_after"]) | set(res["hyperextended_frame_numbers_after"]))
             if rem:
@@ -285,11 +375,14 @@ def apply_rig_and_space_action(source, action, _value, opts, scene, vl, arm, tar
         kind = card_mod.WARN_KIND if verdict == "PARTIAL" else card_mod.SUCCESS_KIND
         body = hint_txt if verdict == "PARTIAL" else ""
         layer_tag = f" [{res['layer_name']}]" if (res.get("output_mode") == "OFFSET_LAYER" and res.get("layer_name")) else ""
-        if res.get("solve_mode_used") == "SOFT_IK_EFFECTOR":
+        used_shift = res.get("solve_mode") == "SOFT_IK_EFFECTOR" or (
+            l_scope in ("ARMS", "ALL") and float(res.get("max_effector_shift_mm", 0.0)) > 0.05 and float(res.get("max_pelvis_drop_mm", 0.0)) <= 0.05
+        )
+        if used_shift:
             title = plural_(
                 res["frames_adjusted"],
-                "Softened knee pop across {count} frame (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, shift {shift:.1f} mm){layer}.",
-                "Softened knee pop across {count} frames (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, shift {shift:.1f} mm){layer}.",
+                "Softened limb pop across {count} frame (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, shift {shift:.1f} mm){layer}.",
+                "Softened limb pop across {count} frames (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, shift {shift:.1f} mm){layer}.",
                 ext_before=res["max_extension_before"] * 100.0,
                 ext_after=res["max_extension_after"] * 100.0,
                 snap_before=res["max_knee_snap_deg_before"],
@@ -300,8 +393,8 @@ def apply_rig_and_space_action(source, action, _value, opts, scene, vl, arm, tar
         else:
             title = plural_(
                 res["frames_adjusted"],
-                "Softened knee pop across {count} frame (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, drop {drop:.1f} mm){layer}.",
-                "Softened knee pop across {count} frames (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, drop {drop:.1f} mm){layer}.",
+                "Softened limb pop across {count} frame (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, drop {drop:.1f} mm){layer}.",
+                "Softened limb pop across {count} frames (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, drop {drop:.1f} mm){layer}.",
                 ext_before=res["max_extension_before"] * 100.0,
                 ext_after=res["max_extension_after"] * 100.0,
                 snap_before=res["max_knee_snap_deg_before"],

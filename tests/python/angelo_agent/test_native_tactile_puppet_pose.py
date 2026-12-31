@@ -154,7 +154,7 @@ class PuppetPoseSpecTests(unittest.TestCase):
         host = FakeHost()
         self.assertTrue(card.puppet_open)
         lo = card.layout(VIEW, 1280, 720, 1.0, kit.UiState())
-        self.assertLessEqual(lo.card[3], 535.0)
+        self.assertLessEqual(lo.card[3], 625.0)   # Kit rhythm (4.1.0): groups breathe; still inside the 720 view.
         actions = {h[1] for h in lo.hits}
         for needed in ("live_puppet", "live_hand_feel", "tween_slider", "plant_feet", "mirror_pose"):
             self.assertIn(needed, actions)

@@ -139,12 +139,12 @@ ccl_device float grad2(const int hash, const float x, float y)
   return negate_if(u, h & 1) + negate_if(v, h & 2);
 }
 
-ccl_device float grad3(const int hash, const float x, float y, const float z)
+ccl_device_inline float grad3(const int hash, const float x, const float y, const float z)
 {
-  int h = hash & 15;
-  float u = h < 8 ? x : y;
-  float vt = ((h == 12) || (h == 14)) ? x : z;
-  float v = h < 4 ? y : vt;
+  const int h = hash & 15;
+  const float u = (h < 8) ? x : y;
+  const float vt = ((h & 13) == 12) ? x : z;
+  const float v = (h < 4) ? y : vt;
   return negate_if(u, h & 1) + negate_if(v, h & 2);
 }
 
@@ -178,32 +178,51 @@ ccl_device_noinline_cpu float perlin_2d(const float x, const float y)
   return r;
 }
 
-ccl_device_noinline_cpu float perlin_3d(const float x, const float y, float z)
+ccl_device_noinline_cpu float perlin_3d(const float x, const float y, const float z)
 {
   int X;
   int Y;
   int Z;
 
-  float fx = floorfrac(x, &X);
-  float fy = floorfrac(y, &Y);
-  float fz = floorfrac(z, &Z);
+  const float fx = floorfrac(x, &X);
+  const float fy = floorfrac(y, &Y);
+  const float fz = floorfrac(z, &Z);
 
-  float u = fade(fx);
-  float v = fade(fy);
-  float w = fade(fz);
+  const float u = fade(fx);
+  const float v = fade(fy);
+  const float w = fade(fz);
 
-  float r = tri_mix(grad3(hash_uint3(X, Y, Z), fx, fy, fz),
-                    grad3(hash_uint3(X + 1, Y, Z), fx - 1.0f, fy, fz),
-                    grad3(hash_uint3(X, Y + 1, Z), fx, fy - 1.0f, fz),
-                    grad3(hash_uint3(X + 1, Y + 1, Z), fx - 1.0f, fy - 1.0f, fz),
-                    grad3(hash_uint3(X, Y, Z + 1), fx, fy, fz - 1.0f),
-                    grad3(hash_uint3(X + 1, Y, Z + 1), fx - 1.0f, fy, fz - 1.0f),
-                    grad3(hash_uint3(X, Y + 1, Z + 1), fx, fy - 1.0f, fz - 1.0f),
-                    grad3(hash_uint3(X + 1, Y + 1, Z + 1), fx - 1.0f, fy - 1.0f, fz - 1.0f),
-                    u,
-                    v,
-                    w);
-  return r;
+  const float fx1 = fx - 1.0f;
+  const float fy1 = fy - 1.0f;
+  const float fz1 = fz - 1.0f;
+
+  const uint ux0 = uint(X);
+  const uint ux1 = uint(X + 1);
+  const uint uy0 = uint(Y);
+  const uint uy1 = uint(Y + 1);
+  const uint uz0 = uint(Z);
+  const uint uz1 = uint(Z + 1);
+
+  /* Evaluate Z=0 and Z=1 slabs sequentially to halve live registers while preserving exact
+   * tri_mix arithmetic order and sharing Y/Z hash preambles across (X, X+1). */
+  uint b, c;
+  hash_uint3_pre_yz(uy0, uz0, b, c);
+  const float v0 = grad3(int(hash_uint3_finish_x(ux0, b, c)), fx, fy, fz);
+  const float v1 = grad3(int(hash_uint3_finish_x(ux1, b, c)), fx1, fy, fz);
+  hash_uint3_pre_yz(uy1, uz0, b, c);
+  const float v2 = grad3(int(hash_uint3_finish_x(ux0, b, c)), fx, fy1, fz);
+  const float v3 = grad3(int(hash_uint3_finish_x(ux1, b, c)), fx1, fy1, fz);
+  const float slab0 = bi_mix(v0, v1, v2, v3, u, v);
+
+  hash_uint3_pre_yz(uy0, uz1, b, c);
+  const float v4 = grad3(int(hash_uint3_finish_x(ux0, b, c)), fx, fy, fz1);
+  const float v5 = grad3(int(hash_uint3_finish_x(ux1, b, c)), fx1, fy, fz1);
+  hash_uint3_pre_yz(uy1, uz1, b, c);
+  const float v6 = grad3(int(hash_uint3_finish_x(ux0, b, c)), fx, fy1, fz1);
+  const float v7 = grad3(int(hash_uint3_finish_x(ux1, b, c)), fx1, fy1, fz1);
+  const float slab1 = bi_mix(v4, v5, v6, v7, u, v);
+
+  return (1.0f - w) * slab0 + w * slab1;
 }
 
 ccl_device_noinline_cpu float perlin_4d(const float x, const float y, float z, const float w)

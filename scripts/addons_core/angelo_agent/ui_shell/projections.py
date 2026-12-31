@@ -253,8 +253,11 @@ V400_MIGRATOR_ENTRIES = (
     },
     {
         "category": "CHARACTER_RIGGING",
-        "concept": n_("3D-Native 2.5D Layered Puppet (.PSD), Hybrid Head & Camera-Driven 2D-Look Cheats"),
-        "keywords": ("live2d", "euclid", "cubism", "spine", "inochi2d", "2.5d puppet", "psd rig", "guilty gear", "2d look", "view cheat"),
+        "concept": n_("3D-Native 2.5D Layered Puppet (.PSD), Hybrid Head, 2D-Look Cheats & Wide-Angle Camera Flattening"),
+        "keywords": (
+            "live2d", "euclid", "cubism", "spine", "inochi2d", "2.5d puppet", "psd rig",
+            "guilty gear", "2d look", "view cheat", "camera flatten", "wide angle", "face distortion", "uso parse",
+        ),
         "angelo_path": n_("+ > Render > Anime & Stylized > 2.5D Puppet / 2D-Look 3D Tabs"),
         "shortcut": n_("Ctrl+Shift+K > Anime & Stylized"),
         "operator": "angelo.anime_card",

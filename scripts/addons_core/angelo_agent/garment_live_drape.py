@@ -28,6 +28,7 @@ HUD_HINT = n_("Drag: Grab · Shift: Smooth · P: Pin · W: Wind · R: Redrape ·
 HUD_ON = n_("On")
 HUD_OFF = n_("Off")
 HUD_RUNNING = n_("Running")
+HUD_GATHERING = n_("Gathering {gap:.1f} mm")
 HUD_SETTLED = n_("Settled · Idle")
 HUD_PAUSED = n_("Paused")
 HUD_MODE_GRAB = n_("Grab")
@@ -52,10 +53,17 @@ def _draw_drape_hud(op, context):
     else:
         force_str = iface_(HUD_FORCE_CAP, cap=cap) if cap > 0.0 else iface_(HUD_FORCE_UNCAP)
     stretch_pct = max(0.0, (float(getattr(s, "p95_stretch_ratio", 1.0)) - 1.0) * 100.0)
-    sim_lbl = HUD_PAUSED if getattr(op, "_paused", False) else (HUD_SETTLED if getattr(s, "is_sleeping", False) else HUD_RUNNING)
+    if getattr(op, "_paused", False):
+        sim_str = iface_(HUD_PAUSED)
+    elif getattr(s, "_sew_ramp", None) is not None:
+        sim_str = iface_(HUD_GATHERING, gap=float(getattr(s, "_sew_ramp_gap_mm", 0.0)))
+    elif getattr(s, "is_sleeping", False):
+        sim_str = iface_(HUD_SETTLED)
+    else:
+        sim_str = iface_(HUD_RUNNING)
     title = iface_(HUD_TITLE, engine=s.engine_label, mode=mlbl, force=force_str,
                    stretch=f"{stretch_pct:.1f}", rad=int(round(op._radius_m * 1000.0)),
-                   sim=iface_(sim_lbl),
+                   sim=sim_str,
                    pins=len(s.pinned))
     canvas_rtl.begin(region.width)
     try:

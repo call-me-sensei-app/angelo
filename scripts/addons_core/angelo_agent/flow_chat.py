@@ -153,8 +153,10 @@ def approval_layout(call, x, top, width, wrap, line_height, details=False, note=
     rows, selection = run_lines(review, picked)
     # The decision-card language (chat_card_draw): amber rail, a Needs your approval chip, the action as the title.
     amber_chip = tk.over(tk.AMBER_SOFT, tk.PANEL)
+    left, full = x, width
+    x, width = x + 4, width - 4   # Everything on the card shares one edge, clear of the amber rail.
     ops, y = [], top - PAD - 22
-    chip_x = x + PAD + 4
+    chip_x = x + PAD
     for label, fill, color in ((iface_("Needs your approval"), amber_chip, kit.AMBER),
                                (iface_("Uses API credits"), amber_chip, kit.AMBER)):
         chip_w = 20 + 6.2 * len(label)
@@ -162,7 +164,7 @@ def approval_layout(call, x, top, width, wrap, line_height, details=False, note=
         ops.append(("text", label, chip_x + 10, y + 2, 11, color, chip_w - 14))
         chip_x += chip_w + 6
     y -= 30
-    ops.append(("text", iface_("Run Generation Flow “{flow}”", flow=flow_label(review.tree_name)), x + PAD + 4, y, 16, tk.TEXT, width - 2 * PAD - 4))
+    ops.append(("text", iface_("Run Generation Flow “{flow}”", flow=flow_label(review.tree_name)), x + PAD, y, 16, tk.TEXT, width - 2 * PAD))
     y -= 6
     inputs = _inputs(review)
     if inputs:
@@ -193,9 +195,9 @@ def approval_layout(call, x, top, width, wrap, line_height, details=False, note=
                 y -= line_height - 4 if index else 0
                 ops.append(("text", value, x + PAD + 24, y, 12, tk.TEXT if row["state"] == "NOW" else tk.MUTED, room))
         else:
-            for index, value in enumerate(wrapped(wrap, "· " + row["text"], width - 2 * PAD - 8, 12)):
+            for index, value in enumerate(wrapped(wrap, "· " + row["text"], width - 2 * PAD, 12)):
                 y -= line_height - 4 if index else 0
-                ops.append(("text", value, x + PAD + 4, y, 12, tk.MUTED, width - 2 * PAD - 8))
+                ops.append(("text", value, x + PAD, y, 12, tk.MUTED, width - 2 * PAD))
     if details:
         for line in review.plan["lines"]:
             if not line.get("approval"):
@@ -217,6 +219,7 @@ def approval_layout(call, x, top, width, wrap, line_height, details=False, note=
             ops.append(("text", value, x + PAD, y, 12, tk.MUTED, width - 2 * PAD))
     from .flow_approvals import message
     warning = message("angelo_flow_run", dict(call.arguments, _review=review, _choices=picked), getattr(call, "usage_label", ""))["warning"]
+    y -= 4   # The warning is its own group under the total.
     for value, _ in [*wrap(warning, max(40, width - 2 * PAD), 11), *(wrap(note, max(40, width - 2 * PAD), 11) if note else ())]:
         y -= line_height - 4
         ops.append(("text", value.rstrip(), x + PAD, y, 11, tk.MUTED, width - 2 * PAD))
@@ -226,16 +229,16 @@ def approval_layout(call, x, top, width, wrap, line_height, details=False, note=
     # whose narrowest row is 40 (``wrapped``): narrower, ``draw`` would elide its account or cost (Codex MUST 4).
     gate = disclosure_gate.Gate('flow_run_chat')
     gate.part(not rows or width - 2 * PAD - 150 >= 40)
-    y -= 14 + 28
-    span = (x, y, width, top - y)
+    y -= 18 + 28
+    span = (left, y, full, top - y)
     gate.part(disclosure_gate.uncovered(span, covers), rect=span,
-              clip=None if band is None else (x, band[0], width, band[1] - band[0]))
+              clip=None if band is None else (left, band[0], full, band[1] - band[0]))
     runnable = selection["count"] > 0
     offered = runnable and gate.offered()
     buttons = ((iface_("Run {count}", count=selection["count"]) if runnable else iface_("Nothing selected"), "approve" if offered else None),
                (iface_("Decline"), "decline"), (iface_("Hide details") if details else iface_("Details"), "flow_details"))
     for index, (label, action) in enumerate(buttons):
-        rect = (x + PAD + 4 + index * 112, y, 104, 30)
+        rect = (x + PAD + index * 112, y, 104, 30)
         # Run is the teal primary, Decline the quiet secondary, Details a text toggle (chat_card_draw's action row).
         fill = (kit.TEAL if action == "approve" else kit.PANEL_HOVER if action == "decline" else kit.PANEL
                 if action else tk.DISABLED_FILL)
@@ -250,9 +253,9 @@ def approval_layout(call, x, top, width, wrap, line_height, details=False, note=
         y -= line_height   # ran nothing: under Run, outside the span its gate measures (Codex r2 SHOULD).
         ops.append(("text", value, x + PAD, y, 12, kit.AMBER, width - 2 * PAD))
     height = top - y + PAD
-    card = [("rect", x, top - height, width, height, kit.LINE, 13),
-            ("rect", x + 1, top - height + 1, width - 2, height - 2, kit.PANEL, 12),
-            ("rect", x + 1, top - height + 1, 4, height - 2, kit.AMBER, 2)]
+    card = [("rect", left, top - height, full, height, kit.LINE, 13),
+            ("rect", left + 1, top - height + 1, full - 2, height - 2, kit.PANEL, 12),
+            ("rect", left + 1, top - height + 1, 4, height - 2, kit.AMBER, 2)]
     return card + ops, height
 
 

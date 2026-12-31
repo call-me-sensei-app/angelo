@@ -34,6 +34,8 @@ Module                    Components
 ``card_kit_header.py``    A card's round x and collapse chevron, its title bar as a drag handle, a row's
                           trailing x; each names itself in a tooltip ("Close", "Collapse", "Remove Seat").
 ``card_kit_rows.py``      A card's checkbox (in a column of the card, as a grid of two) and disclosure row.
+``card_kit_rhythm.py``    The cursor and the spacing floors between what a card emits; ``b.label``,
+                          ``b.caption``, ``b.pills`` (see "Vertical rhythm").
 ``card_kit_fit.py``       ``fit``: a card at the interface scale (Resolution Scale), never smaller for height;
                           too tall, it scrolls below its heading (``auto_scroll``) or folds (``card_fold``).
                           A card's last ``buttons`` row (Apply, Done, Place) stays under the scroll window as a
@@ -208,8 +210,56 @@ Using them
 * Strings reach the kit already translated (``ui_text.iface_``); the kit translates its own few labels
   (chip names, Copy, Copied, Details, Paste) at display time.
 
+Vertical rhythm (``card_kit_rhythm``)
+=====================================
+
+Grouping on a card is said by distance (4.1.0: the Animator Pack's Jiggle tab stacked labels 3 px under the row above
+them). Every ``Builder`` emitter has a kind, and before it is laid out the space since the previous emitter's bottom is
+topped **up** to ``floor(previous, next)``, from ``ui_tokens.GAP_*`` (pixels at scale 1, times the interface scale on
+every OS). A larger authored ``b.gap`` keeps its size; nothing ever moves up; hits are laid out from the settled
+cursor, so they stay on what is drawn.
+
+================  ====  ===============================================================================
+Token             px    Between
+================  ====  ===============================================================================
+``GAP_LABEL``     4     A label and the control it names; a caption under the control it explains.
+``GAP_ROW``       8     Controls of one group; text and a control; a notice and its fix; two bars of one
+                        choice.
+``GAP_GROUP``     12    A control, row, notice or passage and the next group's label; anything and a tab
+                        bar or chip strip; a card's header and its first content.
+``GAP_STRIP``     12    A tab bar (segmented) or status-chip strip and what follows it.
+``GAP_HEADER``    6     An open section header (disclosure) or sub-section title and its first content.
+``GAP_SECTION``   16    Content and the next section header or sub-section title; anything and a row
+                        holding the primary action (or a split ``left=`` footer).
+``GAP_RULE``      10    Content and a divider (8 after it; 6 beside a folded header).
+================  ====  ===============================================================================
+
+Kinds: a small (12.5 px or less) muted paragraph of one line is a **label**, of several lines **text**; indented under
+a control (``x`` past the padding by 8 px) a **caption**; one line of TEXT-colour type at 12-17 px at the margin a
+**title**; a small muted line that ends in a full stop (any script's) is a sentence, so **text**, as is an indented
+line right under text (a panel row's note); ``segmented`` a strip, ``chips`` a chip strip; toggles and sliders rows
+(their own air), ``list_row`` a list (rows tile); a folded disclosure owns nothing below it (12, or 16 before the
+primary action). Setting ``b.header_bottom`` marks the title block's end. A card that scrolls keeps up to ``GAP_ROW``
+clear above its pinned footer.
+
+Inside components: a ``slider``'s label line clears its steppers (``ui_kit_studio.SLIDER_H``, ``BAR_TOP``, ``BAR_H``,
+which both its drawing and its hits read); a ``segmented`` bar's segments are equal until one would cut its label, then
+each takes its label's width and an equal share of the rest (``ui_kit_controls.segment_rects``, for both as well).
+
+Write cards with it, not around it:
+
+* ``b.label(text)`` / ``b.caption(text)`` / ``b.pills(action, choices, selected)`` (a set for several), or
+  ``b.paragraph(..., role="label" | "caption" | "text" | "title")`` when the guess is wrong. Never hand-roll
+  ``paragraph(text, 11.5, MUTED, leading=1.15)`` + ``gap(2)``.
+* Leave the small gaps out: ``b.gap`` is for space beyond the floor. ``b.gap(px, exact=True)`` (or a negative gap)
+  turns the floor off for the next emitter, for an intended dense or overlapping row.
+* Side by side columns: read ``top = b.y``, lay the first column, set ``b.y = top`` (it lands on the row's settled
+  top) and lay the next; then ``b.y = max(...)``: the next group clears the taller column.
+
+Proof: ``test_native_card_kit_rhythm``.
+
 Actions that bill or commit (``disclosure_gate``)
-================================================
+=================================================
 
 An action that spends the person's money or credits, accepts a licence or commits their account is offered (drawn
 enabled, with a hit and a Tab stop) only in a pass that drew its whole disclosure where the person can see it: every
@@ -644,7 +694,7 @@ the icon, while the pointer is on it (``UiState.pointer``). A tip may be ``(mess
 unmirrored, so it keeps inside the view on screen.
 
 Window tooltips for canvas controls
-----------------------------------
+-----------------------------------
 
 ``canvas_controls.tip`` fits a bubble using the canvas's layout width and height. ``window_tips.in_window``
 uses the current region's draw matrix and origin to hand off the painted anchor in window device pixels.

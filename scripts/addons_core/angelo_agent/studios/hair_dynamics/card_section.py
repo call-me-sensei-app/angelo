@@ -15,6 +15,11 @@ BTN_ADD_COL = n_("Add Collider")
 BTN_BAKE = n_("Bake Cache")
 BTN_DEMO = n_("Hand-Sweep Test")
 BTN_REMOVE = n_("Remove Sim")
+COSSERAT_SECTION = n_("Cosserat Rod Hair (Exact IPC)")
+FIBRE_LABEL = n_("Keratin Fibre Preset")
+BTN_COSSERAT_BAKE = n_("Cosserat Rod Bake")
+BTN_COSSERAT_RESET = n_("Reset Cosserat")
+COSSERAT_DEVICE_LINE = n_("Cosserat Backend: {device}")
 STATUS_NONE = n_("Select a Hair Curves object, legacy Curve, or Hair Particle mesh.")
 STATUS_READY = n_("Groom: {groom} ({guides} guides) · Scalp: {scalp}")
 STATUS_LIVE = n_("Live Physics · {substeps} substeps · {cols} colliders")
@@ -39,10 +44,22 @@ ROLE_CHOICES = (
     ("HAND", n_("Hand / Fingers (4 mm · Split Digits)")),
     ("PROP", n_("Prop / Tool (3 mm)")),
 )
+FIBRE_CHOICES = (
+    ("HUMAN_HAIR", n_("Human Hair")),
+    ("FINE_HAIR", n_("Fine Hair")),
+    ("COARSE_HAIR", n_("Coarse Hair")),
+    ("FUR", n_("Fur")),
+    ("UNDERFUR", n_("Underfur")),
+    ("GUARD_HAIR", n_("Guard Hair")),
+    ("MANE_TAIL", n_("Mane / Tail")),
+    ("BRISTLE", n_("Bristle")),
+)
 
 HAIR_DYN_SLIDERS = {
     "hd_margin_mm": ("hd_margin_mm", 0.5, 15.0, 0.5),
     "hd_wind_x": ("hd_wind_x", -10.0, 10.0, 0.5),
+    "hd_hold_groom": ("hd_hold_groom", 0.0, 1.0, 0.05),
+    "hd_cosserat_frames": ("hd_cosserat_frames", 8, 120, 4),
 }
 
 HAIR_DYN_ACTIONS = frozenset({
@@ -51,6 +68,8 @@ HAIR_DYN_ACTIONS = frozenset({
     "hair_dyn_bake",
     "hair_dyn_hand_sweep",
     "hair_dyn_remove",
+    "hair_dyn_cosserat_bake",
+    "hair_dyn_cosserat_reset",
 })
 
 
@@ -62,6 +81,10 @@ def init_hair_dyn_state(card):
     card.hd_edge_contacts = True
     card.hd_margin_mm = 4.0
     card.hd_wind_x = 0.0
+    card.hd_cosserat_open = False
+    card.hd_fibre_preset = "HUMAN_HAIR"
+    card.hd_hold_groom = 0.65
+    card.hd_cosserat_frames = 24
 
 
 def hair_dyn_version_key(card, snap):
@@ -69,8 +92,10 @@ def hair_dyn_version_key(card, snap):
         snap.groom_name, snap.groom_guides, snap.hair_dyn_configured,
         snap.hair_dyn_surface, snap.hair_dyn_colliders, snap.hair_dyn_substeps,
         snap.hair_dyn_baked_frames, snap.hair_dyn_stale, snap.hair_dyn_has_extra_sel,
+        getattr(snap, "hair_cosserat_device", ""),
         card.hd_preset, card.hd_quality, card.hd_collider_role,
         card.hd_edge_contacts, card.hd_margin_mm, card.hd_wind_x,
+        card.hd_cosserat_open, card.hd_fibre_preset, card.hd_hold_groom, card.hd_cosserat_frames,
     )
 
 
@@ -91,6 +116,13 @@ def handle_hair_dyn_ui_action(card, action, value):
     if action == "toggle_hd_edge":
         card.hd_edge_contacts = not card.hd_edge_contacts
         return True
+    if action == "toggle_hd_cosserat":
+        card.hd_cosserat_open = not card.hd_cosserat_open
+        card.open_choice = None
+        return True
+    if action == "hd_fibre_preset":
+        card.hd_fibre_preset, card.open_choice = str(value or "HUMAN_HAIR"), None
+        return True
     return False
 
 
@@ -102,6 +134,9 @@ def hair_dyn_params(card):
         "hd_edge_contacts": bool(card.hd_edge_contacts),
         "hd_margin_mm": float(card.hd_margin_mm),
         "hd_wind_x": float(card.hd_wind_x),
+        "hd_fibre_preset": card.hd_fibre_preset,
+        "hd_hold_groom": float(card.hd_hold_groom),
+        "hd_cosserat_frames": int(card.hd_cosserat_frames),
     }
 
 
@@ -168,3 +203,24 @@ def build_hair_dynamics_section(card, b, snap):
     b.buttons([
         ("hair_dyn_remove", None, iface_(BTN_REMOVE), "secondary", configured),
     ], align="left", height=26)
+    b.gap(4)
+    b.disclosure("toggle_hd_cosserat", iface_(COSSERAT_SECTION), card.hd_cosserat_open, size=11.5)
+    if card.hd_cosserat_open:
+        b.gap(3)
+        cdev = getattr(snap, "hair_cosserat_device", "") or iface_(n_("CPU SIMD"))
+        b.paragraph(iface_(COSSERAT_DEVICE_LINE, device=cdev), 11.0, kit.MUTED, leading=1.2)
+        b.gap(2)
+        b.paragraph(iface_(FIBRE_LABEL), 11.5, kit.MUTED, leading=1.2)
+        b.gap(2)
+        b.choice("hd_fibre_preset", [(k, iface_(l)) for k, l in FIBRE_CHOICES], card.hd_fibre_preset, "choice_open",
+                 open=lambda: not card.fold.folded and card.tab == "HAIR_DYNAMICS" and card.open_choice == "hd_fibre_preset",
+                 close_action="choice_close")
+        b.gap(2)
+        b.slider("slider", "hd_hold_groom", iface_("Groom Hold"), card.hd_hold_groom, 0.0, 1.0, unit="")
+        b.gap(2)
+        b.slider("slider", "hd_cosserat_frames", iface_("Cosserat Frames"), card.hd_cosserat_frames, 8, 120, unit=" f")
+        b.gap(4)
+        b.buttons([
+            ("hair_dyn_cosserat_bake", None, iface_(BTN_COSSERAT_BAKE), "primary", bool(snap.groom_name)),
+            ("hair_dyn_cosserat_reset", None, iface_(BTN_COSSERAT_RESET), "secondary", bool(snap.groom_name)),
+        ], align="left", height=28)

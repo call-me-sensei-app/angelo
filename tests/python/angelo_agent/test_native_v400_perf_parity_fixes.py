@@ -31,7 +31,7 @@ class HeadlessFastPathTests(unittest.TestCase):
             "instructions": headless_mcp_contract.build_headless_instructions(),
         }
         self.assertEqual(standalone, full_ref)
-        self.assertEqual(len(standalone["tools"]), 11)
+        self.assertEqual(len(standalone["tools"]), 12)
         self.assertIn("export", standalone["instructions"])
         self.assertIn("on_error", standalone["instructions"])
         with tempfile.TemporaryDirectory() as td:

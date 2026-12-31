@@ -2,16 +2,23 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Character Studio Blender operators, corner-card bridge & + menu registration."""
 
+import os
+
 import bpy
-from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
-from mathutils import Vector
+from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
 from . import (
     card_host, card_keep_clear as keep, card_scene, char_studio_card as card_mod,
-    char_studio_ops as cops, chat_destinations, garment_textile_ops as gtex, live_windows,
+    char_studio_ops as cops, chat_destinations, garment_textile_ops as gtex,
 )
 from .char_studio_spec import WEAVE_PRESET_SPECS
-from .cloth_refit_weights import find_body_armature
+from .char_studio_ui_helpers import (
+    active_char_studio_card as _active_char_studio_card,
+    active_mesh_and_body as _active_mesh_and_body,
+    frame_viewport_to_camera as _frame_viewport_to_camera,
+    is_local_mesh as _is_local_mesh,
+    undo_push as _undo_push,
+)
 from .refusal_codes import RefusalError
 from .ui_text import iface_, n_, rpt_
 
@@ -53,71 +60,6 @@ _FIT_ENUM = tuple((k, lbl, "") for k, lbl in card_mod.FIT_MODE_CHOICES)
 _LAST_MEASURE = {}
 
 
-def _undo_push(msg):
-    from . import grant_guard
-    if not grant_guard.script_running():
-        try:
-            bpy.ops.ed.undo_push(message=msg)
-        except RuntimeError:
-            pass
-
-
-def _is_local_mesh(obj):
-    return obj is not None and obj.type == "MESH" and obj.library is None and getattr(obj, "override_library", None) is None
-
-
-def _active_mesh_and_body(layer):
-    if layer is None:
-        return None, None, None
-    active = getattr(layer.objects, "active", None)
-    sel_all = [o for o in layer.objects if o.type == "MESH" and o.select_get(view_layer=layer)]
-    sel_local = [o for o in sel_all if _is_local_mesh(o)]
-    if _is_local_mesh(active):
-        obj = active
-    elif sel_local:
-        obj = sel_local[0]
-    else:
-        return None, None, None
-    body = next((o for o in sel_all if o != obj), None)
-    arm = find_body_armature(obj)
-    return obj, body, arm
-
-
-def _apply_cam_to_area(area, look, dist, rot_quat, lens):
-    space = area.spaces.active
-    r3d = getattr(space, "region_3d", None)
-    if r3d is None:
-        return False
-    r3d.view_location = look
-    r3d.view_distance = dist
-    r3d.view_rotation = rot_quat
-    r3d.view_perspective = "PERSP"
-    if hasattr(space, "lens") and lens:
-        space.lens = float(lens)
-    area.tag_redraw()
-    return True
-
-
-def _frame_viewport_to_camera(preset_cam, *, host=None, window=None):
-    """Align the target window's 3D viewport to a canonical camera preset."""
-    loc = Vector(preset_cam["location"])
-    look = Vector(preset_cam["look_at"])
-    direction = (look - loc)
-    dist = max(0.05, direction.length)
-    rot_quat = direction.to_track_quat("-Z", "Y")
-    lens = preset_cam.get("lens")
-    win = (host.window() if host is not None else None) or window
-    if win is not None and getattr(win, "screen", None) is not None:
-        for area in live_windows.areas(win):
-            if area.type == "VIEW_3D" and _apply_cam_to_area(area, look, dist, rot_quat, lens):
-                return True
-        return False
-    for _win, area in live_windows.window_areas(bpy.context.window_manager):
-        if area.type == "VIEW_3D" and _apply_cam_to_area(area, look, dist, rot_quat, lens):
-            return True
-    return False
-
-
 class _CardLive:
     """Scene state & operator dispatch backing ``CharStudioCard``."""
 
@@ -134,7 +76,9 @@ class _CardLive:
         tracked = [o for o in (obj, body) if o is not None]
         uid = getattr(obj, "session_uid", id(obj)) if obj is not None else None
         from .studios.gnm_head import card_bridge as gnm_bridge
+        from .studios.parametric_character import card_section as param_sec
         head_ok, body_ok, su_run, su_fail, su_txt = gnm_bridge.poll_gnm_pack_snapshot(self._gnm_cache)
+        is_head, active_ver, sl_cnt, sl_pairs, pbr_res, fh_sum = gnm_bridge.read_gnm_head_snapshot(obj)
         return card_mod.Snapshot(
             object_name=obj.name if obj else "", armature_name=arm.name if arm else "",
             body_name=body.name if body else "", tri_count=tris,
@@ -142,6 +86,9 @@ class _CardLive:
             keep_clear=keep.view_screen(tracked) if tracked else keep.NOTHING,
             gnm_head_installed=head_ok, gnm_body_installed=body_ok,
             gnm_setup_running=su_run, gnm_setup_failed=su_fail, gnm_setup_status=su_txt,
+            gnm_is_head=is_head, gnm_active_version=active_ver, gnm_slider_count=sl_cnt,
+            gnm_sliders_mm=sl_pairs, gnm_pbr_res=pbr_res, gnm_facial_hair_summary=fh_sum,
+            coupled_recipe=param_sec.read_char_coupled_snapshot(obj),
         )
 
     def apply(self, action, host, params=None):
@@ -191,8 +138,12 @@ class _CardLive:
                 cam_lbl = iface_(dict(card_mod.CAMERA_CHOICES).get(preset_key, preset_key.replace("_", " ").title()))
                 return True, card_mod.INFO_KIND, iface_(_MSG_FRAMED, label=cam_lbl), iface_(_MSG_LENS, lens=cam["lens"])
 
+            if action in ("apply_coupled_recipe", "reset_coupled_recipe"):
+                from .studios.parametric_character import card_section as param_sec
+                return param_sec.apply_char_coupled_card_action(action, obj, arm, scene, p, cops, _undo_push, card_mod, self._last_height_by_uid, uid)
+
             if action == "apply_proportions":
-                res = cops.run_char_proportion_sculpt(obj, p, armature=arm)
+                res = cops.run_char_proportion_sculpt(obj, p, armature=arm, scene=scene)
                 _undo_push(iface_("Character Proportions"))
                 self._last_height_by_uid[uid] = float(res["measurements"]["height_cm"])
                 return True, card_mod.INFO_KIND, iface_(_MSG_SCULPTED, name=obj.name), iface_(_MSG_MAX_DELTA, mm=res["max_displacement_mm"])
@@ -471,8 +422,45 @@ class ANGELO_OT_garment_fit_map(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class ANGELO_OT_char_studio_pick_portrait(bpy.types.Operator):
+    """Pick 1-5 frontal and profile portrait photos for Realistic Human Head & PBR Skin Bake"""
+
+    bl_idname = "angelo.char_studio_pick_portrait"
+    bl_label = "Pick Portrait Photos"
+    bl_description = "Choose 1-5 frontal and side/profile portrait photos for GNM Portrait Head & Skin PBR Bake"
+    bl_options = {"INTERNAL"}
+
+    directory: StringProperty(subtype="DIR_PATH", options={"SKIP_SAVE"})
+    filepath: StringProperty(subtype="FILE_PATH", options={"SKIP_SAVE"})
+    files: CollectionProperty(type=bpy.types.OperatorFileListElement, options={"SKIP_SAVE"})
+    filter_glob: StringProperty(
+        default="*.png;*.jpg;*.jpeg;*.webp;*.tif;*.tiff;*.bmp",
+        options={"HIDDEN", "SKIP_SAVE"},
+    )
+
+    def invoke(self, context, _event):
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, _context):
+        picked = []
+        if self.files and self.directory:
+            for item in self.files:
+                if item.name:
+                    picked.append(os.path.join(self.directory, item.name))
+        if not picked and self.filepath:
+            picked.append(self.filepath)
+        if not picked:
+            return {"CANCELLED"}
+        card = _active_char_studio_card()
+        if card is not None and hasattr(card, "add_gnm_portrait_photos"):
+            card.add_gnm_portrait_photos(picked[:5])
+            card_host.refresh(card_mod.KIND)
+        return {"FINISHED"}
+
+
 CLASSES = (
-    ANGELO_OT_char_studio_card, ANGELO_OT_char_measure, ANGELO_OT_char_frame_preset,
+    ANGELO_OT_char_studio_card, ANGELO_OT_char_studio_pick_portrait, ANGELO_OT_char_measure, ANGELO_OT_char_frame_preset,
     ANGELO_OT_char_proportion_sculpt, ANGELO_OT_char_extremity_detail, ANGELO_OT_char_skin_reduce,
     ANGELO_OT_garment_textile_bake, ANGELO_OT_garment_fit_map,
 )
@@ -489,7 +477,10 @@ def register():
         keywords=("character", "anthropometric", "tape", "proportion", "pinning", "foot", "plantar", "toe splay", "foot contact", "nail",  # i18n: English search keywords
                   "skin", "weights", "4-bone", "textile", "weave", "knit", "lace", "hosiery", "fit map",  # i18n: English search keywords
                   "human head", "realistic face", "openxr", "arkit", "blendshapes", "neck stitch",  # i18n: English search keywords
+                  "portrait", "photo to head", "skin pbr", "millimeter", "sliders", "facial hair",  # i18n: English search keywords
+                  "beard", "mustache", "stubble", "eyebrows", "eyelashes", "snaphead",  # i18n: English search keywords
                   "cornea", "eye", "iris", "caustics", "eyeshine", "tapetum", "slit pupil",  # i18n: English search keywords
+                  "body fat", "coupled recipe", "cross section", "multi tier skirt", "costume trim", "ribbon bow", "epaulette", "skirt bones",  # i18n: English search keywords
                   "gnm body", "full body", "green man", "tongue"),  # i18n: English search keywords
     ))
 

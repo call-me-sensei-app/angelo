@@ -150,6 +150,16 @@ def spawn_studio_mannequin(scene, *, cut="MENS", mode="TOPS", name="Angelo_Ref_M
         body_obj.shadow_terminator_geometry_offset = 0.14
     _link_obj(scene, body_obj, stage_context=stage_context, alias=alias, wanted_name=name)
     _apply_weights_and_bind(body_obj, arm_obj, data["weights"])
+    if str(mode or "").upper() in ("POSES", "FULL"):
+        # Smooth joint-bend volume preservation on deep squats, kicks, and seated poses (matches sculpted hand quality)
+        cs = body_obj.modifiers.new("Angelo_Pose_Smooth", "CORRECTIVE_SMOOTH")
+        cs.factor = 0.55
+        cs.iterations = 6
+        cs.smooth_type = "LENGTH_WEIGHTED"
+        cs.use_only_smooth = False
+        # Install live toggleable anatomical LIMIT_ROTATION & IK limits so manual posing can never snap joints backward
+        from .studios.pose_library.pose_bank_guards import install_pose_rom_constraints
+        install_pose_rom_constraints(arm_obj)
 
     meta = json.dumps({"subject": mode, "cut": data["cut"], "armature": arm_obj.name})
     body_obj[REF_SANDBOX_PROP] = meta
@@ -171,6 +181,26 @@ def spawn_studio_mannequin(scene, *, cut="MENS", mode="TOPS", name="Angelo_Ref_M
         floor_obj[REF_ROLE_PROP] = "FLOOR_DISC"
 
     return arm_obj, body_obj, floor_obj
+
+
+def spawn_duo_mannequins(scene, *, cut="MENS", partner_cut="WOMENS", name="Angelo_Ref_Duo",
+                         stage_context=None, alias=None):
+    """Spawn a pair of full-body sculpted studio mannequins for two-character Duo poses."""
+    arm_a, body_a, floor_a = spawn_studio_mannequin(
+        scene, cut=cut, mode="POSES", name=f"{name}_A", stage_context=stage_context, alias=alias,
+    )
+    arm_b, body_b, _floor_b = spawn_studio_mannequin(
+        scene, cut=partner_cut, mode="POSES", name=f"{name}_B", stage_context=stage_context,
+    )
+    body_b[REF_ROLE_PROP] = "MANNEQUIN_PARTNER_BODY"
+    arm_b[REF_ROLE_PROP] = "MANNEQUIN_PARTNER_ARMATURE"
+    # Give Actor B a subtle warm-cool clay value tint so silhouettes read distinctly in Clay & Notan views!
+    if body_b.data and body_b.data.materials:
+        mat_b = _make_principled_mat(
+            f"{name}_B_Clay", (0.64, 0.68, 0.72, 1.0), roughness=0.66, subsurface=0.0, stage_context=stage_context,
+        )
+        body_b.data.materials[0] = mat_b
+    return arm_a, body_a, arm_b, body_b, floor_a
 
 
 def spawn_reference_hand(scene, *, hand_mode="ONE_HAND", hand_side="RIGHT", style="REALISTIC",

@@ -326,7 +326,7 @@ def _draw_block(view, state, kind, data, content, scope, left, inner, top, botto
         seg_w = min(inner, ui_kit_controls.segmented_width(view, 1.0, segments))
         rect = (left, bottom, seg_w, top - bottom)
         ui_kit_controls.draw_segmented(view, rect, 1.0, None, segments, scope, "popup_usage_scope")
-        for hit_rect, action, value in ui_kit_controls.segmented_hits(rect, segments, "popup_usage_scope"):
+        for hit_rect, action, value in ui_kit_controls.segmented_hits(rect, segments, "popup_usage_scope", view, 1.0):
             visible = clip_rect(hit_rect, clip)
             visible = clip_rect(visible, (0, 0, width, height)) if visible else None
             if visible:

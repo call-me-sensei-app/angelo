@@ -60,8 +60,14 @@ class ANGELO_OT_garment_pattern_create(bpy.types.Operator):
     garment_name: bpy.props.StringProperty(name="Garment Name", default="Tailored Garment")
     block: bpy.props.StringProperty(name="Pattern Block", default="FITTED_TEE")
     fabric_preset: bpy.props.StringProperty(name="Fabric Preset", default="")
+    pleat_count: bpy.props.IntProperty(name="Pleat Count", default=0, min=0, max=32)
+    pleat_style: bpy.props.StringProperty(name="Pleat Style", default="AUTO")
+    pleat_depth_ratio: bpy.props.FloatProperty(name="Pleat Depth Ratio", default=0.55, min=0.15, max=0.95)
     quad_density_cm: bpy.props.FloatProperty(name="Quad Density (cm)", default=2.8, min=0.5, max=6.0)
     size_preset: bpy.props.StringProperty(name="Size Preset", default="AVATAR_FIT")
+    tier_preset: bpy.props.StringProperty(name="Tier Preset", default="NONE")
+    tier_count: bpy.props.IntProperty(name="Tier Count", default=0, min=0, max=5)
+    tier_radial_gap_mm: bpy.props.FloatProperty(name="Tier Gap (mm)", default=8.0, min=3.0, max=25.0)
 
     def execute(self, context):
         try:
@@ -76,10 +82,28 @@ class ANGELO_OT_garment_pattern_create(bpy.types.Operator):
             sz = self.size_preset.strip().upper() or "AVATAR_FIT"
             if sz not in SIZE_GRADING_PRESETS:
                 raise ValueError("Unknown size_preset %r" % sz)
-            obj, rec = create_pattern_garment_obj(
-                body, name=self.garment_name or blk.title(), block=blk,
-                fabric_preset=fab, quad_density_cm=self.quad_density_cm, size_preset=sz, collection=scene.collection,
-            )
+            tp = self.tier_preset.strip().upper() or "NONE"
+            if blk == "PLEATED_SKIRT" and (tp != "NONE" or self.tier_count > 1):
+                from .studios.parametric_character.multitier_skirt import build_multitier_skirt_object
+                obj, rec = build_multitier_skirt_object(
+                    body, scene, name=self.garment_name or "MultiTier_Pleated_Skirt",
+                    tier_preset=tp, tier_count=(self.tier_count if self.tier_count > 1 else None),
+                    pleat_count=(self.pleat_count if self.pleat_count > 0 else 12),
+                    pleat_style=("KNIFE" if self.pleat_style in ("", "AUTO") else self.pleat_style),
+                    pleat_depth_ratio=self.pleat_depth_ratio,
+                    tier_radial_gap_mm=self.tier_radial_gap_mm, fabric_preset=fab,
+                )
+                rec.setdefault("quads", rec.get("faces", 0))
+                rec.setdefault("tri_count", rec.get("faces", 0) * 2)
+            else:
+                obj, rec = create_pattern_garment_obj(
+                    body, name=self.garment_name or blk.title(), block=blk,
+                    fabric_preset=fab,
+                    pleat_count=(self.pleat_count if self.pleat_count > 0 else None),
+                    pleat_style=self.pleat_style or "AUTO",
+                    pleat_depth_ratio=self.pleat_depth_ratio,
+                    quad_density_cm=self.quad_density_cm, size_preset=sz, collection=scene.collection,
+                )
             if layer is not None:
                 layer.objects.active = obj
                 layer.update()
@@ -404,9 +428,15 @@ def register():
         deformable_solver_ops, garment_flat_retopo_ops, garment_pattern_editor_modal,
         garment_pattern_graph_ops, garment_pattern_ops, garment_procedural_ops,
     )
+    from .studios.parametric_character import ops as param_char_ops
+    from .studios.yarn_tailoring import cloth_sweep as yarn_cloth_sweep
+    from .studios.yarn_tailoring import yarn_weave_blender as yarn_weave_ops
 
     for cls in CLASSES:
         bpy.utils.register_class(cls)
+    for cls in (*yarn_weave_ops.CLASSES, *yarn_cloth_sweep.get_operator_classes()):
+        bpy.utils.register_class(cls)
+    param_char_ops.register()
     garment_pattern_ops.register()
     garment_flat_retopo_ops.register()
     deformable_solver_ops.register()
@@ -420,6 +450,9 @@ def unregister():
         deformable_solver_ops, garment_flat_retopo_ops, garment_pattern_editor_modal,
         garment_pattern_graph_ops, garment_pattern_ops, garment_procedural_ops,
     )
+    from .studios.parametric_character import ops as param_char_ops
+    from .studios.yarn_tailoring import cloth_sweep as yarn_cloth_sweep
+    from .studios.yarn_tailoring import yarn_weave_blender as yarn_weave_ops
 
     garment_pattern_editor_modal.unregister()
     garment_pattern_graph_ops.unregister()
@@ -427,5 +460,8 @@ def unregister():
     deformable_solver_ops.unregister()
     garment_flat_retopo_ops.unregister()
     garment_pattern_ops.unregister()
+    param_char_ops.unregister()
+    for cls in reversed((*yarn_weave_ops.CLASSES, *yarn_cloth_sweep.get_operator_classes())):
+        bpy.utils.unregister_class(cls)
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)

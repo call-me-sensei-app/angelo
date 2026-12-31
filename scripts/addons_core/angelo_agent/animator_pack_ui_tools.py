@@ -8,6 +8,7 @@ from . import (
     animator_pack_card as card_mod,
     animator_pack_ops as ap_ops,
     animator_path_timing as pt,
+    animator_pivot_bank as pbank,
     animator_pivot_ops as pops_piv,
     animator_pivot_session as psess,
     animator_pivot_xform as px,
@@ -22,10 +23,12 @@ from .ui_text import iface_, plural_
 
 
 def _resolve_motion_target(vl, arm, mesh):
-    """Resolve the active motion target (Armature, Mesh, Camera, Empty, Curve, or Light)."""
+    """Resolve the active motion target (matches snapshot: honors active Object-Mode target before armature)."""
+    active = getattr(vl.objects, "active", None) if vl is not None else None
+    if active is not None and active != arm and getattr(active, "mode", "OBJECT") == "OBJECT":
+        return active
     if arm is not None:
         return arm
-    active = getattr(vl.objects, "active", None) if vl is not None else None
     if active is not None:
         return active
     return mesh
@@ -390,6 +393,46 @@ def apply_tool_action(action, value, opts, window, scene, vl, arm, mesh, invoke_
             target=res["bone_name"] or res["target_object"], count=res["frames_baked"], err=res["max_err_mm"],
         ), ""
 
+    if action in ("pivot_bank_modal", "pivot_bank_presets", "pivot_bank_add", "pivot_bank_select"):
+        tgt = motion_tgt
+        if tgt is None:
+            return False, card_mod.ERROR_KIND, iface_(ap_ops._MSG_NEED_RIG), ""
+        bname = arm.data.bones.active.name if (arm is not None and tgt == arm and arm.data.bones.active is not None) else ""
+        if action == "pivot_bank_modal":
+            return invoke_modal(
+                window, scene, vl, bpy.ops.angelo.anim_pivot_bank_modal,
+                iface_("Pose Multi-Pivot active — click/1..9/Tab to switch, R to rotate, P+Click to pick surface, Esc to exit."),
+                target_name=tgt.name, bone_name=bname,
+            )
+        try:
+            if action == "pivot_bank_presets":
+                res = pbank.auto_populate_contact_presets(scene, tgt, bone_name=bname, view_layer=vl)
+                bpy.ops.ed.undo_push(message="Auto Contact Pivot Presets")  # i18n: Blender undo step label
+                return True, card_mod.SUCCESS_KIND, iface_(
+                    "Added {n} contact pivots ({prov}) on {tgt}.",
+                    n=res["pivots_added"], prov=res["provenance"], tgt=bname or tgt.name,
+                ), ""
+            if action == "pivot_bank_add":
+                piv_src = str(opts.get("pivot_source", "CURSOR")).upper()
+                src_for_pt = "CURSOR" if piv_src == "BANK" else piv_src
+                at_w = psess._resolve_pivot_world_location(scene, tgt, bname, pivot_source=src_for_pt)
+                _, _bpivs = pbank.read_target_bank(tgt, bone_name=bname)
+                nm = pbank.next_unique_pivot_name(_bpivs, "pivot")
+                res = pbank.upsert_bank_pivot(
+                    scene, tgt, bone_name=bname, name=nm, at_world=tuple(at_w), activate=True, view_layer=vl,
+                )
+                bpy.ops.ed.undo_push(message=f"Add Persistent Pivot {nm}")  # i18n: Blender undo step label
+                return True, card_mod.SUCCESS_KIND, iface_(
+                    "Saved pivot '{nm}' on {tgt}.", nm=res["active_pivot"], tgt=bname or tgt.name,
+                ), ""
+            res = pbank.set_active_bank_pivot(tgt, bone_name=bname, name=str(value or ""))
+            bpy.ops.ed.undo_push(message="Select Persistent Pivot")  # i18n: Blender undo step label
+            return True, card_mod.INFO_KIND, iface_(
+                "Active pivot: {nm} on {tgt}.", nm=res["active_pivot"], tgt=bname or tgt.name,
+            ), ""
+        except Exception as exc:
+            return False, card_mod.ERROR_KIND, str(exc), ""
+
     if action in (
         "pivot_session_start", "pivot_session_add", "pivot_session_relocate",
         "pivot_session_bake", "pivot_session_cancel",
@@ -398,15 +441,27 @@ def apply_tool_action(action, value, opts, window, scene, vl, arm, mesh, invoke_
             piv_src = str(opts.get("pivot_source", "CURSOR")).upper()
             piv_base = str(opts.get("pivot_base_motion", "HOLD")).upper()
             piv_out = str(opts.get("pivot_output", "BASE")).upper()
+            piv_kmode = str(opts.get("pivot_key_mode", "DENSE")).upper()
             if action == "pivot_session_start":
                 tgt = motion_tgt
                 if tgt is None:
                     return False, card_mod.ERROR_KIND, iface_(ap_ops._MSG_NEED_RIG), ""
                 bname = arm.data.bones.active.name if (arm is not None and tgt == arm and arm.data.bones.active is not None) else ""
                 fs, fe = ap_ops._resolve_frame_range(scene, range_mode, half_span=24, obj=tgt)
+                bank_at = None
+                src_use = piv_src
+                if piv_src == "BANK":
+                    act_nm, _ = pbank.read_target_bank(tgt, bone_name=bname)
+                    pv_b = pbank.find_bank_pivot(tgt, act_nm, bone_name=bname) if act_nm else None
+                    if pv_b is not None:
+                        from . import animator_pivot_core as pcore
+                        bank_at = pbank.local_to_world_pivot(pcore._read_world_rigid(tgt, bone_name=bname), pv_b["at_local"])
+                        src_use = "EXPLICIT"
+                    else:
+                        src_use = "CURSOR"
                 res = psess.create_pivot_session(
-                    scene, tgt, bone_name=bname, pivot_source=piv_src, base_motion=piv_base,
-                    frame_start=fs, frame_end=fe, view_layer=vl,
+                    scene, tgt, bone_name=bname, pivot_source=src_use, pivot_xyz=bank_at,
+                    base_motion=piv_base, frame_start=fs, frame_end=fe, view_layer=vl,
                 )
                 bpy.ops.ed.undo_push(message="Start Live Multi-Pivot Session")  # i18n: Blender undo step label
                 return True, card_mod.SUCCESS_KIND, iface_(pops_piv._MSG_SESSION_START).format(
@@ -422,7 +477,23 @@ def apply_tool_action(action, value, opts, window, scene, vl, arm, mesh, invoke_
                         return True, card_mod.INFO_KIND, iface_(pops_piv._MSG_SESSION_CANCEL), ""
                 return False, card_mod.ERROR_KIND, iface_(pops_piv._MSG_NO_SESSION), ""
             if action == "pivot_session_add":
-                res = psess.add_pivot_to_session(scene, sess, pivot_source=piv_src, view_layer=vl)
+                bank_at = None
+                src_use = piv_src
+                if piv_src == "BANK":
+                    tgt = motion_tgt
+                    bname = arm.data.bones.active.name if (arm is not None and tgt == arm and arm.data.bones.active is not None) else ""
+                    if tgt is not None:
+                        act_nm, _ = pbank.read_target_bank(tgt, bone_name=bname)
+                        pv_b = pbank.find_bank_pivot(tgt, act_nm, bone_name=bname) if act_nm else None
+                        if pv_b is not None:
+                            from . import animator_pivot_core as pcore
+                            bank_at = pbank.local_to_world_pivot(pcore._read_world_rigid(tgt, bone_name=bname), pv_b["at_local"])
+                            src_use = "EXPLICIT"
+                        else:
+                            src_use = "CURSOR"
+                    else:
+                        src_use = "CURSOR"
+                res = psess.add_pivot_to_session(scene, sess, pivot_source=src_use, pivot_xyz=bank_at, view_layer=vl)
                 bpy.ops.ed.undo_push(message="Add Live Multi-Pivot")  # i18n: Blender undo step label
                 return True, card_mod.SUCCESS_KIND, iface_(pops_piv._MSG_PIVOT_ADDED).format(
                     count=res["pivot_count"], pivot=res["pivot_object"],
@@ -433,7 +504,7 @@ def apply_tool_action(action, value, opts, window, scene, vl, arm, mesh, invoke_
                 piv_obj = act_obj if (act_obj in pivs) else (pivs[-1] if pivs else None)
                 if piv_obj is None:
                     return False, card_mod.ERROR_KIND, iface_(pops_piv._MSG_NO_SESSION), ""
-                res = psess.relocate_pivot(scene, piv_obj, pivot_source=piv_src, view_layer=vl)
+                res = psess.relocate_pivot(scene, piv_obj, pivot_source=("CURSOR" if piv_src == "BANK" else piv_src), view_layer=vl)
                 bpy.ops.ed.undo_push(message="Relocate Live Multi-Pivot")  # i18n: Blender undo step label
                 return True, card_mod.SUCCESS_KIND, iface_(pops_piv._MSG_PIVOT_MOVED).format(
                     pivot=res["pivot_object"],
@@ -442,17 +513,27 @@ def apply_tool_action(action, value, opts, window, scene, vl, arm, mesh, invoke_
                 psess.cancel_pivot_session(scene, sess, view_layer=vl)
                 bpy.ops.ed.undo_push(message="Cancel Live Multi-Pivot Session")  # i18n: Blender undo step label
                 return True, card_mod.INFO_KIND, iface_(pops_piv._MSG_SESSION_CANCEL), ""
-            res = psess.bake_pivot_session(scene, sess, output_mode=piv_out, cleanup=True, view_layer=vl)
+            res = psess.bake_pivot_session(scene, sess, output_mode=piv_out, key_mode=piv_kmode, cleanup=True, view_layer=vl)
+            verdict = str(res.get("verdict", "SOLVED")).upper()
+            if verdict == "FAILED":
+                return False, card_mod.ERROR_KIND, iface_(
+                    "Multi-Pivot bake failed verification (err {err:.2f} mm) and was rolled back; helpers kept.",
+                    err=res["max_err_mm"],
+                ), ""
             bpy.ops.ed.undo_push(message="Bake Live Multi-Pivot Session")  # i18n: Blender undo step label
-            title = iface_(pops_piv._MSG_SESSION_BAKED).format(
-                count=res["pivot_count"], target=res["bone_name"] or res["target_object"],
-                frames=res["frames_baked"], err=res["max_err_mm"],
+            k_written = int(res.get("keys_written", res["frames_baked"]))
+            k_used = res.get("key_mode_used", res.get("key_mode", "DENSE"))
+            layer_s = f" [{res['layer_name']}]" if (res.get("output_mode") == "OFFSET_LAYER" and res.get("layer_name")) else ""
+            title = iface_(
+                "Baked {count} pivots ({keys}/{frames} keys, {mode}, err {err:.2f} mm){layer}.",
+                count=res["pivot_count"], keys=k_written, frames=res["frames_baked"],
+                mode=k_used, err=res["max_err_mm"], layer=layer_s,
             )
-            if res.get("output_mode") == "OFFSET_LAYER" and res.get("layer_name"):
-                title = f"{title} [{res['layer_name']}]"
             warns = list(res.get("warnings") or ())
+            if not res.get("cleaned_up"):
+                warns.append(iface_("helpers kept"))
             warn_body = ", ".join(warns) if warns else ""
-            kind = card_mod.WARN_KIND if (res.get("verdict") != "SOLVED" or warns) else card_mod.SUCCESS_KIND
+            kind = card_mod.WARN_KIND if (verdict != "SOLVED" or warns) else card_mod.SUCCESS_KIND
             return True, kind, title, warn_body
         except Exception as exc:
             return False, card_mod.ERROR_KIND, str(exc), ""
@@ -630,6 +711,7 @@ def apply_tool_action(action, value, opts, window, scene, vl, arm, mesh, invoke_
                 armature_name=arm.name if arm is not None else "",
                 include_hands=bool(opts.get("mocap_vid_hands", True)),
                 include_face=bool(opts.get("mocap_vid_face", True)),
+                face_smoothing=str(opts.get("mocap_vid_face_smooth", "ADAPTIVE")).upper(),
                 gnm_preview=bool(opts.get("mocap_vid_preview", True)),
                 bake_springs=bool(opts.get("mocap_vid_springs", True)),
             )
@@ -643,6 +725,118 @@ def apply_tool_action(action, value, opts, window, scene, vl, arm, mesh, invoke_
             if not rec.get("ok"):
                 return False, card_mod.ERROR_KIND, str(rec.get("message") or action), ""
             return True, card_mod.INFO_KIND, iface_("Cancelled Video MoCap job."), ""
+
+        if action in ("mocap_clean_face", "mocap_face_toggle_raw", "mocap_face_revert", "mocap_check"):
+            from .studios.mocap_studio.blender.apply import find_animated_face_mesh, toggle_face_raw_preview
+            act_obj = getattr(getattr(vl, "objects", None), "active", None)
+            is_face_act = act_obj is not None and act_obj.type != "ARMATURE" and (
+                (act_obj.type == "MESH" and getattr(act_obj.data, "shape_keys", None))
+                or act_obj.get("angelo_face_controls") is not None
+            )
+            tgt_obj = act_obj if is_face_act else arm
+
+            if action == "mocap_face_toggle_raw":
+                f_tgt = tgt_obj if is_face_act else find_animated_face_mesh(scene, arm)
+                if f_tgt is None:
+                    return False, card_mod.ERROR_KIND, iface_("Select a face mesh or rigged character with facial animation."), ""
+                t_res = toggle_face_raw_preview(f_tgt, arm_obj=arm)
+                if not t_res.get("ok"):
+                    return False, card_mod.ERROR_KIND, str(t_res.get("error") or action), ""
+                if t_res.get("mode") == "RAW":
+                    return True, card_mod.INFO_KIND, iface_("Previewing raw face take."), str(t_res.get("active_action") or "")
+                return True, card_mod.INFO_KIND, iface_("Previewing stabilized face take."), str(t_res.get("active_action") or "")
+
+            if tgt_obj is None:
+                return False, card_mod.ERROR_KIND, iface_("Select a face mesh or rigged character with facial animation."), ""
+
+            range_args: dict = {}
+            if range_mode != "ACTION_RANGE":
+                fs_r, fe_r = ap_ops._resolve_frame_range(scene, range_mode, half_span=24, obj=tgt_obj)
+                range_args["frame_start"] = int(fs_r)
+                range_args["frame_end"] = int(fe_r)
+
+            live_ctx = SimpleNamespace(scene=scene, view_layer=vl, active_object=tgt_obj, is_live_card=True)
+            if action == "mocap_check":
+                rec = apply_mocap_studio_ops(live_ctx, {
+                    "kind": "mocap_studio_ops",
+                    "target": tgt_obj.name,
+                    "parameters": {"operation": "CLEAN", "target": tgt_obj.name, "args": {"mode": "CHECK", **range_args}},
+                })
+                if not rec.get("ok"):
+                    return False, card_mod.ERROR_KIND, str(rec.get("message") or action), ""
+                data = rec.get("data") or {}
+                fm = data.get("face_metrics") or {}
+                has_pops = "pops_found" in data
+                if has_pops and fm:
+                    detail = iface_(
+                        "Body: {pops} pops · Face jitter {j:.4f} ({blinks} blinks)",
+                        pops=int(data.get("pops_found", 0)),
+                        j=float(fm.get("jitter_rms", 0.0)),
+                        blinks=int(fm.get("blink_peaks_total", 0)),
+                    )
+                elif fm:
+                    detail = iface_(
+                        "Face jitter {j:.4f} · {blinks} blinks ({ch} channels)",
+                        j=float(fm.get("jitter_rms", 0.0)),
+                        blinks=int(fm.get("blink_peaks_total", 0)),
+                        ch=int(fm.get("channels", 0)),
+                    )
+                else:
+                    detail = iface_("Body: {pops} pops found", pops=int(data.get("pops_found", 0)))
+                return True, card_mod.INFO_KIND, iface_("MoCap Take Check complete."), detail
+
+            if action == "mocap_face_revert":
+                rec = apply_mocap_studio_ops(live_ctx, {
+                    "kind": "mocap_studio_ops",
+                    "target": tgt_obj.name,
+                    "parameters": {"operation": "CLEAN", "target": tgt_obj.name, "args": {"mode": "REVERT_FACE"}},
+                })
+                if not rec.get("ok"):
+                    return False, card_mod.ERROR_KIND, str(rec.get("message") or action), ""
+                bpy.ops.ed.undo_push(message="MoCap Studio Revert Face")  # i18n: Blender undo step label
+                data = rec.get("data") or {}
+                return True, card_mod.INFO_KIND, iface_("Reverted facial animation to raw."), str(data.get("action") or "")
+
+            f_preset = str(opts.get("mocap_face_preset", "ADAPTIVE")).upper()
+            f_strength = float(opts.get("mocap_face_strength", 1.0))
+            rec = apply_mocap_studio_ops(live_ctx, {
+                "kind": "mocap_studio_ops",
+                "target": tgt_obj.name,
+                "parameters": {
+                    "operation": "CLEAN",
+                    "target": tgt_obj.name,
+                    "args": {
+                        "mode": "FACE_ADAPTIVE",
+                        "face_preset": f_preset,
+                        "face_strength": f_strength,
+                        "source": "AUTO",
+                        **range_args,
+                    },
+                },
+            })
+            if not rec.get("ok"):
+                return False, card_mod.ERROR_KIND, str(rec.get("message") or action), ""
+            fm = (rec.get("data") or {}).get("face_metrics") or {}
+            if fm.get("already_smoothed"):
+                return True, card_mod.INFO_KIND, iface_("Face animation already stabilized with current settings."), str(fm.get("action") or "")
+            bpy.ops.ed.undo_push(message="MoCap Studio Stabilize Face")  # i18n: Blender undo step label
+            pct = float(fm.get("jitter_reduction_pct", 0.0))
+            b_kept = int(fm.get("blink_peaks_preserved", 0))
+            b_tot = int(fm.get("blink_peaks_total", 0))
+            ch_n = int(fm.get("channels_smoothed", 0))
+            if pct >= 0.0:
+                detail = (
+                    iface_("-{pct:.1f}% jitter · {kept}/{total} blinks · {ch} ch", pct=pct, kept=b_kept, total=b_tot, ch=ch_n)
+                    if b_tot > 0
+                    else iface_("-{pct:.1f}% jitter · {ch} channels", pct=pct, ch=ch_n)
+                )
+            else:
+                detail = (
+                    iface_("Jitter +{pct:.1f}% · {kept}/{total} blinks · {ch} ch", pct=abs(pct), kept=b_kept, total=b_tot, ch=ch_n)
+                    if b_tot > 0
+                    else iface_("Jitter +{pct:.1f}% · {ch} channels", pct=abs(pct), ch=ch_n)
+                )
+            return True, card_mod.SUCCESS_KIND, iface_("Stabilized facial animation."), detail
 
         if arm is None and action != "mocap_live_stop":
             return False, card_mod.ERROR_KIND, iface_(ap_ops._MSG_NEED_RIG), ""
@@ -763,7 +957,8 @@ def apply_tool_action(action, value, opts, window, scene, vl, arm, mesh, invoke_
     if action in (
         "ref_deck_toggle", "ref_deck_add", "ref_deck_sheet", "ref_deck_grid",
         "ref_deck_board_select", "ref_deck_board_add", "ref_deck_opacity",
-        "ref_deck_sync_here", "ref_deck_speed_toggle", "ref_deck_flip_v", "ref_deck_clear_draw", "ref_deck_remove",
+        "ref_deck_sync_here", "ref_deck_speed_toggle", "ref_deck_flip_v",
+        "ref_deck_grayscale", "ref_deck_guide_cycle", "ref_deck_clear_draw", "ref_deck_remove",
     ):
         from types import SimpleNamespace
         from .studios.motion_ref_deck import deck_doc as mref_dd, ops as mref_ops, overlay as mref_ov
@@ -803,7 +998,11 @@ def apply_tool_action(action, value, opts, window, scene, vl, arm, mesh, invoke_
             return True, card_mod.INFO_KIND, str(rec.get("message") or ""), ""
         if action == "ref_deck_board_add":
             doc = mref_dd.load_deck_doc(scene.get(mref_dd.SCENE_PROP))
-            bname = f"Board {len(doc['boards']) + 1}"
+            used_bn = {str(b.get("name") or "").strip().lower() for b in doc["boards"]}
+            bi = len(doc["boards"]) + 1
+            while f"board {bi}" in used_bn:
+                bi += 1
+            bname = f"Board {bi}"
             rec = mref_ops.apply_motion_ref_deck_ops(live_ctx, {
                 "kind": "motion_ref_deck_ops",
                 "parameters": {"operation": "BOARD_EDIT", "board_action": "CREATE", "board_name": bname},
@@ -836,18 +1035,41 @@ def apply_tool_action(action, value, opts, window, scene, vl, arm, mesh, invoke_
         doc = mref_dd.load_deck_doc(scene.get(mref_dd.SCENE_PROP))
         brd = mref_dd.get_board(doc)
         vis_clips = mref_dd.filter_clips_by_tag(brd)
-        sel_clip = vis_clips[max(0, min(int(mref_ov._STATE.selected_cell), len(vis_clips) - 1))] if vis_clips else None
-        if action in ("ref_deck_sync_here", "ref_deck_speed_toggle", "ref_deck_flip_v", "ref_deck_clear_draw", "ref_deck_remove"):
+        sel_idx = int(mref_ov._STATE.selected_cell)
+        # Never redirect destructive clip buttons to the last clip when an empty grid cell is selected!
+        sel_clip = vis_clips[sel_idx] if (0 <= sel_idx < len(vis_clips)) else None
+        if action in (
+            "ref_deck_sync_here", "ref_deck_speed_toggle", "ref_deck_flip_h", "ref_deck_flip_v",
+            "ref_deck_grayscale", "ref_deck_guide_cycle", "ref_deck_reset_ab",
+            "ref_deck_clear_frame", "ref_deck_clear_draw", "ref_deck_remove",
+        ):
             if sel_clip is None:
-                return False, card_mod.WARN_KIND, iface_("Add a reference clip first."), ""
+                return False, card_mod.WARN_KIND, iface_("Select a populated reference cell first."), ""
             cid = sel_clip["id"]
             if action == "ref_deck_sync_here":
                 req = {"operation": "CLIP_SET", "clip_id": cid, "sync_frame": int(scene.frame_current), "sync_mode": "TIMELINE"}
             elif action == "ref_deck_speed_toggle":
-                nxt_spd = 1.0 if abs(float(sel_clip.get("speed", 1.0)) - 0.5) < 0.1 else 0.5
+                _spds = (0.25, 0.5, 1.0, 2.0)
+                cur_s = float(sel_clip.get("speed", 1.0))
+                idx_s = min(range(len(_spds)), key=lambda i: abs(_spds[i] - cur_s))
+                nxt_spd = _spds[(idx_s + 1) % len(_spds)]
                 req = {"operation": "CLIP_SET", "clip_id": cid, "speed": nxt_spd}
+            elif action == "ref_deck_flip_h":
+                req = {"operation": "CLIP_SET", "clip_id": cid, "flip_h": not bool(sel_clip.get("flip_h", False))}
             elif action == "ref_deck_flip_v":
                 req = {"operation": "CLIP_SET", "clip_id": cid, "flip_v": not bool(sel_clip.get("flip_v", False))}
+            elif action == "ref_deck_grayscale":
+                req = {"operation": "CLIP_SET", "clip_id": cid, "grayscale": not bool(sel_clip.get("grayscale", False))}
+            elif action == "ref_deck_guide_cycle":
+                _gmodes = ("NONE", "THIRDS", "CENTER_CROSS", "DYNAMIC_SYMMETRY", "PLUMB_LINE")
+                cur_g = str(sel_clip.get("guide_mode", "NONE")).upper()
+                nxt_g = _gmodes[(_gmodes.index(cur_g) + 1) % len(_gmodes)] if cur_g in _gmodes else "THIRDS"
+                req = {"operation": "CLIP_SET", "clip_id": cid, "guide_mode": nxt_g}
+            elif action == "ref_deck_reset_ab":
+                tot = max(1, int(sel_clip.get("frame_count", 1) or 1))
+                req = {"operation": "CLIP_SET", "clip_id": cid, "in_frame": 0, "out_frame": tot - 1}
+            elif action == "ref_deck_clear_frame":
+                req = {"operation": "ANNOTATE", "clip_id": cid, "annot_action": "CLEAR_FRAME"}
             elif action == "ref_deck_clear_draw":
                 req = {"operation": "ANNOTATE", "clip_id": cid, "annot_action": "CLEAR_CLIP"}
             else:
@@ -928,6 +1150,8 @@ def apply_tool_action(action, value, opts, window, scene, vl, arm, mesh, invoke_
             "amount": float(opts.get("jiggle_amount", 1.0)),
             "loop": bool(opts.get("jiggle_loop", False)),
             "asymmetry": bool(opts.get("jiggle_asym", True)),
+            "cloth_fabric": str(opts.get("jiggle_cloth_fabric") or "SILK_CHIFFON").upper(),
+            "fabric_zone_mode": str(opts.get("jiggle_fabric_zone_mode") or "UNIFORM").upper(),
             "frame_start": f0,
             "frame_end": f1,
         }

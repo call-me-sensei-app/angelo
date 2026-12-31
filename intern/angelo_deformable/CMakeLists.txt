@@ -106,6 +106,158 @@ add_library(bf_intern_angelo_deformable SHARED "${SRC}")
 target_compile_features(bf_intern_angelo_deformable PRIVATE cxx_std_17)
 blender_source_group(bf_intern_angelo_deformable "${SRC}")
 
+# ==================== v4.1.0 EXACT IPC CLOTH, VOLUMETRIC SOFT-BODY & COSSERAT HAIR ====================
+# MIT / Apache-2.0 Physika cloth/soft-body/hair solver compiled directly into bf_intern_angelo_deformable
+# with Apple Metal (macOS arm64), dynamic NVIDIA CUDA (Windows/Linux when CUDAToolkit + NVRTC available),
+# and full deterministic multi-threaded C++20 CPU fallback across macOS, Windows, and Linux.
+set(_ipc_root "${CMAKE_CURRENT_SOURCE_DIR}/ipc_cloth")
+set(_ipc_src
+  "${_ipc_root}/src/solver.cpp"
+  "${_ipc_root}/src/api.cpp"
+  "${_ipc_root}/src/hair/hair.cpp"
+)
+set(_ipc_has_card FALSE)
+set(_ipc_card_deps "")
+
+if(APPLE)
+  set(_ipc_metal_cpp "${CMAKE_CURRENT_BINARY_DIR}/ipc_cloth_metal_src.cpp")
+  add_custom_command(
+    OUTPUT "${_ipc_metal_cpp}"
+    COMMAND "${CMAKE_COMMAND}" "-DCARD_DIR=${_ipc_root}/src/card" "-DOUT=${_ipc_metal_cpp}"
+      -P "${_ipc_root}/tools/embed_metal_src.cmake"
+    DEPENDS
+      "${_ipc_root}/src/card/kernels.metal"
+      "${_ipc_root}/src/card/metal.h"
+      "${_ipc_root}/src/card/kernels.cu"
+      "${_ipc_root}/src/card/layout.h"
+      "${_ipc_root}/tools/embed_metal_src.cmake"
+    COMMENT "Bundling Exact IPC Metal cloth & soft-body shaders"
+    VERBATIM
+  )
+  list(APPEND _ipc_src "${_ipc_metal_cpp}" "${_ipc_root}/src/card/apple.mm")
+  set_source_files_properties("${_ipc_root}/src/card/apple.mm" PROPERTIES
+    COMPILE_FLAGS "-fobjc-arc"
+  )
+  set(_ipc_has_card TRUE)
+elseif(ANGELO_DEFORMABLE_ENABLE_CUDA AND CUDAToolkit_FOUND)
+  unset(_ipc_nvrtc)
+  unset(_ipc_nvrtc CACHE)
+  if(WIN32)
+    file(GLOB _ipc_nvrtc_hits
+      "${CUDAToolkit_BIN_DIR}/nvrtc64_*.dll"
+      "${CUDA_TOOLKIT_ROOT_DIR}/bin/nvrtc64_*.dll"
+      "${CUDAToolkit_LIBRARY_DIR}/../bin/nvrtc64_*.dll"
+    )
+    if(_ipc_nvrtc_hits)
+      list(SORT _ipc_nvrtc_hits ORDER DESCENDING)
+      list(GET _ipc_nvrtc_hits 0 _ipc_nvrtc)
+    endif()
+  else()
+    find_library(_ipc_nvrtc
+      NAMES libnvrtc.so.12 libnvrtc.so.11.2 libnvrtc.so nvrtc
+      HINTS
+        "${CUDAToolkit_LIBRARY_DIR}"
+        "${CUDA_TOOLKIT_ROOT_DIR}/lib64"
+        "${CUDA_TOOLKIT_ROOT_DIR}/lib"
+    )
+  endif()
+  if(_ipc_nvrtc AND EXISTS "${_ipc_nvrtc}")
+    add_executable(angelo_ipc_ptx "${_ipc_root}/src/card/ptx.cpp")
+    target_compile_features(angelo_ipc_ptx PRIVATE cxx_std_17)
+    if(UNIX)
+      target_link_libraries(angelo_ipc_ptx PRIVATE "${CMAKE_DL_LIBS}")
+    endif()
+    set(_ipc_cuda_dir "${CMAKE_CURRENT_BINARY_DIR}/ipc_cuda")
+    file(MAKE_DIRECTORY "${_ipc_cuda_dir}")
+    set(_ipc_cuda_kinds 75 80 86 89 90)
+    set(_ipc_cloth_from
+      "${_ipc_root}/src/card/kernels.cu"
+      "${_ipc_root}/src/card/layout.h"
+      "${_ipc_root}/src/card/step.inc"
+    )
+    set(_ipc_hair_from
+      "${_ipc_root}/src/hair/hair.cu"
+      "${_ipc_root}/src/hair/strand.h"
+      "${_ipc_root}/src/hair/stages.h"
+    )
+    set(_ipc_cloth_in "${_ipc_root}/src/card")
+    set(_ipc_hair_in "${_ipc_root}/src/hair")
+    foreach(_ipc_what cloth hair)
+      set(_ipc_k_out "${_ipc_cuda_dir}/${_ipc_what}_kernels.cpp")
+      add_custom_command(
+        OUTPUT "${_ipc_k_out}"
+        COMMAND angelo_ipc_ptx "${_ipc_nvrtc}" "${_ipc_${_ipc_what}_in}" "${_ipc_k_out}" "${_ipc_what}" ${_ipc_cuda_kinds}
+        DEPENDS angelo_ipc_ptx ${_ipc_${_ipc_what}_from}
+        COMMENT "Generating Exact IPC CUDA PTX for ${_ipc_what}"
+        VERBATIM
+      )
+      list(APPEND _ipc_src "${_ipc_k_out}")
+      foreach(_ipc_kind ${_ipc_cuda_kinds})
+        set(_ipc_sm_out "${_ipc_cuda_dir}/${_ipc_what}_${_ipc_kind}.cpp")
+        add_custom_command(
+          OUTPUT "${_ipc_sm_out}"
+          COMMAND angelo_ipc_ptx "${_ipc_nvrtc}" "${_ipc_${_ipc_what}_in}" "${_ipc_sm_out}" "${_ipc_what}" "sm_${_ipc_kind}"
+          DEPENDS angelo_ipc_ptx ${_ipc_${_ipc_what}_from}
+          COMMENT "Generating Exact IPC CUDA sm_${_ipc_kind} CUBIN for ${_ipc_what}"
+          VERBATIM
+        )
+        list(APPEND _ipc_src "${_ipc_sm_out}")
+      endforeach()
+    endforeach()
+    set(_ipc_has_card TRUE)
+  endif()
+endif()
+
+add_library(bf_intern_angelo_ipc_cloth_obj OBJECT "${_ipc_src}")
+set_target_properties(bf_intern_angelo_ipc_cloth_obj PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_features(bf_intern_angelo_ipc_cloth_obj PRIVATE cxx_std_20)
+target_include_directories(bf_intern_angelo_ipc_cloth_obj
+  PUBLIC "${_ipc_root}/include"
+  PRIVATE "${_ipc_root}/src" "${_ipc_root}/src/card"
+)
+if(_ipc_has_card)
+  target_compile_definitions(bf_intern_angelo_ipc_cloth_obj PRIVATE CARD=1)
+endif()
+if(WIN32)
+  target_compile_definitions(bf_intern_angelo_ipc_cloth_obj PRIVATE _USE_MATH_DEFINES)
+endif()
+if(MSVC)
+  target_compile_options(bf_intern_angelo_ipc_cloth_obj PRIVATE /wd4244 /wd4267 /wd4305 /wd4996 /wd4100 /wd4458)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(bf_intern_angelo_ipc_cloth_obj PRIVATE
+      /clang:-fno-math-errno
+      -Wno-sign-compare
+      -Wno-missing-field-initializers
+      -Wno-unused-parameter
+      -Wno-unused-variable
+      -Wno-unused-but-set-variable
+      -Wno-unused-function
+      -Wno-shadow
+      -Wno-parentheses
+      -Wno-reorder
+      -Wno-narrowing
+      -Wno-switch
+    )
+  endif()
+else()
+  target_compile_options(bf_intern_angelo_ipc_cloth_obj PRIVATE
+    -fopenmp-simd
+    -fno-math-errno
+    -Wno-sign-compare
+    -Wno-missing-field-initializers
+    -Wno-unused-parameter
+    -Wno-unused-variable
+    -Wno-unused-but-set-variable
+    -Wno-unused-function
+    -Wno-shadow
+    -Wno-parentheses
+    -Wno-reorder
+    -Wno-narrowing
+    -Wno-switch
+  )
+endif()
+target_sources(bf_intern_angelo_deformable PRIVATE $<TARGET_OBJECTS:bf_intern_angelo_ipc_cloth_obj>)
+
 if(APPLE)
   target_link_libraries(bf_intern_angelo_deformable PRIVATE
     "-framework Metal"

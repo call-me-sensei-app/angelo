@@ -5,6 +5,7 @@
 #pragma once
 
 #include <atomic>
+#include <mutex>
 
 #include "device/device.h"
 
@@ -117,6 +118,10 @@ class OSLManager {
   void foreach_render_services(const std::function<void(OSLRenderServices *)> &callback);
 
   Device *device_;
+
+  /* Protects shader loading and shading system initialization. Recursive as
+   * loading functions call each other. */
+  std::recursive_mutex mutex_;
   State *state_ = nullptr;
 
   bool need_update_;

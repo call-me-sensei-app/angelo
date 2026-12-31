@@ -274,10 +274,132 @@ class ANGELO_OT_hair_sculpt_polish(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class ANGELO_OT_visual_diagnostic_sheet(bpy.types.Operator):
+    bl_idname = "angelo.visual_diagnostic_sheet"
+    bl_label = "Capture Visual Diagnostic Sheet"
+    bl_description = "Render a uniform-scale turnaround or B&W silhouette PNG contact sheet and show it in an open Image Editor if present"
+    bl_options = {"REGISTER"}
+
+    object_name: bpy.props.StringProperty(name="Mesh", default="")
+    mode: bpy.props.EnumProperty(
+        name="Mode",
+        items=(
+            ("TURNAROUND", "Turnaround (4-View MatCap)", "4-angle uniform-scale orthographic MatCap contact sheet"),
+            ("SILHOUETTE", "Silhouette (4-View B&W)", "4-angle pure black-and-white geometric silhouette sheet"),
+            ("TURNAROUND_8", "Turnaround (8-View 360°)", "8-angle eye-level 360-degree orthographic contact sheet"),
+        ),
+        default="TURNAROUND",
+    )
+    out_path: bpy.props.StringProperty(name="Output PNG Path", default="")
+    open_editor: bpy.props.BoolProperty(name="Show in Image Editor", default=True)
+
+    def execute(self, context):
+        import shutil
+        import tempfile
+        import uuid
+        from pathlib import Path
+        from . import live_windows, owned_paths, references as ref_mod, scene_queries, view_capture
+
+        opened_in_editor = False
+        try:
+            scope = _resolve_scope(context)
+            window = getattr(context, "window", None) or live_windows.first(bpy.context.window_manager)
+            scene = scope.scene
+            obj = scene.objects.get(self.object_name) if self.object_name else scope.active()
+            targets = [scene_queries.object_handle(obj)] if (obj is not None and obj.type == "MESH") else []
+            if self.mode == "TURNAROUND_8":
+                views = ["FRONT", "FRONT_RIGHT", "RIGHT", "BACK_RIGHT", "BACK", "BACK_LEFT", "LEFT", "FRONT_LEFT"]
+                shading, res = "MATCAP", 1024
+            elif self.mode == "SILHOUETTE":
+                views, shading, res = ["FRONT", "FRONT_RIGHT", "RIGHT", "BACK"], "SILHOUETTE", 768
+            else:
+                views, shading, res = ["FRONT", "FRONT_RIGHT", "RIGHT", "BACK"], "MATCAP", 768
+            args = {"views": views, "shading": shading, "resolution": res, "sheet": True}
+            if targets:
+                args["targets"] = targets
+                if shading != "SILHOUETTE":
+                    args["isolate"] = True
+            raw_out = self.out_path.strip()
+            reserved_fd, reserved_path, write_ok = None, None, False
+            if raw_out:
+                out_fp = os.path.abspath(os.path.expanduser(bpy.path.abspath(raw_out)))
+                owned_paths.require_writable(out_fp)
+                Path(out_fp).parent.mkdir(parents=True, exist_ok=True)
+            else:
+                raw_stem = obj.name if obj is not None else (scene.name or "scene")
+                stem = "".join(c if (c.isalnum() or c in "-_") else "_" for c in raw_stem).strip("_") or "scene"
+                base_dir = os.path.dirname(bpy.data.filepath) if bpy.data.filepath else tempfile.gettempdir()
+                prefix = f"{stem}_{self.mode.lower()}_sheet"
+                Path(base_dir).mkdir(parents=True, exist_ok=True)
+                seq = 0
+                while True:
+                    cand = os.path.join(base_dir, f"{prefix}.png" if seq == 0 else f"{prefix}_{seq:03d}.png")
+                    owned_paths.require_writable(cand)
+                    try:
+                        reserved_fd = os.open(cand, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                        out_fp = reserved_path = cand
+                        break
+                    except FileExistsError:
+                        seq += 1
+            try:
+                with tempfile.TemporaryDirectory(prefix="angelo-diag-sheet-") as tmp_dir:
+                    store = ref_mod.ReferenceStore(str(Path(tmp_dir)), str(uuid.uuid4()))
+                    res_view = view_capture.execute(window, args, store)
+                    first = (res_view.get("views") or [{}])[0]
+                    src = first.get("path")
+                    if not src or not os.path.isfile(src):
+                        raise ValueError(Text(n_("Diagnostic sheet capture produced no PNG output")))
+                    data = Path(src).read_bytes()
+                    if reserved_fd is not None:
+                        fd_local, reserved_fd = reserved_fd, None
+                        with os.fdopen(fd_local, "wb") as out_fh:
+                            out_fh.write(data)
+                    else:
+                        shutil.copy2(src, out_fp)
+                    write_ok = True
+            except Exception:
+                if reserved_fd is not None:
+                    try:
+                        os.close(reserved_fd)
+                    except OSError:
+                        pass
+                if reserved_path is not None and not write_ok:
+                    try:
+                        os.unlink(reserved_path)
+                    except OSError:
+                        pass
+                raise
+            if self.open_editor and not getattr(bpy.app, "background", False):
+                editor_space = next(
+                    (a.spaces.active for a in live_windows.areas(window)
+                     if a.type == "IMAGE_EDITOR" and a.spaces.active),
+                    None,
+                )
+                if editor_space is not None:
+                    editor_space.image = bpy.data.images.load(out_fp, check_existing=False)
+                    opened_in_editor = True
+        except (ValueError, OSError, RuntimeError, card_scene.Refused) as err:
+            self.report({"ERROR"}, error_message(err))
+            return {"CANCELLED"}
+        rec = {
+            "out_path": out_fp, "mode": self.mode, "views": views,
+            "shading": shading, "opened_in_editor": opened_in_editor,
+        }
+        _LAST_EXTRA_RECEIPT.clear()
+        _LAST_EXTRA_RECEIPT.update(rec)
+        fname = os.path.basename(out_fp)
+        if opened_in_editor:
+            self.report({"INFO"}, rpt_("Diagnostic sheet saved to {file} and shown in Image Editor", file=fname))
+        else:
+            self.report({"INFO"}, rpt_("Diagnostic sheet saved to {file}", file=fname))
+        return {"FINISHED"}
+
+
 CLASSES = (
     ANGELO_OT_ref_board_load_images,
     ANGELO_OT_ref_board_audit_sheet,
     ANGELO_OT_hair_sculpt_polish,
+    ANGELO_OT_visual_diagnostic_sheet,
 )
 
 

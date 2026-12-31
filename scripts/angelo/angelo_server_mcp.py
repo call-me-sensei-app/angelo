@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -22,7 +23,7 @@ import zlib
 
 MCP_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 MCP_PROTOCOL_VERSION = MCP_PROTOCOL_VERSIONS[0]
-SERVER_INFO_VERSION = "4.0.3"
+SERVER_INFO_VERSION = "4.1.0"
 _SERVER_MCP_MODES = frozenset({"legacy", "unified"})
 _DEFAULT_BRIDGE = None
 
@@ -43,11 +44,11 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _ALLOWED_UPLOAD_EXTS = frozenset({
     ".blend", ".angelo", ".fbx", ".glb", ".gltf", ".usd", ".usdc", ".usda", ".usdz",
     ".obj", ".abc", ".stl", ".ply", ".step", ".stp", ".iges", ".igs", ".dxf", ".dwg", ".3dm", ".ifc",
-    ".las", ".laz", ".e57", ".xyz", ".pts", ".spz",
+    ".las", ".laz", ".e57", ".xyz", ".pts", ".spz", ".vrm", ".vrma",
 })
 _ALL_EXPORT_FORMATS = [
     "GLB", "GLTF", "FBX", "USD", "USDC", "USDA", "USDZ", "OBJ", "ABC",
-    "STL", "PLY", "3MF", "DAE", "DXF", "X3D", "PMX", "STEP", "IGES", "3DM", "BLEND", "ANGELO",
+    "STL", "PLY", "3MF", "DAE", "DXF", "X3D", "PMX", "VRM", "VRM0", "VRMA", "STEP", "IGES", "3DM", "BLEND", "ANGELO",
 ]
 _RETRY_STATUSES = frozenset({502, 503, 504})
 _RETRY_BACKOFFS = (1.0, 2.5, 5.0)
@@ -73,9 +74,11 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Keyword query (e.g. 'vroid hair', 'unreal', 'cage bake normal', 'cloth drape')."},
+                "queries": {"type": "array", "items": {"type": "string"}, "maxItems": 8, "description": "Optional batch of 1-8 queries."},
                 "scope": {"type": "string", "enum": ["ACTION", "TOOL", "NODE_TYPE", "FEATURE"], "default": "ACTION"},
                 "family_index": {"type": "boolean", "default": False},
                 "category": {"type": "string"},
+                "compact": {"type": "boolean"},
                 "include_schema": {"type": "boolean", "default": False},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 6},
             },
@@ -100,6 +103,7 @@ TOOLS = [
             "properties": {
                 "download_url": {"type": "string", "description": "Relative (/v1/...) or full artifact URL returned by angelo-server."},
                 "output_path": {"type": "string", "description": "Local destination path to write the downloaded file."},
+                "overwrite": {"type": "boolean", "default": False, "description": "Replace existing local file if true (default false)."},
             },
             "required": ["download_url", "output_path"],
         },
@@ -315,25 +319,27 @@ def _absolutize_urls(obj, origin):
     return obj
 
 
-def _extract_images(obj):
-    """Strip ``png_b64`` / ``images_b64`` from JSON text and return ``(cleaned_obj, [b64_pngs])``."""
+def _extract_typed_images(obj):
+    """Strip ``png_b64`` / ``images_b64`` / ``thumbnail_jpeg_b64`` from JSON text -> ``(cleaned_obj, [(b64, mime)])``."""
     images = []
     seen = set()
 
-    def _add(b64):
+    def _add(b64, mime="image/png"):
         if isinstance(b64, str) and b64 and b64 not in seen:
             seen.add(b64)
-            images.append(b64)
+            images.append((b64, mime))
 
     def _walk(node):
         if isinstance(node, dict):
             out = {}
             for k, v in node.items():
                 if k == "png_b64" and isinstance(v, str) and v:
-                    _add(v)
+                    _add(v, "image/png")
+                elif k == "thumbnail_jpeg_b64" and isinstance(v, str) and v:
+                    _add(v, "image/jpeg")
                 elif k == "images_b64" and isinstance(v, list):
                     for item in v:
-                        _add(item)
+                        _add(item, "image/png")
                 else:
                     out[k] = _walk(v)
             return out
@@ -342,6 +348,12 @@ def _extract_images(obj):
         return node
 
     return _walk(obj), images[:6]
+
+
+def _extract_images(obj):
+    """Backwards-compatible wrapper returning ``(cleaned_obj, [b64_str, ...])``."""
+    cleaned, typed = _extract_typed_images(obj)
+    return cleaned, [b64 for b64, _mime in typed]
 
 
 def _http_raw(base_url, path, method="GET", body_bytes=None, token="", *,
@@ -432,8 +444,28 @@ def _http_json(base_url, path, method="GET", payload=None, token="", *,
     return {"ok": True, "result": _absolutize_urls(parsed_body, origin)}
 
 
+def _is_macos_os_root_symlink(path_obj):
+    if sys.platform != "darwin" or not path_obj.is_absolute() or len(path_obj.parts) != 2:
+        return False
+    try:
+        return path_obj.is_symlink() and os.readlink(path_obj) in ("private/tmp", "private/var", "private/etc")
+    except OSError:
+        return False
+
+
+def _reject_symlink_chain(path_obj):
+    """Refuse symlinks/junctions on the target path or its immediate parent (portable across macOS, Linux, Windows)."""
+    for cand in (path_obj, path_obj.parent):
+        if (cand.is_symlink() or getattr(cand, "is_junction", lambda: False)()) and not _is_macos_os_root_symlink(cand):
+            raise ValueError(f"Refusing to traverse or write through symlink: {path_obj}")
+
+
 def _cas_upload_file(base_url, file_path, token="", *, allow_insecure_http=None):
     p = Path(str(file_path or "")).expanduser()
+    try:
+        _reject_symlink_chain(p)
+    except ValueError as err:
+        return {"ok": False, "error": str(err), "error_code": "READ_ONLY"}
     if not p.is_file():
         return {"ok": False, "error": f"Local file not found: {file_path}"}
     ext = p.suffix.lower()
@@ -514,6 +546,11 @@ def _download_artifact(base_url, download_url, output_path, token="", *, allow_i
     allowed_prefixes = ("/v1/sessions/", "/v1/jobs/", "/v1/conform/")
     if not rel_path.startswith(allowed_prefixes) or "/files/" not in rel_path:
         return {"ok": False, "error": "download_url must point to a /files/ artifact route"}
+    dest = Path(str(output_path or "")).expanduser()
+    try:
+        _reject_symlink_chain(dest)
+    except ValueError as err:
+        return {"ok": False, "error": str(err), "error_code": "READ_ONLY"}
     raw, err = _http_raw(
         origin, rel_path, method="GET", token=token, timeout=300.0,
         retry_transient=True, allow_insecure_http=allow_insecure_http,
@@ -522,9 +559,6 @@ def _download_artifact(base_url, download_url, output_path, token="", *, allow_i
         return err
     if len(raw) > MAX_DOWNLOAD_BYTES:
         return {"ok": False, "error": f"Artifact exceeds {MAX_DOWNLOAD_BYTES} bytes limit"}
-    dest = Path(str(output_path or "")).expanduser()
-    if dest.is_symlink():
-        return {"ok": False, "error": f"Refusing to write through symlink: {dest}", "error_code": "READ_ONLY"}
     dest.parent.mkdir(parents=True, exist_ok=True)
     if not overwrite:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
@@ -542,9 +576,19 @@ def _download_artifact(base_url, download_url, output_path, token="", *, allow_i
                 pass
             raise
     else:
-        tmp = dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
-        tmp.write_bytes(raw)
-        os.replace(tmp, dest)
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".tmp", dir=str(dest.parent))
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(raw)
+            if os.name != "nt":
+                try: os.chmod(tmp_path, 0o600)
+                except OSError: pass
+            os.replace(tmp_path, dest)
+        except Exception:
+            try: tmp_path.unlink(missing_ok=True)
+            except OSError: pass
+            raise
     return {"ok": True, "output_path": str(dest.resolve()), "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
 
 
@@ -562,22 +606,31 @@ def handle_tool_call(name, args, base_url, token="", *, agent_token="", allow_in
         except (TypeError, ValueError):
             return {"ok": False, "error": "limit must be an integer"}
         params = {"q": str(args.get("query", "")), "limit": lim}
+        if isinstance(args.get("queries"), list) and args["queries"]:
+            params["queries"] = json.dumps([str(x) for x in args["queries"][:8]])
         if args.get("scope"):
             params["scope"] = str(args["scope"]).strip().upper()
         if args.get("family_index"):
             params["family_index"] = "1"
         if args.get("category"):
             params["category"] = str(args["category"])
+        if args.get("compact") is not None:
+            params["compact"] = "1" if args["compact"] else "0"
         if args.get("include_schema"):
             params["include_schema"] = "1"
+        if args.get("mode"):
+            params["mode"] = str(args["mode"]).strip().lower()
         q = urllib.parse.urlencode(params)
         return _http_json(base_url, f"/v1/catalog?{q}", "GET", token=token, timeout=60.0, retry_transient=True, allow_insecure_http=allow_insecure_http)
     if name == "angelo_server_upload":
         return _cas_upload_file(base_url, args.get("file_path"), token=token, allow_insecure_http=allow_insecure_http)
     if name == "angelo_server_download":
+        raw_ow = args.get("overwrite", False)
+        if not isinstance(raw_ow, bool):
+            return {"ok": False, "error": "'overwrite' must be a boolean"}
         return _download_artifact(
             base_url, args.get("download_url"), args.get("output_path"), token=token,
-            allow_insecure_http=allow_insecure_http, overwrite=bool(args.get("overwrite", True)),
+            allow_insecure_http=allow_insecure_http, overwrite=raw_ow,
         )
     if name == "angelo_server_run":
         ops = args.get("operations")
@@ -776,20 +829,28 @@ def dispatch_rpc(msg, base_url, token="", *, agent_token="", allow_insecure_http
         if not isinstance(p, dict):
             return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "Invalid params"}}
         tname, targs = p.get("name"), p.get("arguments") or {}
-        if active_bridge is not None and active_bridge.handles(tname):
-            res = active_bridge.call(
-                tname, targs, base_url, token=token,
-                agent_token=agent_token, allow_insecure_http=allow_insecure_http,
-            )
+        if active_bridge is not None:
+            if active_bridge.handles(tname):
+                res = active_bridge.call(
+                    tname, targs, base_url, token=token,
+                    agent_token=agent_token, allow_insecure_http=allow_insecure_http,
+                )
+            else:
+                res = {
+                    "ok": False,
+                    "code": "not_available",
+                    "error": (f"{tname} is not a top-level tool in unified mode; call angelo_action_catalog_search(scope='TOOL') "
+                              "and invoke supported tools via angelo_call_tool."),
+                }
         else:
             res = handle_tool_call(
                 tname, targs, base_url, token=token,
                 agent_token=agent_token, allow_insecure_http=allow_insecure_http,
             )
-        cleaned, images = _extract_images(res)
+        cleaned, images = _extract_typed_images(res)
         content = [{"type": "text", "text": json.dumps(cleaned, separators=(",", ":"))}]
-        for b64 in images:
-            content.append({"type": "image", "data": b64, "mimeType": "image/png"})
+        for b64, mime in images:
+            content.append({"type": "image", "data": b64, "mimeType": mime})
         failed_job = isinstance(cleaned, dict) and cleaned.get("status") == "failed" and bool(cleaned.get("job_id"))
         is_err = (not bool(cleaned.get("ok", True))) or failed_job
         res_payload = {"content": content, "isError": is_err}
@@ -806,7 +867,7 @@ def main(argv=None):
     ap.add_argument("--agent-token", default=os.environ.get("ANGELO_AGENT_TOKEN", ""))
     ap.add_argument("--mode", choices=("unified", "legacy"),
                     default=os.environ.get("ANGELO_SERVER_MCP_MODE", "legacy"),
-                    help="MCP tool contract: legacy (17 angelo_server_* tools, default) or unified (canonical 11 angelo_* tools).")
+                    help="MCP tool contract: legacy (17 angelo_server_* tools, default) or unified (canonical 12 angelo_* tools).")
     ap.add_argument("--allow-insecure-http", action="store_true",
                     default=os.environ.get("ANGELO_SERVER_ALLOW_INSECURE_HTTP", "") == "1")
     args = ap.parse_args(argv)

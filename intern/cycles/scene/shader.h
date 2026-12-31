@@ -140,6 +140,8 @@ class Shader : public Node {
    * when only one material changes. */
   array<int> cached_svm_nodes;
   bool cached_svm_background = false;
+  uint64_t surface_exec_signature = 0;
+  uint64_t cached_svm_surface_exec_signature = 0;
 
 #ifdef WITH_OSL
   /* Compiled osl shading state references. */

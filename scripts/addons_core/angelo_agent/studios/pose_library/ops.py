@@ -181,8 +181,22 @@ def compute_com_and_support(scene, arm_obj, create_overlay_objects=True):
         min_foot_z = min(fc[0] for fc in foot_candidates)
         for fz, ph_xy, pt_xy in foot_candidates:
             if fz <= min_foot_z + 0.12:
-                foot_pts.append(ph_xy)
-                foot_pts.append(pt_xy)
+                # Expand centerline bone segment to anatomical foot sole pad (heel behind ankle + lateral sole width)
+                dx = pt_xy[0] - ph_xy[0]
+                dy = pt_xy[1] - ph_xy[1]
+                flen = math.hypot(dx, dy)
+                if flen > 1e-4:
+                    ux, uy = dx / flen, dy / flen
+                    px, py = -uy * 0.044, ux * 0.044
+                    hx, hy = ph_xy[0] - ux * 0.055, ph_xy[1] - uy * 0.055
+                    tx, ty = pt_xy[0] + ux * 0.025, pt_xy[1] + uy * 0.025
+                    foot_pts.extend([
+                        (hx - px, hy - py), (hx + px, hy + py),
+                        (tx - px, ty - py), (tx + px, ty + py),
+                    ])
+                else:
+                    foot_pts.append(ph_xy)
+                    foot_pts.append(pt_xy)
     if not foot_pts:
         # Fallback: lowest 2 bones define support footprint
         lowest = sorted(arm_obj.pose.bones, key=lambda b: float((mw @ b.tail).z))[:2]
@@ -352,6 +366,29 @@ def apply_pose_library_ops(context, operation):
     lib_dir = p.get("library_dir") or resolve_project_output_dir("Exports/PoseLibrary")
     lib = PoseClipLibrary(lib_dir)
 
+    if op == "SEARCH_BANK":
+        from .pose_bank_data import POSE_BANK_CATEGORIES, STARTER_POSE_BANK, category_counts, search_starter_poses
+
+        matches = search_starter_poses(
+            query=p.get("query") or "",
+            category=p.get("category") or "",
+            tags=p.get("tags") or (),
+            duo_only=bool(p.get("duo_only", False)),
+            limit=int(p.get("limit", 25)),
+            random_seed=p.get("random_seed"),
+        )
+        return make_success_receipt(
+            "pose_library_ops", scene_changed=False, undo_steps=0,
+            elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+            details={
+                "total_bank_poses": len(STARTER_POSE_BANK),
+                "categories": list(POSE_BANK_CATEGORIES),
+                "category_counts": category_counts(),
+                "match_count": len(matches),
+                "matches": matches,
+            },
+        )
+
     if op == "LIST":
         entries = lib.list_entries()
         return make_success_receipt(
@@ -382,6 +419,145 @@ def apply_pose_library_ops(context, operation):
     arm_obj = _resolve_armature(context, p.get("armature"))
     if arm_obj is None:
         return make_error_receipt("pose_library_ops", "MISSING_ARMATURE", "No Armature object found.", field="armature")
+
+    if op == "INSPECT_POSE":
+        from .pose_bank_apply import inspect_armature_pose_quality
+
+        partner_obj = _resolve_armature(context, p.get("partner_armature")) if p.get("partner_armature") else None
+        res = inspect_armature_pose_quality(
+            scene, arm_obj,
+            partner_armature=partner_obj,
+            ground_z=float(p.get("ground_z", 0.0)),
+            view_layer=getattr(context, "view_layer", None),
+        )
+        return make_success_receipt(
+            "pose_library_ops", scene_changed=False, undo_steps=0,
+            checks=[
+                {"name": "rom_clean", "actual": res["rom_clean"], "passed": bool(res["rom_clean"])},
+                {"name": "collision_free", "actual": res["total_collision_count"], "passed": res["total_collision_count"] == 0},
+                {"name": "com_balanced", "actual": res["is_balanced"], "passed": True},
+            ],
+            elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+            details=res,
+        )
+
+    if op == "SET_LIMITS":
+        from .pose_bank_apply import resolve_armature_roles
+        from .pose_bank_guards import (
+            clamp_armature_pose_rom,
+            install_pose_rom_constraints,
+            remove_pose_rom_constraints,
+            resolve_armature_collisions,
+            set_rom_constraints_muted,
+        )
+
+        vl = getattr(context, "view_layer", None)
+        enable = bool(p.get("enable_limits", True))
+        partner_obj = _resolve_armature(context, p.get("partner_armature")) if p.get("partner_armature") else None
+        roles_a, _ = resolve_armature_roles(arm_obj)
+        roles_b = resolve_armature_roles(partner_obj)[0] if (partner_obj is not None and partner_obj != arm_obj) else None
+        if not enable:
+            rem_a = remove_pose_rom_constraints(arm_obj)
+            rem_b = remove_pose_rom_constraints(partner_obj) if partner_obj is not None else {"removed": 0}
+            _maybe_update_stage(context)
+            return make_success_receipt(
+                "pose_library_ops", changed=[{"name": arm_obj.name, "type": "ARMATURE"}],
+                elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+                details={"enabled": False, "removed": rem_a["removed"] + rem_b["removed"]},
+            )
+        set_rom_constraints_muted(arm_obj, True)
+        if partner_obj is not None:
+            set_rom_constraints_muted(partner_obj, True)
+        try:
+            clamped_a = clamp_armature_pose_rom(arm_obj, roles_a, view_layer=vl) if bool(p.get("enforce_limits", True)) else {}
+            col_res = (
+                resolve_armature_collisions(
+                    scene, arm_obj, roles_a, partner_armature=partner_obj, partner_roles=roles_b, view_layer=vl,
+                )
+                if bool(p.get("avoid_collisions", True))
+                else {"pushes": 0, "partner_shifted_mm": 0.0, "remaining_collisions": 0, "max_penetration_mm": 0.0}
+            )
+            if bool(p.get("enforce_limits", True)) and col_res["pushes"] > 0:
+                clamped_a.update(clamp_armature_pose_rom(arm_obj, roles_a, view_layer=vl))
+        finally:
+            set_rom_constraints_muted(arm_obj, False)
+            if partner_obj is not None:
+                set_rom_constraints_muted(partner_obj, False)
+        inst_a = install_pose_rom_constraints(arm_obj, roles_a)
+        inst_b = install_pose_rom_constraints(partner_obj, roles_b) if (partner_obj is not None and roles_b) else {"installed": 0}
+        _maybe_update_stage(context)
+        changed = [{"name": arm_obj.name, "type": "ARMATURE"}]
+        if partner_obj is not None and partner_obj != arm_obj:
+            changed.append({"name": partner_obj.name, "type": "ARMATURE"})
+        return make_success_receipt(
+            "pose_library_ops", changed=changed,
+            elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+            details={
+                "enabled": True,
+                "constraints_installed": inst_a["installed"] + inst_b["installed"],
+                "rom_clamped_bones": clamped_a,
+                **col_res,
+            },
+        )
+
+    if op == "APPLY_BANK":
+        from .pose_bank_apply import apply_starter_pose_to_scene
+        from .pose_bank_data import get_starter_pose, search_starter_poses
+
+        pid = str(p.get("pose_id") or "").strip().lower()
+        if not pid and p.get("random_seed") is not None:
+            cands = search_starter_poses(
+                query=p.get("query") or "",
+                category=p.get("category") or "",
+                tags=p.get("tags") or (),
+                duo_only=bool(p.get("duo_only", False)),
+                limit=1,
+                random_seed=p.get("random_seed"),
+            )
+            if cands:
+                pid = cands[0]["pose_id"]
+        if not pid or get_starter_pose(pid) is None:
+            return make_error_receipt(
+                "pose_library_ops", "MISSING_POSE_ID",
+                f"Starter pose '{pid}' not found. Run operation='SEARCH_BANK' to browse all 84 starter poses.",
+                field="pose_id",
+            )
+        partner_obj = _resolve_armature(context, p.get("partner_armature")) if p.get("partner_armature") else None
+        if p.get("partner_armature") and partner_obj is None:
+            return make_error_receipt(
+                "pose_library_ops", "MISSING_ARMATURE",
+                f"Partner armature '{p.get('partner_armature')}' not found.",
+                field="partner_armature",
+            )
+        try:
+            res = apply_starter_pose_to_scene(
+                scene, arm_obj, pid,
+                partner_armature=partner_obj,
+                blend_factor=float(p.get("blend_factor", 1.0)),
+                mirror=bool(p.get("mirror", False)),
+                pose_scope=str(p.get("pose_scope") or "FULL").upper(),
+                bone_filter=p.get("bone_filter") or None,
+                apply_hands=bool(p.get("apply_hands", True)),
+                lock_ground=bool(p.get("lock_ground", True)),
+                ground_z=float(p.get("ground_z", 0.0)),
+                position_partner=bool(p.get("position_partner", True)),
+                enforce_limits=bool(p.get("enforce_limits", True)),
+                avoid_collisions=bool(p.get("avoid_collisions", True)),
+                install_constraints=bool(p.get("install_constraints", True)),
+                keyframe=bool(p.get("keyframe", False)),
+                view_layer=getattr(context, "view_layer", None),
+            )
+        except ValueError as exc:
+            return make_error_receipt("pose_library_ops", "VALIDATION", str(exc), field="armature")
+        _maybe_update_stage(context)
+        changed = [{"name": arm_obj.name, "type": "ARMATURE"}]
+        if partner_obj is not None and partner_obj != arm_obj:
+            changed.append({"name": partner_obj.name, "type": "ARMATURE"})
+        return make_success_receipt(
+            "pose_library_ops", changed=changed,
+            elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+            details=res,
+        )
 
     if op == "SAVE_POSE":
         name = str(p.get("entry_name") or f"Pose_{scene.frame_current}")

@@ -42,21 +42,44 @@ SNAP_FK_BTN = n_("Snap → FK")
 BAKE_IK_BTN = n_("Bake → IK")
 BAKE_FK_BTN = n_("Bake → FK")
 HIDE_INACTIVE_TOGGLE = n_("Hide Inactive IK Controls")
-ANTIPOP_SECTION = n_("Knee Anti-Pop (Soft IK)")
-ANTIPOP_THRESHOLD_LABEL = n_("Soft Knee Cushion")
-ANTIPOP_LEGS_LABEL = n_("Target Legs")
+ANTIPOP_SECTION = n_("Limb Anti-Pop (Soft IK)")
+ANTIPOP_THRESHOLD_LABEL = n_("Soft Reach Onset")
+ANTIPOP_LEGS_LABEL = n_("Target Limbs")
 ANTIPOP_MODE_LABEL = n_("Compensation Mode")
 ANTIPOP_MORE_SECTION = n_("More Options")
 ANTIPOP_CONTACT_LABEL = n_("Stance Detection")
 ANTIPOP_PIN_LABEL = n_("Range Ends")
 ANTIPOP_CHECK_BTN = n_("Check Knees")
+ANTIPOP_CHECK_ARMS_BTN = n_("Check Arms")
+ANTIPOP_CHECK_LIMBS_BTN = n_("Check Limbs")
 ANTIPOP_BTN = n_("Soften Knee Pop")
-ANTIPOP_PRESET_SOFT = n_("Soft · 94%")
-ANTIPOP_PRESET_BALANCED = n_("Balanced · 95.5%")
-ANTIPOP_PRESET_CRISP = n_("Crisp · 97%")
+ANTIPOP_BTN_ARMS = n_("Soften Elbow Pop")
+ANTIPOP_BTN_LIMBS = n_("Soften Limb Pop")
+ANTIPOP_PRESET_SOFT = "94%"
+ANTIPOP_PRESET_BALANCED = "95.5%"
+ANTIPOP_PRESET_CRISP = "97%"
+ANTIPOP_PRESET_SUBTLE = "98.5%"
 ANTIPOP_LEG_BOTH = n_("Both")
 ANTIPOP_LEG_LEFT = n_("Left")
 ANTIPOP_LEG_RIGHT = n_("Right")
+ANTIPOP_SCOPE_FMT = n_("{scope}")
+ANTIPOP_SCOPE_LEGS = n_("Legs")
+ANTIPOP_SCOPE_ARMS = n_("Arms")
+ANTIPOP_SCOPE_ALL = n_("All")
+ANTIPOP_LIVE_SOFT_ON_BTN = n_("Live Soft-IK: On")
+ANTIPOP_LIVE_SOFT_MIX_BTN = n_("Live Soft-IK: Mix")
+ANTIPOP_LIVE_SOFT_OFF_BTN = n_("Live Soft-IK: Off")
+ANTIPOP_LIVE_SOFT_REMOVE_BTN = n_("Remove Helpers")
+ANTIPOP_STRENGTH_LABEL = n_("Live Strength")
+ANTIPOP_HUD_ON_BTN = n_("Reach HUD: On")
+ANTIPOP_HUD_OFF_BTN = n_("Reach HUD: Off")
+CHIP_SOFT_IK = n_("Soft-IK")
+CHIP_HUD = n_("Reach HUD")
+CHIP_PIVOT = n_("Pivot: {name}")
+ANTIPOP_JITTER_LABEL = n_("Micro-Jitter Damping")
+ANTIPOP_JITTER_OFF = n_("Off")
+ANTIPOP_JITTER_MED = "35%"
+ANTIPOP_JITTER_HIGH = "70%"
 ANTIPOP_PIN_AUTO = n_("Auto Pin")
 ANTIPOP_PIN_LOCK = n_("Pin Ends")
 ANTIPOP_PIN_FREE = n_("Free Ends")
@@ -72,7 +95,7 @@ MASK_COLLECTION_LABEL = n_("Bone Collection Filter")
 MASK_LAYER_AUTO = n_("Auto (Top Override Layer)")
 MASK_COL_ALL = n_("Preset Only (All Collections)")
 APPLY_MASK_BTN = n_("Apply Bone Mask")
-TRAIL_SECTION = n_("3D Motion Trail, Speed Ghosts & Path Timing")
+TRAIL_SECTION = n_("Motion Trail, Ghosts, Timing & Ref Deck")
 TRAIL_TAB_TRAIL = n_("Trail")
 TRAIL_TAB_GHOSTS = n_("Ghosts")
 TRAIL_TAB_TIMING = n_("Timing")
@@ -162,6 +185,12 @@ ANTIPOP_LEG_CHOICES = (
     ("BOTH", n_("Both Legs")),
     ("LEFT", n_("Left Leg")),
     ("RIGHT", n_("Right Leg")),
+)
+
+ANTIPOP_LIMB_SCOPE_CHOICES = (
+    ("LEGS", n_("Legs Only")),
+    ("ARMS", n_("Arms Only")),
+    ("ALL", n_("Legs + Arms")),
 )
 
 ANTIPOP_MODE_CHOICES = (
@@ -286,14 +315,16 @@ EASE_CARD_CHOICES = (
     ("GRAVITY_ARC", n_("Dynamic · Gravity Arc (Apex Hang)")),
 )
 
-POSE_LIB_SECTION = n_("Pose Library, Physics & Rig/Cage")
-POSE_LIB_TAB_POSE = n_("Poses & CoM")
-POSE_LIB_TAB_JIGGLE = n_("Body Jiggle")
-POSE_LIB_TAB_RIG = n_("Rig & Cage")
+POSE_LIB_SECTION = n_("Poses, Jiggle, Rig & Traversal")
+POSE_LIB_TAB_POSE = n_("Poses")
+POSE_LIB_TAB_JIGGLE = n_("Jiggle")
+POSE_LIB_TAB_RIG = n_("Rig/Cage")
+POSE_LIB_TAB_PROC_MOTION = n_("Traversal")
 POSE_LIB_TAB_CHOICES = (
     ("POSE", POSE_LIB_TAB_POSE),
     ("JIGGLE", POSE_LIB_TAB_JIGGLE),
     ("RIG_SCULPT", POSE_LIB_TAB_RIG),
+    ("PROC_MOTION", POSE_LIB_TAB_PROC_MOTION),
 )
 RIG_STUDIO_PRESET_LABEL = n_("Rig Template")
 RIG_STUDIO_PRESET_CHOICES = (
@@ -318,6 +349,10 @@ SEQ_SYNC_VSE_BTN = n_("Sync VSE")
 RIG_STATUS_FMT = n_("Layers {rl} · Skin {sk} · Sculpts {sc} · Cache {cf}f{stale} · Shots {sh}")
 POSE_ENTRY_LABEL = n_("Saved Pose / Clip")
 POSE_NONE_LABEL = n_("No saved poses yet")
+STARTER_POSE_LABEL = n_("Starter 3D Pose Bank (84)")
+STARTER_POSE_APPLY_BTN = n_("Apply Starter")
+STARTER_POSE_MIRROR_BTN = n_("Mirror")
+STARTER_POSE_RANDOM_BTN = n_("Random")
 POSE_BLEND_LABEL = n_("Blend Strength")
 POSE_SAVE_BTN = n_("Save Pose")
 CLIP_SAVE_BTN = n_("Save Clip")
@@ -372,6 +407,20 @@ MOCAP_REC_START_BTN = n_("Record (3-2-1)")
 MOCAP_REC_STOP_BTN = n_("Stop & Bake")
 MOCAP_CHECK_BTN = n_("Check Take")
 MOCAP_FIX_BTN = n_("Clean & Repair")
+MOCAP_CLEAN_FACE_BTN = n_("Stabilize Face")
+MOCAP_FACE_TOGGLE_RAW_BTN = n_("Raw | Smooth")
+MOCAP_FACE_REVERT_BTN = n_("Revert Raw")
+MOCAP_FACE_SMOOTH_LABEL = n_("Face Stabilization")
+MOCAP_FACE_PRESET_CHOICES = (
+    ("LIGHT", n_("Subtle")),
+    ("ADAPTIVE", n_("Adaptive")),
+    ("STRONG", n_("Strong")),
+)
+MOCAP_FACE_STRENGTH_CHOICES = (
+    ("0.5", "50%"),
+    ("0.8", "80%"),
+    ("1.0", "100%"),
+)
 MOCAP_CONTACTS_BTN = n_("Pin Contacts")
 MOCAP_BALANCE_BTN = n_("XCoM Balance")
 MOCAP_LOOP_BTN = n_("Make Loop")
@@ -393,6 +442,8 @@ JIGGLE_PRESET_LABEL = n_("Feel Preset")
 JIGGLE_SUPPORT_LABEL = n_("Clothing Support")
 JIGGLE_AMOUNT_LABEL = n_("Amount")
 JIGGLE_MODE_LABEL = n_("Deform Mode")
+JIGGLE_CLOTH_FABRIC_LABEL = n_("Coupled Cloth Fabric")
+JIGGLE_FABRIC_ZONE_LABEL = n_("Fabric Stiffness Zones")
 JIGGLE_ADD_BTN = n_("Add Jiggle")
 JIGGLE_UPDATE_BTN = n_("Update")
 JIGGLE_BOUNCE_BTN = n_("Test Bounce")
@@ -431,6 +482,17 @@ JIGGLE_SUPPORT_CHOICES = (
 JIGGLE_MODE_CHOICES = (
     ("MESH", n_("Mesh Only (Safe)")),
     ("BONE", n_("Bones (Game Export)")),
+    ("COUPLED_IPC", n_("Cloth + Tissue (IPC)")),
+)
+JIGGLE_CLOTH_FABRIC_CHOICES = (
+    ("SILK_CHIFFON", n_("Silk")),
+    ("MEASURED_JERSEY", n_("Jersey")),
+    ("COTTON_POPLIN", n_("Cotton")),
+    ("HEAVY_DENIM", n_("Denim")),
+)
+JIGGLE_FABRIC_ZONE_CHOICES = (
+    ("UNIFORM", n_("Uniform")),
+    ("ANATOMICAL", n_("Anatomical")),
 )
 JIGGLE_AMOUNT_CHOICES = (
     ("0.35", n_("Subtle")),
@@ -479,6 +541,12 @@ class Snapshot:
     cache_stale: bool = False
     sequence_shot_count: int = 0
     pivot_session_count: int = 0
+    live_soft_ik_on: bool = False
+    live_soft_ik_state: str = "OFF"  # "OFF" | "ON" | "MIXED"
+    live_soft_ik_installed: bool = False
+    limb_hud_on: bool = False
+    bank_pivots: tuple = ()
+    active_bank_pivot: str = ""
     ref_deck_clip_count: int = 0
     ref_deck_open: bool = False
     ref_deck_board_name: str = "Main"
@@ -487,6 +555,7 @@ class Snapshot:
     ref_deck_grid: str = "2X2"
     ref_deck_opacity: float = 0.92
     ref_deck_selected_clip: tuple = ()
+    ref_deck_flip_h: bool = False
     video_capture_ready: bool = False
     video_setup_running: bool = False
     video_setup_failed: bool = False
@@ -508,6 +577,8 @@ class Snapshot:
     jiggle_glute: bool = True
     jiggle_loop: bool = False
     jiggle_asym: bool = True
+    jiggle_cloth_fabric: str = "SILK_CHIFFON"
+    jiggle_fabric_zone_mode: str = "UNIFORM"
     jiggle_anim_changed: bool = False
     jiggle_needs_check: bool = False
     jiggle_enabled_count: int = 0

@@ -177,11 +177,18 @@ def view_screen(object_names, others=(), most=8):
     if window is None or area is None or region is None or area.type != 'VIEW_3D' or region.type != 'WINDOW':
         return NOTHING
     from . import chat_launcher, library_overlay, session_rail, session_rail_place
+    import sys
     library = library_overlay.state_for(area).get("rects") or {}
     library = tuple(library[key] for key in ("panel", "pill") if library.get(key))[:1]
+    lesson_rects = ()
+    vg_mod = sys.modules.get(__package__ + ".learn_viewport_guide")
+    if vg_mod is not None and hasattr(vg_mod, "lesson_bar_rect"):
+        lrect = vg_mod.lesson_bar_rect(area, region)
+        if lrect is not None:
+            lesson_rects = (lrect,)
     clear = tuple(tuple(round(v / 8) * 8 for v in rect) for rect in
                   tuple(session_rail_place.pill_rects(window, area, region))
-                  + tuple(session_rail_place.corners(window, area, region)) + library)
+                  + tuple(session_rail_place.corners(window, area, region)) + library + lesson_rects)
     space = getattr(context, "space_data", None)
     rv3d = getattr(space, "region_3d", None)
     viewport = space if getattr(space, "type", None) == "VIEW_3D" else None

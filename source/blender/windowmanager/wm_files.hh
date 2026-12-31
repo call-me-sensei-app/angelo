@@ -13,6 +13,7 @@
 namespace blender {
 
 struct bContext;
+struct FileIdentity;
 struct Main;
 struct ReportList;
 struct wmFileReadPost_Params;
@@ -101,9 +102,15 @@ void wm_close_file_dialog(bContext *C,
 /** Angelo: whether ``filepath`` is a Restore's private working copy (under the state folder's
  * ``checkpoints``): never a document a person saves (wm_files.cc, "the document after a Restore"). */
 bool WM_angelo_recovery_copy(const char *filepath);
-/** Angelo: keep a restored document's unconfirmed Save question beside a recovery file
- * (auto-save, ``quit.blend``) just written from ``bmain``, or remove a stale one. */
-void WM_angelo_recovery_note_write(const Main *bmain, const char *recovery_filepath);
+/** Angelo: keep a restored document's unconfirmed Save question and private recovery document
+ * receipt for a recovery file (auto-save, ``quit.blend``) just written from ``bmain``, using the
+ * descriptor-backed ``written_identity`` captured by ``BLO_write_file``. */
+void WM_angelo_recovery_note_write(const Main *bmain,
+                                   const char *recovery_filepath,
+                                   const FileIdentity *written_identity = nullptr);
+/** Angelo: note whether exit wrote a fresh ``quit.blend`` so ``wm_autosave_delete`` never
+ * overwrites it with an older auto-save when Global Undo is disabled. */
+void WM_angelo_quit_written_note(bool written);
 /**
  * \return True if the dialog was created, the calling operator should return #OPERATOR_INTERFACE
  *         then.

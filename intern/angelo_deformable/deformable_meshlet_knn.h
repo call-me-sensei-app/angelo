@@ -295,6 +295,7 @@ inline void build_meshlet_knn_state(CoreState &st) {
   /* Build symmetric stitch adjacency so closing seams never fight VT/EE self-collision or DAT. */
   std::vector<std::vector<int32_t>> stitch_nbrs(V);
   for (int32_t si = 0; si < st.num_stitches; ++si) {
+    if (static_cast<size_t>(si) < st.stitch_scale.size() && st.stitch_scale[si] <= 1e-4f) continue;
     int32_t sa = st.stitches[si * 2 + 0], sb = st.stitches[si * 2 + 1];
     if (sa >= 0 && sa < V && sb >= 0 && sb < V && sa != sb) {
       stitch_nbrs[sa].push_back(sb);

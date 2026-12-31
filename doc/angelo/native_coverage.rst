@@ -291,7 +291,7 @@ Summary
      - Current
    * - Native typed
      - 30
-     - 160
+     - 169
    * - Native partial
      - 5
      - 56
@@ -507,9 +507,9 @@ Mesh editing
      - World-bounds alignment plus read-only cross-section loop/area and component-aware clearance verification.
    * - Anime and stylized production toolkit
      - Native typed
-     - ``anime_cel_shader``, ``anime_outline``, ``anime_face_normals``, ``anime_lineart``, ``anime_hair_strand``, ``anime_lighting``
-     - H ``test_native_w25_anime``; N ``test_blender_w25_anime``
-     - Blender 5.3 NPR/ColorRamp cel shaders, Cycles+EEVEE inverted-hull outlines, ellipsoidal face normals, GPv3 Line Art, tapered hair strands, and 3-point stylized lighting.
+     - ``anime_cel_shader``, ``anime_outline``, ``anime_face_normals``, ``anime_lineart``, ``anime_hair_strand``, ``anime_lighting``, ``stylized_hair_highlight``, ``anime_face_sdf_shader``
+     - H ``test_native_w25_anime``, ``test_native_v410_toumeikan_anime``; N ``test_blender_w25_anime``, ``test_blender_v410_toumeikan_anime``
+     - Blender 5.3 ``AngeloNPRStylized`` v2 cel & ``TOUMEIKAN`` translucent anime film shaders (soft pastel terminator, ridge-safe rim, backlit wrap, EEVEE Next = Cycles), Cycles+EEVEE inverted-hull outlines, Data Transfer & deformation-immune ``BONE_RADIAL`` Geometry Nodes normals (``Angelo_BoneRadialNormals_GN`` + ``angelo_smooth_normal``), ``TOUMEIKAN_POM`` parallax layered hair luster + bang-tip skin bleed, 3-elevation RGB Face SDF (R eye-level / G overhead / B under-lit), GPv3 Line Art, tapered hair strands, and 3-point stylized lighting.
    * - Procedural PBR shader preset library
      - Native typed
      - ``material_pbr_preset``
@@ -545,8 +545,8 @@ Mesh editing
    * - Garment Studio tailored pattern, 2D Pattern CAD graph & KES deformable physics workflow
      - Native typed
      - ``garment_pattern_graph``, ``garment_pattern_create``, ``garment_sew_drape``, ``garment_quad_finalize``, ``garment_trim_shade``, ``garment_stylized_folds``, ``garment_pattern_tools``, ``garment_flat_retopo``, ``garment_procedural_shell``, ``wrinkle_tension_maps``
-     - H ``test_native_garment_studio``, ``test_native_garment_pattern_retopo``, ``test_native_pattern_graph_editor``, ``test_native_wrinkle_maps``; N ``test_blender_garment_studio``, ``test_blender_garment_pattern_retopo``, ``test_blender_pattern_graph_gpu``, ``test_blender_deformable_gpu``, ``test_blender_wrinkle_maps``
-     - Declarative 2D Pattern Graph & interactive split-pane 2D Pattern CAD Editor (custom millimeter polygons, upward grainlines, internal stitch lines, named edge-segment seams, color-coded paired stitching, Point/Edge/Guide/Grid snapping, mannequin silhouette underlay, per-panel multi-fabric materials, elastic shrinkage, seam puckering, physical buttons, dynamic zippers, snapshots, and starter templates including 11-panel 2-fabric Pullover Hoodie), directional orthotropic + Kawabata (KES) non-linear Warp/Weft/Shear & Warp/Weft/Bias cloth physics on native Metal/CUDA/Accelerate/C++17, parametric all-quad blocks (13 blocks, 6 size charts, DXF-AAMA & SVG I/O), tailoring edits, 2D flat retopo, procedural body shells, bundled 113K learned optimizer, meshlet-kNN & DAT collision, plasticity/tearing, Live Drape, Peak/Valley fold sketch-cut, and Dynamic Wrinkle & Tension Maps.
+     - H ``test_native_garment_studio``, ``test_native_garment_pattern_retopo``, ``test_native_pattern_graph_editor``, ``test_native_wrinkle_maps``, ``test_native_v410_sewing_gather_folds``; N ``test_blender_garment_studio``, ``test_blender_garment_pattern_retopo``, ``test_blender_pattern_graph_gpu``, ``test_blender_deformable_gpu``, ``test_blender_wrinkle_maps``, ``test_blender_v410_sewing_gather_folds``
+     - Declarative 2D Pattern Graph & interactive split-pane 2D Pattern CAD Editor (custom millimeter polygons, upward grainlines, internal stitch lines, named edge-segment seams, color-coded paired stitching, Point/Edge/Guide/Grid snapping, mannequin silhouette underlay, per-panel multi-fabric materials, elastic shrinkage, intentional ``planned_ba_ratio`` gathering with gather-safe seam welding, seam puckering, physical buttons, dynamic zippers, snapshots, and starter templates including 11-panel 2-fabric Pullover Hoodie), directional orthotropic + Kawabata (KES) non-linear Warp/Weft/Shear & Warp/Weft/Bias cloth physics on native Metal/CUDA/Accelerate/C++17, parametric all-quad blocks (13 blocks, 6 size charts, DXF-AAMA & SVG I/O), tailoring edits, 2D flat retopo, procedural body shells with world-space sewing-driven gathered folds (``SEW_GATHER_FOLDS``: ``AUTO``/``SKIRT_GATHER``/``BRIDGE_RIMS``/``SURFACE_TUCKS``, ``seam_finish`` watertight ``BRIDGE_FACES``/``KEEP_THREADS``/``REMOVE``, ``angelo_sew_thread`` tagging, ``Gather & Sew`` card section & Stage for Live Drape), unilateral tension-only ramped loose-edge sewing in Live Drape & ``deformable_physics_sim`` (``has_floor="AUTO"``, ``loose_edge_filter``), bundled 113K learned optimizer, meshlet-kNN & DAT collision, plasticity/tearing, Live Drape, Peak/Valley fold sketch-cut, and Dynamic Wrinkle & Tension Maps.
    * - Jewelry Studio millimeter CAD, gems, settings & casting preflight
      - Native typed
      - ``jewelry_ring_build``, ``jewelry_gem_build``, ``jewelry_setting_build``, ``jewelry_preflight``
@@ -587,11 +587,11 @@ Mesh editing
      - ``volume_sdf_build``, ``parametric_array_build``, ``uv_real_world_scale``
      - H ``test_native_volume_array``; N ``test_blender_volume_array``
      - Live non-destructive Geometry-Nodes/OpenVDB multi-operand Volume Builder SDF CSG with smooth & dilate/erode (manifold Boolean fallback), live ``InstanceOnPoints`` & baked Grid/Radial/Spline/Phyllotaxis parametric arrays, exact 1:1 Real-World Map Size UV island rescaling (with automatic metric box UV projection), and parent-local plane-locked 2.5D snapping.
-   * - Native Metal/CPU/CUDA ``meshlet-knn`` deformable collision
+   * - Native Metal/CPU/CUDA ``meshlet-knn`` & Exact IPC deformable collision, Finite-Cell soft bodies & modifier baking
      - Native typed
      - ``deformable_physics_sim``
-     - H ``test_native_meshlet_knn``; N ``test_blender_deformable_gpu``
-     - Spatio-temporal 32-face/32-vertex Morton-ordered meshlets, FP16 SuperBox32/MeshletBox32 BVH, CFL-gated ``s=6`` temporal reuse, topological 2-ring crease exclusion, ``K=4`` VT/EE candidate selection, and Metal indirect GPU dispatch.
+     - H ``test_native_meshlet_knn``, ``test_native_v410_ipc_physics``; N ``test_blender_deformable_gpu``, ``test_blender_v410_ipc_physics``
+     - Spatio-temporal 32-face/32-vertex Morton-ordered meshlets, FP16 SuperBox32/MeshletBox32 BVH, CFL-gated ``s=6`` temporal reuse, topological 2-ring crease exclusion, ``K=4`` VT/EE candidate selection, and Metal indirect GPU dispatch, plus native C++20/Metal/CUDA Exact IPC CCD + Newton barrier cloth, Finite-Cell volumetric soft bodies (closed or open-hole meshes), closed-shell ideal-gas inflatables, sharp-edge N/m tearing, read-only ``INSPECT_IPC``, and drop-in Blender Cloth/Soft Body ``.bphys`` modifier baking (``BAKE_MODIFIER`` / ``MODIFIER_CACHE`` / ``angelo.ipc_bake_modifier``).
    * - Layered, non-destructive 3D PBR texture painting & painterly brush engine
      - Native typed
      - ``pbr_paint_layer``
@@ -617,26 +617,26 @@ Mesh editing
      - ``skin_voxel_bind``, ``skin_weight_layer``, ``playback_cache_manage``
      - H ``test_native_skin_voxel``; N ``test_blender_skin_voxel``
      - Solid interior voxelization + BVH barrier-checked Multi-Source Dijkstra geodesic heat binding (zero cross-gap bleed), non-destructive Skin Weight Layers with L/R X-mirror & Mute/Solo baking, timeline Cached Playback warming, and headless server ``GEODESIC_VOXEL`` rig export integration.
-   * - Unified multi-physics solver & material-aware fracture (v2.7.0)
+   * - Unified multi-physics solver & material-aware fracture (v2.7.0 / v4.1.0 Exact IPC)
      - Native typed
      - ``multiphysics_coupled_sim``, ``material_fracture_sim``
-     - H ``test_native_v27_tracks``; N ``test_blender_v27_physics_char``
-     - Coupled cloth (with strain-based edge tearing), XPBD hair/rope strands, soft bodies & 6-DOF rigid bodies with two-way impulses and cited SI material constants, plus anisotropic wood/radial-glass/concrete Voronoi destruction with glue stress bond networks, interior UVs, and ground collisions.
-   * - Local neural deformers, hair/feather grooming, mesh-to-hair & non-humanoid creature rigs (v2.7.0 / v3.0.0)
+     - H ``test_native_v27_tracks``, ``test_native_v410_ipc_physics``; N ``test_blender_v27_physics_char``, ``test_blender_v410_ipc_physics``
+     - Coupled cloth (with strain-based edge tearing & multi-zone ``fabric_zones``), XPBD hair/rope strands, soft bodies & 6-DOF rigid bodies with two-way impulses and cited SI material constants (plus ``solver_mode="IPC_EXACT"`` two-way zero-self-intersection cloth + volumetric Finite-Cell soft bodies + ideal-gas inflatables + animated rigged ``armature`` soft-tissue coupling & gap/cushioning telemetry across Metal/CUDA/CPU), plus anisotropic wood/radial-glass/concrete Voronoi destruction with glue stress bond networks, interior UVs, and ground collisions.
+   * - Local neural deformers, hair/feather grooming, native volumetric mesh-to-hair & non-humanoid creature rigs (v2.7.0 / v4.1.0)
      - Native typed
-     - ``neural_deformer_ops``, ``groom_stack_ops``, ``mesh_to_hair_groom``, ``creature_rig_locomotion``
-     - H ``test_native_v27_tracks``, ``test_native_mesh_to_hair``; N ``test_blender_v27_physics_char``, ``test_blender_mesh_to_hair``
-     - Real-time SVD+RBF-MLP neural pose deformer trained from simulated cloth/tissue poses with portable JSON weight export, layered hair/fur/feather grooming (parting, clump, curl, frizz, cut masks, coupled XPBD dynamics), Mesh-to-Hair conversion from sculpted or chroma-keyed Tripo mannequin GLBs into native Blender 5.3 Hair Curves or UV-mapped Hair Cards (growth-zone extraction, geodesic macro-locks, bust collision push-out, despilled Principled Hair BSDF), and quadruped/arachnid/hexapod/winged/serpentine auto-rigging with BVH terrain-adapting walk cycles.
+     - ``neural_deformer_ops``, ``groom_stack_ops``, ``mesh_to_hair_groom``, ``creature_rig_locomotion``, ``create_hair_cards`` (``card_style``)
+     - H ``test_native_v27_tracks``, ``test_native_mesh_to_hair``, ``test_native_v410_anyhair_groom``; N ``test_blender_v27_physics_char``, ``test_blender_mesh_to_hair``, ``test_blender_v410_anyhair_groom``
+     - Real-time SVD+RBF-MLP neural pose deformer, layered hair/fur/feather grooming, cross-platform C++20 native volumetric Mesh-to-Hair head/beard solver (``bf_intern_angelo_anyhair``, up to 64k curves with UV scalp binding & Hair Dynamics compatibility) + chroma-key Tripo pipeline, Hair Cards v2 (VRoid opaque 3D ``ANIME_BLADES`` & MetaHuman ``REALISTIC_LAYERS`` alpha strips + Realistic Curves-to-Anime-Blades conversion), Prefab Quad Scalp (``angelo.fit_prefab_scalp``), 5 um adaptive cubic UE5 Groom ``.abc`` & Maya XGen export (``angelo.export_groom_xgen``), and quadruped/arachnid/hexapod/winged/serpentine auto-rigging.
    * - Hydraulic terrain erosion, NavMesh crowds, sculpt layers, seamless textures, AST math nodes & CAD import (v2.7.0)
      - Native typed
      - ``terrain_erosion_sim``, ``crowd_navmesh_sim``, ``sculpt_layer_ops``, ``proc_texture_graph``, ``geonodes_math_expr``, ``attribute_visualizer``, ``cad_import_ops``
      - H ``test_native_v27_tracks``; N ``test_blender_v27_world_cad``
      - Shallow-water flux hydraulic + talus thermal erosion generating Flow/Cliff/Sediment masks, NavMesh A* + RVO pedestrian crowds, non-destructive sculpt layers (strength/mask/mute/solo), 4D-torus seamless tileable textures, safe AST-compiled Geometry Nodes math expressions, live Viridis/Turbo/Inferno heatmap & arrow overlays, and native STEP/IGES/DXF/OpenNURBS CAD import with live 3-axis caliper dimensions.
-   * - Sparse 3D smoke/fire, incompressible PBF liquid & Universal-Field particles (v3.0.0)
+   * - Sparse 3D smoke/fire, PBF & Sparse GPU APIC liquids, surface bubbles & Universal-Field particles (v3.0.0 / v4.1.0)
      - Native typed
      - ``fluid_smoke_fire_sim``, ``fluid_liquid_sim``, ``field_particle_sim``
-     - H ``test_native_v30_tracks``; N ``test_blender_v30_fluids_usd``
-     - Semi-Lagrangian Navier-Stokes + vorticity confinement + Jacobi pressure projection + combustion into sparse ``PointsToVolume`` with ``Principled Volume`` blackbody shading, coupled PBF/SPH liquid with ``VolumeToMesh`` surface meshing, and Universal-Field-driven particle trajectories with collider bouncing.
+     - H ``test_native_v30_tracks``, ``test_native_v410_apic_fluid``; N ``test_blender_v30_fluids_usd``, ``test_blender_v410_apic_fluid``
+     - Semi-Lagrangian & GPU BFECC/MacCormack Navier-Stokes + vorticity confinement + pressure projection into sparse OpenVDB / ``PointsToVolume`` with ``Principled Volume`` shading (blackbody fire or soft white steam), legacy PBF/SPH + v4.1.0 cross-platform Metal/CUDA/HIP + parallel CPU Sparse 8×8×8-Tiled GPU APIC liquids (up to 5M particles, GPU SSOR-PCG / CPU MGPCG coupled capillary surface tension, continuous pour inflow, union mesh/lathe SDF colliders, zero-lag watertight Marching Cubes animated ``.usdc`` with USD velocities + GN pool smoothing, preset-first Espresso/Water/Honey/Milk/Champagne + Draft..Hero tiers, same-program ``$alias`` chaining, read-only ``INSPECT_APIC``), outward-normal 3-part Fresnel surface bubbles (``fluid_whitewater_sim`` ``SURFACE_BUBBLES``), and Universal-Field-driven particle trajectories with collider bouncing.
    * - Live OpenUSD stage authoring, batch pipeline flows & live engine procedural assets (v3.0.0)
      - Native typed
      - ``usd_stage_edit``, ``batch_pipeline_flow``, ``engine_asset_link``
@@ -687,11 +687,11 @@ Mesh editing
      - ``bone_constraint_manage``, ``ik_setup``, ``bones_from_data``, ``skin_bind``, ``weights_op``, ``driver_set``, ``keyframes_set``
      - H ``test_native_v330_coverage``
      - All 29 PoseBone constraints, IK chain setup, declarative skeleton construction, skin binding, vertex weight ops, safe simple-expression/native drivers and Blender 5.3 channelbag bulk/expr keyframes.
-   * - Modifier inputs, node graph patching, PBR setup, images, attributes, rigid bodies, GP draw & scene hygiene (v3.3.0)
+   * - Modifier inputs, node graph patching, PBR setup, images, attributes, rigid bodies, GP draw & scene hygiene (v3.3.0 / v4.1.0)
      - Native typed
      - ``modifier_input_set``, ``node_graph_patch``, ``material_pbr_setup``, ``image_manage``, ``attribute_fill``, ``rigidbody_setup``, ``gp_draw``, ``scene_hygiene_ops``
-     - H ``test_native_v330_coverage``
-     - GN modifier socket inputs (Blender 5.3.1 aware), provenance-free node graph patching across Material/World/Light/Geometry/Compositor, unified PBR setup, workspace-sandboxed image ops, attribute fills, rigid-body setup, Data-API Grease Pencil strokes and scene hygiene (dry_run orphan purge, data transfer, bulk set, collections, world, view-layer passes, blend append/link).
+     - H ``test_native_v330_coverage``, ``test_native_v410_node_auto_layout``; N ``test_blender_v410_node_auto_layout``
+     - GN modifier socket inputs (Blender 5.3.1 aware), provenance-free node graph patching across Material/World/Light/Geometry/Compositor (5.3 ``compositor_effects`` stack) with v4.1.0 default anchor-aware left-to-right non-overlapping auto-layout (``auto_layout=true`` default + non-creating ``op="layout"`` + structured ``layout`` readback, synchronously active inside each Undo step across ``material_pbr_setup``, ``material_pbr_preset`` incl. Matsynth, ``shader_nodes``, ``geometry_nodes``, ``WORLD_SETUP``, ``world_configure``, ``node_edit`` rigid sub-block placement, ``angelo_execute_python`` lazy ``ScriptPass``, studio programs/cards, and native Node Editors via ``angelo.node_graph_arrange``), unified PBR setup, workspace-sandboxed image ops, attribute fills, rigid-body setup, Data-API Grease Pencil strokes and scene hygiene (dry_run orphan purge, data transfer, bulk set, collections, world, view-layer passes, blend append/link).
 
    * - Scene checkpoints, snapshot verification and action search
      - Native typed
@@ -713,11 +713,11 @@ Mesh editing
      - ``mpm_continuum_sim``, ``wedge_dependency_graph``, ``digital_asset_package``, ``edit_poly_stack``, ``modular_rail_sweep``, ``frustum_scatter``, ``anim_polish_ops``
      - N ``test_blender_v300_pro_dcc``
      - Simulate materials, compare parameter variations, package assets, model and scatter geometry, and refine animation.
-   * - 2.5D Layered Puppet, Hybrid Head & Camera-Driven 2D-Look Anime (v4.0.0)
+   * - 2.5D Layered Puppet, Hybrid Head, 2D-Look Anime, Wide-Angle Camera Flattening & Through-Bangs (v4.0.0 / v4.1.0)
      - Native typed
      - ``puppet_25d_ops``
-     - H ``test_native_v400_puppet_25d``; N ``test_blender_v400_puppet_25d_e2e``
-     - Pure-Python Unicode layered ``.psd`` reader/writer, single-image semantic decomposition with border-safe keying & harmonic inpainting, concentric curved Z-stratified 2.5D cutout puppets with dynamic sclera-anchored eye-iris clipping, Head-Turn FFD + 14 core ARKit-named expression shape keys, spring hair bones, upright 2.5D-head-on-3D-body attachment with neck collar & glTF-excluded shadow proxy, and full-360° pose-aware C Simple Expression 2D-look cheats on 3D anime heads (+ Unity/Godot/Three.js/Unreal scripts).
+     - H ``test_native_v400_puppet_25d``, ``test_native_v410_camera_flatten``, ``test_native_v410_toumeikan_anime``; N ``test_blender_v400_puppet_25d_e2e``, ``test_blender_v410_camera_flatten``, ``test_blender_v410_toumeikan_anime``
+     - Pure-Python Unicode layered ``.psd`` reader/writer, single-image semantic decomposition with border-safe keying & harmonic inpainting, concentric curved Z-stratified 2.5D cutout puppets with dynamic sclera-anchored eye-iris clipping, Head-Turn FFD + 14 core ARKit-named expression shape keys, spring hair bones, upright 2.5D-head-on-3D-body attachment with neck collar & glTF-excluded shadow proxy, full-360° pose-aware C Simple Expression 2D-look cheats on 3D anime heads, v4.1.0 Guilty Gear-style dynamic 360° Camera-Axis Perspective Flattening (compiled ``Angelo_CameraFlatten_GN`` with live Active Camera Auto-FOV telephoto equivalence, multi-mesh Head+Hair lockstep, editable ``Angelo_CamFlatten_Mask`` vertex groups, ``0.0``-drift ``CORNER`` normal preservation, instant Before/After toggle, and MIT Unity/UE5/Godot/Three.js vertex shaders), and v4.1.0 Through-Bangs Eye/Lash/Brow Transparency (compiled ``Angelo_ThroughBangs_GN`` raycast along active camera ray with ``0.0 px`` shift, profile angle fade, shadowless EEVEE Next = Cycles overlay, Before/After toggle, and MIT Unity URP/UE5/Godot 4/Three.js shaders).
    * - Modular Procedural Rig, Layered Skinning, Shot Sculpt & Live Cage Streaming (v4.0.0)
      - Native typed
      - ``rig_anim_studio_ops``
@@ -733,11 +733,11 @@ Mesh editing
      - ``weathering_ops``, ``decal_place(projection='CONFORM')`` (+ ``bpy.ops.angelo.decal_edit`` / ``decal_inspect``)
      - H ``test_native_v400_decals_weathering``, ``test_native_decal_wrap``; N ``test_blender_v400_decals_weathering_e2e``, ``test_blender_decal_wrap``
      - EEVEE/Cycles-identical Geometry Nodes weathering masks (``angelo_w_*``: ground, proximity, hemisphere-raycast crevice, edge wear, slope, drip, rest) with 3-tier low-poly resolution, shared-material-safe lossless Principled BSDF splice, ``SCATTER_AROUND`` & masked ``GROW_AROUND`` ivy, non-manifold ``SHELL_DECAY`` dents & rust holes, 4-channel mask-atlas ``BAKE``, and cross-platform C++-accelerated isometric surface-unfolding Conform decals with 2D Procrustes relaxation, oriented double-sided sheet handling, smooth placement normals, WYSIWYG hover preview, deformation-safe per-corner Facing Fade, per-decal Roughness & Normal Strength, live stretch diagnostics, and synchronous ``decal_edit`` / ``decal_inspect``.
-   * - Motion Video Reference Deck, Live Multi-Pivot & Offset-Layer Anti-Pop (v4.0.0)
+   * - Motion Video Reference Deck, Live Soft-IK, Pose Multi-Pivot Bank & Limb Anti-Pop v2 (v4.0.0 / v4.1.0)
      - Native typed
-     - ``motion_ref_deck_ops``
-     - H ``test_native_v400_motion_pivot_ref``; N ``test_blender_v400_motion_pivot_ref_e2e``
-     - Cross-platform (macOS/Windows/Linux) multi-clip video/image reference grid (``_bpy._angelo_movie`` GIL-free decoder + Image fallback), timeline/independent sync, H/V flip, zoom/pan, frame-bound onion-skin draw-over, passive 2D GPU overlay, headless ``CONTACT_SHEET`` / ``EXPORT_FRAMES``, plus Live Multi-Pivot chains on ``anim_motion_tools`` (``MULTI_PIVOT_APPLY``/``INSPECT``) and non-destructive ``OFFSET_LAYER`` / ``KEYFRAMES_ONLY`` / ``CURRENT_FRAME`` modes on ``anim_leg_antipop``.
+     - ``motion_ref_deck_ops``, ``anim_leg_antipop``, ``anim_motion_tools``
+     - H ``test_native_v400_motion_pivot_ref``, ``test_native_v410_animator_handkey``; N ``test_blender_v400_motion_pivot_ref_e2e``, ``test_blender_v410_animator_handkey_e2e``
+     - Cross-platform (macOS/Windows/Linux) multi-clip video/image reference grid (``_bpy._angelo_movie`` GIL-free decoder + Image fallback), timeline/independent sync, interactive A-B scrub strip & hover hotkeys, Rec.709 GPU/CPU grayscale, composition/plumb guides, H/V flip, zoom/pan, frame-bound onion-skin draw-over + ``TEXT`` beat notes, headless ``CONTACT_SHEET`` / ``EXPORT_FRAMES``; Pose-Mode persistent Pivot Bank (``PIVOT_BANK_*`` + mesh-aware foot presets + ``SPARSE_FIT`` minimal-key bake) & Live Multi-Pivot chains on ``anim_motion_tools``; and C-driver Live Rig Soft-IK (``LIVE_SOFT_IK_*``, zero Python handlers, scale-invariant), Limb Extension HUD, ``limb_scope=LEGS|ARMS|ALL``, mid-clip IK/FK auto-segmentation, gated ``jitter_damp``, and ``OFFSET_LAYER`` / ``KEYFRAMES_ONLY`` / ``CURRENT_FRAME`` modes on ``anim_leg_antipop``.
    * - Real-Time Cornea & Eye Studio (v4.0.0)
      - Native typed
      - ``cornea_eye_ops``
@@ -752,7 +752,7 @@ Mesh editing
      - Native typed
      - ``body_jiggle_ops``
      - H ``test_native_v400_body_jiggle``; N ``test_blender_v400_body_jiggle_e2e``
-     - Cross-platform anatomical breast & glute secondary motion (zero per-frame Python): exact closed-form damped harmonic oscillator with exact loop closure, Mesh mode compiled Geometry Nodes local-frame deformer (180°-safe, garment lockstep, zero rig edits), Bone mode reusing Rigify/VRM/VRoid/MMD/DAZ/CC4 bones or injecting zero-drift leaf bones into Blender 5.3 ``Action.layers`` ``OFFSET`` layer, interactive 3D ellipsoid region editor + heatmap, non-destructive Test Bounce preview, Flesh modifier coexistence, and double-apply-guarded VRM 1.0, VRChat PhysBone, Godot 4.6+, and experimental Unreal 5 exports.
+     - Cross-platform anatomical breast & glute secondary motion (zero per-frame Python): anisotropic piecewise asymmetric damped oscillator with exact loop closure and multi-axis volume-preserving squash-and-stretch, Mesh mode compiled Geometry Nodes local-frame deformer (180°-safe, fitted garment lockstep, zero rig edits), Bone mode reusing Rigify/VRM/VRoid/MMD/DAZ/CC4 bones or injecting zero-drift rigid-cluster leaf bones into Blender 5.3 ``Action.layers`` ``OFFSET`` layer, ``COUPLED_IPC`` two-way Exact IPC frictional cloth <-> volumetric ``FLESH_TISSUE`` mode (loose neckline draping, multi-zone ``fabric_of`` stiffness, side/center gap & cushioning metrics on Metal/CUDA/CPU), interactive 3D ellipsoid region editor + heatmap, non-destructive Test Bounce preview, Flesh modifier coexistence, and double-apply-guarded VRM 1.0, VRChat PhysBone, Godot 4.6+, and experimental Unreal 5 exports.
    * - Compact ``.blend`` & Reversible ``.angelo`` Scene / Bundle Codec (v4.0.0)
      - Native typed
      - ``blend_compact_ops``
@@ -778,6 +778,46 @@ Mesh editing
      - ``painterly_studio_ops``
      - H ``test_native_v400_painterly``; N ``test_blender_v400_painterly_e2e``
      - Cross-platform Rest-Bound Stroke Shell (zero external weights, exact EEVEE 5.3 & Cycles parity): deterministic SplitMix64 + 2-RoSy multi-pass 3-point brush ribbons (Underpaint, Base, Fill, Lichen, Moss, Dabs, Flecks, Foliage) with clustered ridge overhangs, shared 16-tile procedural bristle atlas, self-validating barycentric + ``rest_position`` GN skinning, GN painted light + calibrated ``SCENE_LIT`` BSDF, opaque caustic painterly water, terminal Blender 5.3 Paper & Dry-Brush compositor effect (with shared ``compositor_stack`` coexistence), C Simple Expression noon-to-sunset relighting, and instant GLB / UV albedo export.
+   * - Procedural Humanoid Motion & Traversal Composer (v4.1.0)
+     - Native typed
+     - ``proc_motion_ops``
+     - H ``test_native_v410_procedural_motion``; N ``test_blender_v410_procedural_traversal``
+     - Pure-NumPy zero-download procedural humanoid locomotion & choreography across macOS, Windows, and Linux: exact-arrival curved waypoint paths with centripetal turn banking & foot-first world IK, scene-``BVHTree`` discrete stair tread snapping & riser-clearing swing arcs (with multi-elevation ``retarget_feet`` / ``motion_ik_contacts`` planting), 4-phase ballistic jumps validated via **Level Blockout** Player Metrics, chained ``COMPOSE_TRAVERSAL`` segments + **Traversal Critic** + ``Angelo_Step_*`` markers, 15 MIT full-body bank clips + props, timed gestures + 7 ARKit facial channels, and ``PhaseNetwork`` sparse in-betweening.
+   * - Composable Virtual Hairdressing Pipeline, Coupled 6-Group Hair Guide Cage & Closed-Loop Hair Matching (v4.1.0)
+     - Native typed
+     - ``hair_salon_ops`` (``COMPILE``/``PATCH_STEP``/``ZONE_DYE``/``BLOW_DRY`` + ``GUIDE_CAGE_INSPECT``/``BUILD``/``PATCH``/``RENDER_4VIEW``; plus ``stylized_hair_spec`` ``patch_ops`` & ``hair_turnaround_compare`` ``SEMANTIC_DIFF``/``LOCK_ID``)
+     - H ``test_native_v410_hair_salon``, ``test_native_v410_hair_guide_cage``, ``test_native_v410_hair_diff_patch``; N ``test_blender_v410_hair_guide_cage``
+     - Clean-room coupled 6-group anatomical hair guide cage (Bangs, Sideburns, Side L1/L2, Back L1/L2 — 37 color-coded guides with bounded mm/% coupling, C1 dome+neck curve-level overlap-order solver, root markers, baseline ghost overlay & 2x2 Front/Right/Back/Top orthographic 4-view sheet) integrated into the composable salon action graph (part, cut, perm/curl, blow-dry, tie, braid, bun, zone dye), compiled to quad-ribbon meshes + Hair Card Studio glTF recipes + optional spring bone chains, paired with calibrated ``cm²`` semantic turnaround diff, surgical single-lock in-place ``patch_ops``, and interactive 3D strand gizmo. Guide Cage inspection separates live counts, base geometry and saved Salon replay including twist and post-styling intersections.
+   * - Layered Realistic Snow & Winter Environment System (v4.1.0)
+     - Native typed
+     - ``snow_env_ops`` (plus native ``ShaderNodeTexAngeloSnow`` / ``ANGELO_SNOW_*`` & ``sky_ice_halo``)
+     - H ``test_native_v410_snow_env``, ``test_native_v410_matsynth_pbr``
+     - 12-layer winter environment studio combining optical native C++/BSL/Cycles/OSL ``ShaderNodeTexAngeloSnow`` (two-stream subsurface reach + rest-space chromatic crystal glints), 22-degree atmospheric ice halo + ``WHITEOUT`` sky, Aeolian snowdrifts/sastrugi/tree-wells, cross-platform 5-backend GPU/CPU dirty-tile snow tracks (Metal/CUDA/HIP/oneAPI/CPU), GN snow caps & ``WINTER_SNOWFALL`` weathering, and zero-bake Scene-Time GN snowfall/spindrift.
+   * - Game Level Design & Greybox Blockout Toolkit (v4.1.0)
+     - Native typed
+     - ``level_blockout_ops`` (plus ``angelo_measure`` ``TRAVERSAL``)
+     - H ``test_native_v410_level_blockout``
+     - 12 live parametric greybox shapes (Box, Stair, Ramp + auto collision proxy, Arch, Bridge, L-Room, Corridor, Cylinder, Wall, Doorway, Window, Platform), 3+1 Player Metric profiles with 6 traversal verdicts & parabolic jump-arc checks, auto-healing ``MANIFOLD`` Solid/Cutter/Room Booleans, EEVEE=Cycles triplanar metric grid shaders, viewport walkability/sightline overlays, and glTF ``extras.angelo_ld_marker`` export.
+   * - Dynamic Flex Folds & Stretch Shading (v4.1.0)
+     - Native typed
+     - ``flex_folds_ops``
+     - H ``test_native_v410_flex_folds``; N ``test_blender_v410_flex_folds``
+     - Clean-room zero-mesh-edit pose-driven clothing creases & sheer fabric stretching across macOS, Windows, and Linux: post-armature Geometry Nodes anisotropic strain + per-zone pure-C ``SWING_TWIST_Y`` drivers (zero UV hijacking), EEVEE Next = Cycles recessed ``PINCH_POINTS``/``ROLLS`` creases across 8 fabric/skin presets, ``DARKEN``/``MULTIPLY``/``REPLACE`` shadow blend + Sheen (legible on pure black fabric), opposite-side sheer-tights stretch translucency + denser bunched folds, 3D fold-zone gizmos, drawn crease strokes, non-destructive resting-wrinkle suppression, safe ``PREVIEW_BEND``, verbatim 1-click ``REMOVE``, and standalone MIT runtime shaders (VRChat Built-in + Editor-only UV2 C# helper, Unity URP, UE5, Godot 4, Three.js TSL, Quest baked maps).
+   * - Weighted Cinematic Camera Studio (v4.1.0)
+     - Native typed
+     - ``cine_camera_ops``
+     - H ``test_native_v410_cine_camera``; N ``test_blender_v410_cine_camera``
+     - Pure-NumPy cross-platform (macOS/Windows/Linux, zero external datasets/weights) 120 Hz weighted camera shot compiler & 96 Hz cinematography critic: 18 physical camera supports (LOCK, HEAD, SLIDER, DOLLY, PEDESTAL, JIB, CRANE, SHOULDER, HIP, STABILIZER, LOW_STABILIZER, TRINITY, GIMBAL, VEHICLE, ARM_CAR, DRONE, FPV banking, VIRTUAL) with 2nd-order sub-stepped spring compliance, gentle kerb elevation lift, mass scaling, cadence-coupled operator gait + footstep markers, mid-shot pass handoffs, shot-size framing (ECU..WIDE/OTS), C2 spatial-temporal paths with reversal auto-stops & holds, overshooting whip pans, diopter focus pulls, log-focal zooms, lagged ``TRAIL``/``FOLLOW``, 7 Cinema Lens Kits wired to **Camera Look** focus breathing, native Blender ``BVHTree`` swept wall collision (``set.touch``) + pan-stutter (``pan.stutter``) + frustum/CoC audit + verified bisection ``AUTO_FIX``, **Storyboard Previs** batch + multi-shot cut continuity audit (``cut.line``, ``cut.jump``, ``cut.eyeline``, ``cut.direction``), behind-the-scenes rig proxies, standalone ``BAKE_SHOT``, and lossless ``REMOVE_SHOT``.
+   * - Native VRM 1.0 / 0.x & VRMA Avatar Studio (v3.0.0 / v4.1.0)
+     - Native typed
+     - ``vrm_studio_ops``; ``asset_import``/``asset_export`` & ``angelo_import_file``/``angelo_export_file`` (VRM/VRM0/VRMA); ``angelo_engine_export``; ``vrm_create_humanoid``, ``import_vrm``, ``import_vrma``, ``export_vrm``, ``export_vrma``, ``vrm_bake_springs``, ``vrm_make_mtoon``, ``vrm_auto_setup``, ``vrm_validate``
+     - H ``test_native_vrm_export``, ``test_native_v320_roadmap``, ``test_native_v400_agent_discovery``; N ``test_blender_vrm_export``
+     - Cross-platform (macOS/Windows/Linux, zero third-party extensions) full VRM 1.0 / VRM 0.x / VRMA authoring loop with typed ``vrm_studio_ops`` and ``angelo://guides/vrm-vrma``: 1-click canonical 55-bone T-pose VRM Humanoid starter, single-source ``vrm_coords`` canonical VRM 1.0 space across import/gizmos/preview/bake/export, idempotent multi-ecosystem auto-mapping & ``vrm_addon_extension`` interop, transactional VRMA 1.0 import/export (Hermite ``CUBICSPLINE``, parent-scale preservation, rotated/Mixamo basis retargeting, expressions & LookAt, ``STASH``/``REPLACE``/``NEW_LAYER``), lossless VRM 0.x/1.0 MToon import & memory-first embedded texture hydration into reactive dual **EEVEE NPR (`AngeloNPRStylized`) / Cycles Toon** shaders (base tint, alpha cutout/blend, emissive, shading shift, UV anim, pure-Python PNG export), baseline-preserving Expression previews & Solo, cached X-ray 3D viewport gizmos with ``.blend`` persistence, shared ``ArmatureSpringDriver`` with humanoid-protected ``NEW_LAYER``/``REPLACE_RANGE`` baking, viewport drag-and-drop FileHandlers, live VTuber/MoCap sandbox, and binary GLB read-back verification.
+   * - 3D Pose Gallery (84 Single & Duo Poses), Control Ref Pack & Photo-to-Pose (v4.1.0)
+     - Native typed
+     - ``pose_library_ops``, ``ref_sandbox_stage``, ``ref_sandbox_pose``, ``ref_sandbox_look``, ``mocap_studio_ops`` (``PHOTO_TO_POSE``)
+     - H ``test_native_v410_pose_gallery``, ``test_native_ref_sandbox``; N ``test_blender_v410_pose_gallery``, ``test_blender_ref_sandbox``
+     - Cross-platform (macOS/Windows/Linux, pure-NumPy, zero external downloads for Starter Bank & Ref Packs) 84-pose biomechanical 3D Starter Pose Bank (72 single across 9 categories + 12 Duo pairs with ``<= 0.5 mm`` hand clasps, 0 intra-body & 0 14×14 Duo cross-actor collisions, runtime target-mesh capsule + ``BVHTree`` limb push-out & bulky-Duo separation, AAOS ROM clamping, live toggleable ``Angelo_PoseROM`` ``LIMIT_ROTATION``/IK constraints via ``SET_LIMITS``, contrapposto balance, automatic finger posing, mirror/blend, cross-rig A/T-pose alignment, evaluated-mesh floor locking, read-only ``SEARCH_BANK`` / ``INSPECT_POSE``), Reference Studio ``POSES`` full-body sculpted Female/Male/Duo mannequins + EEVEE=Cycles linear ``DEPTH`` shading + ``THREE_QUARTER``/``SIDE`` views + ``PASS_PACK``/``MULTI_ANGLE_PACK`` + ``pose_pack_manifest.json``, bundled ``pose_my_character`` Media Studio Flow, and single-image ``mocap_studio_ops`` ``PHOTO_TO_POSE`` + Photo Drop ``POSE_RIG`` (with runtime ROM clamping, collision push-out, live joint limits, and offline single-frame keypoints JSON support).
 
 Modifiers
 =========
@@ -1749,6 +1789,11 @@ Physics, particles and hair
      - ``modifier_add``, ``modifier_configure`` (generic, nested ``settings.*`` paths)
      - H ``test_native_generic_settings``; N ``test_blender_generic_settings``
      - Settings only; point caches (disk caching, file paths) are denied. Baking is a background job (``BAKE_PHYSICS``, ``long_jobs.rst``) that leaves baked caches as they are. Simulated results depend on the frame.
+   * - Exact IPC cloth, volumetric Finite-Cell soft bodies, ideal-gas inflatables, drop-in Cloth/Soft Body modifier baking & direct banded O(N) Cosserat rod hair
+     - Native typed
+     - ``deformable_physics_sim`` (``solver_mode="IPC_EXACT"`` / ``BAKE_MODIFIER`` / ``INSPECT_IPC``), ``multiphysics_coupled_sim``, ``hair_dynamics_sim`` (``BAKE_COSSERAT``)
+     - H ``test_native_v410_ipc_physics``; N ``test_blender_v410_ipc_physics``
+     - Native C++20/Metal/CUDA Exact IPC solver inside ``bf_intern_angelo_deformable`` across macOS (Metal GPU + CPU; Cosserat hair CPU SIMD), Windows (CUDA + CPU), and Linux (CUDA + CPU): CCD + log-barrier cloth, Finite-Cell volumetric soft bodies (closed or open-hole meshes), ideal-gas inflatables, sharp-edge N/m tearing with materialized split topology, drop-in ``.bphys`` modifier cache baking (``angelo.ipc_bake_modifier``, ``angelo.ipc_free_cache``, ``angelo.ipc_restore_cache``, ``angelo.ipc_inspect_mesh``), two-way cloth + soft-body coupling, and Cosserat rod hair across ``CURVES``, ``CURVE``, and Particle Hair ``MESH`` (``angelo.hair_dynamics_cosserat_bake``, ``angelo.hair_dynamics_cosserat_reset``).
    * - Force fields (wind, vortex, force, turbulence... strength, falloff, shape)
      - Native partial
      - ``property_set`` (``field.*``), ``operator_run`` (``object.forcefield_toggle``)
@@ -2048,16 +2093,16 @@ estimates.
      - 2,748 (about 1,424)
    * - Claude appended instructions
      - 8,875
-     - 41,679
+     - 41,971
    * - Codex dynamic tools
      - 134,781 (about 69,840)
-     - 106,499 (about 55,181)
+     - 106,871 (about 55,374)
    * - Codex instructions
      - 13,077
-     - 14,866
+     - 15,018
    * - Action kinds: core, deferred
      - 7, 16
-     - 7, 312
+     - 7, 319
 
 **What a deferred kind costs.** A deferred kind or check adds only its name to
 the always-sent schemas (about 15 bytes on each side for one name, for example
@@ -3208,17 +3253,26 @@ Known limitations
   ``IMPORT``, ``VIDEO`` in isolated 3-OS ``video_capture`` runtime with MediaPipe
   Pose/Hands, GLR-Small 729-pt OpenXR-68/gaze/tongue, convex Audaspace audio fusion,
   optional green GNM Body preview mannequin, single-standard face routing &
-  deterministic VRM SpringBone baking, ``TRIANGULATE`` with self-calibrating multi-camera
+  deterministic VRM SpringBone baking, ``PHOTO_TO_POSE`` (single still image or offline
+  single-frame keypoints JSON -> editable 3D body + 42-joint hand pose + floor grounding),
+  ``TRIANGULATE`` with self-calibrating multi-camera
   multi-person TTO & read-only ``diagnose=True``, ``RETARGET``, ``CALIBRATE``,
-  ``CLEAN``, ``CONTACTS``, ``BALANCE``, ``PROPS``, ``INTERACT``, ``LOOP``,
+  ``CLEAN`` (with blink-safe zero-phase adaptive facial & Quaternion/Euler eye-bone stabilization via ``FACE_ADAPTIVE`` / ``REVERT_FACE`` / ``include_face=True`` across Shape Keys, Control Boards & multi-mesh VRM), ``CONTACTS``, ``BALANCE``, ``PROPS``, ``INTERACT``, ``LOOP``,
   ``MIRROR``, ``LAYER``, ``VCAM``, ``BATCH``, ``JOB`` via ``JobManager``, ``LIVE``) run natively
   across macOS, Windows and Linux; live hardware capture and on-demand pack grants (``camera``,
   ``udp_listen``, ``lan_server``, ``model_download``, ``remote_upload``) always require an explicit
   user click in the Angelo UI.
 * Realistic Human Head & GNM Body v4.0 operations (``gnm_head_studio``: ``PACK_STATUS``,
   ``DOWNLOAD_PACK``, ``GENERATE_HEAD``, ``GENERATE_BODY``, ``UPDATE_IDENTITY``, ``UPDATE_BODY``,
-  ``SET_EXPRESSION``, ``BRIDGE_OPENXR_ARKIT``, ``STITCH_NECK_SEAM``, ``PHOTO_TO_HEAD``,
-  ``VIDEO_FACE_CAPTURE``) run natively across macOS, Windows and Linux with pure-NumPy
+  ``SET_EXPRESSION``, ``BRIDGE_OPENXR_ARKIT``, ``STITCH_NECK_SEAM``, ``PHOTO_TO_HEAD`` [1–5 photo
+  multi-view Schur-complement fit + expression neutralization + auto 4-map skin PBR],
+  ``BAKE_SKIN_PBR`` [Base Color / tri-planar Normal / zoned Roughness / glTF AO on UDIM 1001],
+  ``EDIT_SLIDERS_MM`` [31 millimeter sliders + 10 unilateral ``_left``/``_right`` + ``keep_sliders``
+  decoupling + versioned snapshots], ``LIST_SLIDERS`` [read-only], ``HISTORY_REVERT``,
+  ``INSPECT_HEAD`` [read-only incl. ``face_animation`` state], ``GROOM_FACIAL_HAIR`` [barycentric-anchored 3D eyebrows/eyelashes/
+  mustache/beard/stubble in ``CURVES`` or ``MESH_STRANDS``],
+  ``VIDEO_FACE_CAPTURE`` with blink-safe adaptive smoothing & hardened external GNM OpenXR ``params_npz_path`` import,
+  ``STABILIZE_FACE`` [``head_name``/``body_object``, ``source``, ``revert_raw``]) run natively across macOS, Windows and Linux with pure-NumPy
   exact half-edge quad-walk OpenXR-68 + ``XR_ANDROID_face_tracking`` tongue transfer and
   64-control + 28-twist simple-expression Blender rigs (``doc/angelo/gnm_body.rst``).
 * Wave 3 cross-DCC production studios (``vfx_matchmove_ops``, ``bake_skew_cage_ops``,
@@ -3266,8 +3320,11 @@ Known limitations
   supports ``post.export`` (single or 1–4 exports alongside ``post.save``/``preview``/
   ``measure``/``render``/``log``) and opt-in ``on_error`` (``ABORT``/``COMMIT_PREFIX``/
   ``SKIP``); ``angelo_query(kind='SYSTEM_READINESS')`` defaults to a ``< 1 KB`` summary
-  (``verbose=true`` for full inventory); ``angelo_mcp.py --mode headless`` uses a
-  cached static manifest; headless workers persist GPU probe verdicts, cross-platform
+  (``verbose=true`` for full inventory); ``angelo_mcp.py --mode headless`` and unified
+  ``angelo_server_mcp.py --mode unified`` expose the cached 12-tool contract (≤ 8 KB JSON,
+  including ``angelo_call_tool`` and all 9 studio-profile enums) with mode-filtered
+  ``angelo_action_catalog_search(scope='TOOL')`` and ``call_via`` annotations across
+  ``headless``, ``compact``, ``deferred``, ``full``, and ``angelo-server`` modes; headless workers persist GPU probe verdicts, cross-platform
   shader pipeline caches, and shared persistent Cycles sessions across ``RENDER_STILL``
   and ``angelo_view(RENDERED)``; ``angelo --file`` auto-uses the warm worker daemon;
   ``_bpy._angelo_gltf.try_export`` fast-exports untextured, image-textured (Principled BSDF Base Color/Alpha/Normal/ORM/Emission + TreeGen leaf cutout), vertex-colored (``COLOR_0``), and shared-mesh ``.glb`` scenes directly in C++20;
@@ -3323,3 +3380,118 @@ Known limitations
   ``NEURAL-QUAD-RETOPO`` + ABF++ UV, ``DIFF-XPBD-ENGINEERING``,
   ``GRAMMAR-LOCKED-RLVR``, ``WORLD-MODEL-TO-APVM``, and ``SWARM-CRDT-SCENE``))
   run identically across macOS, Windows, and Linux.
+* Angelo v4.1.0 cross-platform studios & native C++/GPU shaders (macOS, Windows, Linux):
+  ``proc_motion_ops`` (exact-arrival curved locomotion, scene-BVH stair/terrain foot placement,
+  ballistic jump traversal + Traversal Critic, 15 MIT full-body clips + props, timed gestures
+  + 7 ARKit facial channels & PhaseNetwork sparse in-betweening), ``cine_camera_ops`` (18 physical
+  weighted camera supports incl. ``LOW_STABILIZER``/``TRINITY``/``ARM_CAR`` + localized kerb lift,
+  shot-size framing ``ECU``..``WIDE``/``OTS``, 120 Hz spring/gait/FPV solver + mid-shot handoffs,
+  96 Hz BVH + pan-stutter + multi-shot Storyboard cut continuity critic, verified bisection
+  ``AUTO_FIX``, 7 Cinema Lens Kits + Camera Look focus breathing, owned ``Angelo_CamStep_*`` markers
+  & rig proxies), native
+  MPL-2.0 Matsynth C++/EEVEE-BSL/Cycles-SVM/OSL procedural PBR shader nodes
+  (``ShaderNodeTexAngeloSolid``/``Earth``/``Snow``/``Cloth``, 22 ``ANGELO_*`` infinite-zoom
+  presets on ``material_pbr_preset``, Fracture Finished/Broken interior auto-wiring, and
+  ``image_to_pbr`` Detail Grain / Toksvig mipmaps / 64-ray contour tracing),
+  ``hair_salon_ops`` (coupled 6-group anatomical hair guide cage with bounded mm/% coupling, curve-level overlap-order solver & 4-view orthographic sheet + composable salon action graph & spring rigs) paired with
+  ``hair_turnaround_compare`` ``SEMANTIC_DIFF``/``LOCK_ID`` ``cm²`` metrics and surgical
+  single-lock ``stylized_hair_spec`` ``patch_ops``, ``snow_env_ops`` (12-layer winter system,
+  22° ice halo & ``WHITEOUT`` sky, Aeolian drifts, 5-backend Metal/CUDA/HIP/oneAPI/CPU
+  dirty-tile snow tracks & GN snowfall/spindrift/snow caps), ``level_blockout_ops``
+  (12 live parametric LD shapes, Player Metrics & ``angelo_measure(kind='TRAVERSAL')``,
+  auto-healing ``MANIFOLD`` Booleans, triplanar metric grids & glTF ``extras.angelo_ld_marker``),
+  and Garment Studio sewing-driven gather folds (``garment_procedural_shell(SEW_GATHER_FOLDS)``,
+  ramped loose-edge sewing across ``LiveDrapeSession`` & ``deformable_physics_sim``, and
+  ``garment_pattern_graph`` ``planned_ba_ratio`` with gather-safe seam welding), plus
+  native C++20/Metal/CUDA **Exact IPC Cloth, Volumetric Finite-Cell Soft Bodies, Ideal-Gas
+  Inflatables & Direct Banded O(N) Cosserat Hair** compiled inside ``bf_intern_angelo_deformable``
+  (``deformable_physics_sim`` ``solver_mode="IPC_EXACT"`` / ``BAKE_MODIFIER`` / ``INSPECT_IPC`` /
+  ``MODIFIER_CACHE``, ``multiphysics_coupled_sim`` two-way cloth + soft-body coupling,
+  ``hair_dynamics_sim(BAKE_COSSERAT)`` across 8 measured keratin fibres, and live
+  ``exact_ipc_physics`` telemetry in ``SYSTEM_READINESS``), native cross-platform
+  **Jolt 5.6.0 Multi-Threaded Rigid Bodies & Bonded Structural Destruction** compiled inside
+  ``bf_intern_angelo_jolt`` (ABI v2, desktop + ``angelo-server:cpu``; ``multiphysics_coupled_sim``
+  ``operation="BAKE_WORLD"|"INSPECT_JOLT"`` / ``solver_mode="JOLT"`` with native Blender ``.bphys``
+  ``PTCACHE_TYPE_RIGIDBODY`` caching, zero-disk-write staged PREVIEW, non-destructive copy-on-write
+  playable 6-DOF keyframe Actions, automatic multi-hull convex decomposition for dynamic concave
+  meshes, all 8 Blender constraint types with substep-invariant momentum-conserving breaking,
+  notched-interface O(N) spatial-AABB bonded fracture graphs in ``material_fracture_sim``, dedicated
+  ``angelo://guides/jolt-physics`` guide, and live ``jolt_rigid_body`` telemetry in ``SYSTEM_READINESS``), plus offline **"Watch, or take
+  over at any moment"** Interactive Guided Lessons (6 starter-scene tutorials registered in
+  **Learn** executing real studio operators, animated 3D ghost stroke playback, instant manual
+  viewport/card takeover, reversible per-step ``< Back`` checkpoints, and validated studio-card
+  ``highlight_control`` / ``LIST_CONTROLS`` spotlighting on ``angelo_coach_guide``) and
+  Stylized Hair artist ergonomics on ``stylized_hair_panel`` (``SKETCH_PLAN`` 3D white
+  planning lines, ``SHAPE_POINTS`` green-vertex soft-falloff panel sculpting with 3D reach ring
+  and copy-on-write staged commits, multi-island ``PAINT_STRAND`` / ``ERASE_STRAND`` UV marker
+  strokes + closed-outline right-click auto-fill + gap-splitting eraser + live symmetry +
+  ``TRUNK``/``BRANCH``/``TWIG`` hierarchy, ``COMPILE_LOCKS`` quad hair compilation with
+  ``angelo_hair_spec_json`` writeback, ``MIGRATE_SUBASSEMBLY`` reusable tail/bangs cards &
+  preflighted ``.blend`` auto-refit, ``HEAD_PROXY`` shaped-surface patch alignment, and
+  read-only ``INSPECT``),
+  plus cross-platform native C++17 + Apple Metal / NVIDIA CUDA / AMD HIP **Sparse 8×8×8-Tiled GPU APIC Liquids,
+  3-Part Surface Bubbles & GPU BFECC Steam** compiled inside ``bf_intern_angelo_gpu_sim`` (``fluid_liquid_sim``
+  ``solver_mode="APIC_SPARSE"`` up to 5M particles, GPU SSOR-PCG / CPU MGPCG coupled capillary surface tension,
+  continuous pour inflow, union mesh/lathe SDF colliders, zero-lag animated ``.usdc`` Marching Cubes with USD
+  velocities + GN pool smoothing, preset-first tiers & same-program ``$alias`` chaining, read-only ``INSPECT_APIC``,
+  ``fluid_whitewater_sim(bubble_mode="SURFACE_BUBBLES")``, ``fluid_vdb_sequence`` ``advection_mode="BFECC"`` + liquid
+  coupling, truthful Intel oneAPI CPU fallback in ``AUTO``, and live ``sparse_apic_fluid`` telemetry in
+  ``SYSTEM_READINESS``),
+  plus clean-room **Anisotropic Micro-Scratches & Directional Surface Imperfections** via native C++/EEVEE-BSL/
+  Cycles-SVM/OSL ``ShaderNodeTexAngeloScratches`` (5 patterns with correlated crossing winners, pixel-footprint
+  filtering, canonical highlight tangent :math:`H = N \times S`, and Cycles vertex-UV tangent generation),
+  independent reversible ``weathering_ops(scratches=...)`` & ``REMOVE(effect='SCRATCHES')`` with honest Cycles/EEVEE
+  capability badges, exact Principled-to-Glossy sign & Cycles-to-glTF ``KHR_materials_anisotropy`` math conversions,
+  and double-angle EXR preconversion eliminating scalar rotation wrap halos,
+  plus **True Overlapping Flat-Strip Folded Pleats, Localized Exact IPC Crease Memory, Render-Time 3D Yarn Weave
+  & Cloth Physics Parameter Sweeps** hosted inside **Garment Studio** (``garment_pattern_create``
+  ``pleat_style=KNIFE|BOX|INVERTED_BOX|ACCORDION|WAVE`` + ``pleat_depth_ratio``, ``deformable_physics_sim``
+  ``fold_memory``/``stiffness_scale`` + ``PARAM_SWEEP``/read-only ``INSPECT_SWEEP``/``APPLY_SWEEP_VARIANT``/``CLEAR_SWEEP``
+  with signed-dihedral pleat-retention telemetry & render-hidden 3D comparison galleries, and ``garment_procedural_shell``
+  ``YARN_WEAVE_ADD``/``YARN_WEAVE_REMOVE``/read-only ``YARN_WEAVE_INSPECT`` binding UV-chart-isolated 3D woven/knitted
+  yarn curves/tubes + backlit micro-fuzz live via verified Blender 5.3 ``GeometryNodeSampleUVSurface`` & early
+  ``GeometryNodeIsViewport`` LOD),
+  plus **Coupled Parametric Character Recipes, Art-Traced 2D Face Curves, Multi-Tier Pleated Bell Skirts, Costume
+  Haberdashery Trims & Radial Secondary Spring-Bone Chains** hosted inside **Character Studio**, **Garment Studio**,
+  and **Animator Pack** (``char_measure`` ``include_cross_sections=True`` & ``char_proportion_sculpt`` ``body_fat`` /
+  ``cross_section_table_mm`` / lockstep ``cascade_garments`` / ``cascade_trims`` / ``cascade_hair`` /
+  ``cascade_armature`` on immutable ``_Angelo_ParamBase``, ``anime_eye_kit`` ``face_curve_preset`` / ``face_curves_mm`` /
+  ``pupil_shape`` with Darboux anchoring, ``garment_pattern_create`` ``tier_preset`` & ``garment_procedural_shell``
+  ``MULTI_TIER_SKIRT`` / ``COSTUME_TRIM_ADD`` / ``COSTUME_TRIM_INSPECT`` / ``COSTUME_TRIM_REMOVE``, and
+  ``rig_anim_studio_ops`` ``SECONDARY_CHAIN_BUILD`` / ``SECONDARY_CHAIN_INSPECT`` / ``SECONDARY_CHAIN_REMOVE`` with
+  thigh/pelvis capsule colliders and VRM/VRChat/Godot/UE5 spring descriptors),
+  plus cross-platform native C++17 Eigen **Robust Skin Weight Transfer via Harmonic Weight Inpainting** compiled inside
+  ``bf_intern_angelo_gpu_sim`` (``angelo_weight_inpaint_v1`` & ``angelo_weight_cotangent_graph_v1`` via Eigen
+  ``SimplicialLDLT`` with pure-NumPy Jacobi-PCG fallback, ``angelo.weight_transfer`` in Object/Weight Paint modes,
+  ``skin_weight_layer(operation="TRANSFER")``, ``cloth_refit_avatar`` / ``cloth_refit_multilayer``
+  ``weight_transfer_mode="ROBUST_INPAINT"``, Point-Cloud / Cross-Shell double-wall hard lining ties & soft bridges,
+  3-stage Humanoid Anatomy Guard, Transfer Mask & Inpaint Mask vertex groups, locked/garment-only bone preservation,
+  boundary soft-anchor smoothing, rigid trim unification, exact ``<= 4``-bone cap, atomic multi-target rollback,
+  live ``robust_weight_inpaint`` readiness telemetry, and exact Eigen harmonic inpainting inside ``rig_transfer`` and
+  ``anime_garment_fit``),
+  plus cross-platform native C++17 + Apple Metal / NVIDIA CUDA / AMD HIP / Intel oneAPI **Two-Way Coupled Airflow, Tailor Mode Craft
+  & Multi-Pass Adaptive Exact IPC Refinement** compiled inside ``bf_intern_angelo_gpu_sim`` & ``bf_intern_angelo_deformable``
+  (staggered-MAC Eulerian airflow with BFECC/RK2, Fedkiw vorticity, thin-sheet permeability, conservative equal-and-opposite
+  cloth & Cosserat hair momentum exchange, ``CONE``/``DISK``/``SLOT``/closed-``MESH`` nozzles, seekable CRC32 ``AGAF``
+  cache, viewport Flow View / ``BAKE_FLOW_VIEW``, safe declarative AST physics recipes, live ``coupled_airflow_native``
+  readiness telemetry; Tailor Mode ``SUGGEST_SEAMS``/``APPLY_SEAM``/``TAILOR_INSPECT`` with ease bands, analytic
+  resolution-independent multi-ply seam allowances (``SEAM_ALLOWANCE_SET``, incl. ``FRENCH``) & signed folds, layered
+  ``START_FROM_FRAME``/``BACK_TO_FIRST_START``/``CHECK_FIT_SLIDE``/``HOLD_WAIST``, elastic ``TOPSTITCH_ADD``/``REMOVE`` &
+  3D-bound ``TRIM_TACK_ADD``/``REMOVE``, non-destructive Blender 5.3 ``GeometryNodeMergePoints`` ``FINISHED_VIEW_BUILD``/``REMOVE``/``INSPECT``;
+  conforming red-green multi-pass adaptive Exact IPC cloth refinement via ``refine_passes=1..4`` / ``REFINE_SHELLS`` /
+  ``RESTORE_COARSE_MESH`` with clearance & float32 certification, automatic Finished View suspend/rebuild, and reversible coarse backup;
+  and unified versioned Simulation Pipeline Graph IR + native Blender 5.3 ``AngeloSimNodeTree`` via
+  ``multiphysics_coupled_sim`` ``INSPECT_PIPELINE``/``VALIDATE_PIPELINE``/``PATCH_PIPELINE``/``PLAN_SIMULATION``/``INSPECT_RESULT``/``COMPARE_RESULTS``/``RESTORE_RESULT``/``CLEAR_FLOW_VIEW``),
+  plus cross-platform native C++20 **Volumetric Mesh-to-Hair, Sculpted Beard Groom, Hair Cards v2 (VRoid Anime 3D Blades & MetaHuman Realistic Atlas), Curves-to-Anime-Blades, Prefab Quad Scalp & Maya XGen Export** compiled inside ``bf_intern_angelo_anyhair`` (deterministic CPU BVH4 across macOS, Windows, and Linux; up to 64k volumetric strands with UV scalp binding, typed ``groom_stack_ops`` ``FIT_PREFAB_SCALP``/``EXPORT_XGEN``, live ``anyhair_volumetric`` readiness telemetry, 5 um adaptive cubic UE5 ``.abc``, and Maya XGen Classic/Interactive bundles),
+  plus cross-platform **Crash Continuity & Session Inheritance** (human-only UI operator ``angelo.inherit_chat`` /
+  ``session_inherit``, excluded from autonomous agent invocation; agents discover the workflow via
+  ``scope="FEATURE"`` ``session_inherit`` and ``angelo guide session-continuity`` and must inspect the live scene
+  with a read tool before editing an inherited chat),
+  plus cross-platform pure-NumPy + native GPU **Visual Diagnostics on ``angelo_view``** (eye-level 45° axes
+  ``FRONT_LEFT``/``FRONT_RIGHT``/``BACK_LEFT``/``BACK_RIGHT``, 1-image 2–12 angle uniform-scale letterboxed contact
+  sheets via ``sheet=true``, pure B&W ``shading="SILHOUETTE"`` geometric masks with area/bbox/centroid telemetry and
+  directional ``silhouette_diff`` IoU, verified read-only target isolation via ``isolate=true``, lossless cached
+  before/after pixel diff heatmaps with inline Turbo legends & ranked non-overlapping ``#1``–``#3`` hotspots via
+  ``against`` and alpha-masked ``axis`` + ``compare="HEATMAP"``, automatic defect magnification via ``crop="HOTSPOT"``,
+  and 1-click ``angelo.visual_diagnostic_sheet`` Turnaround/Silhouette PNG export in Character Precision, zero OpenCV
+  dependency; H ``test_native_v410_view_diagnostics``; N ``test_blender_v410_view_diagnostics``).

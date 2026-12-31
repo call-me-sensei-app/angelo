@@ -2,8 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Cross-platform 2D GPU renderer for Motion Video Reference Deck (Metal, Vulkan, OpenGL)."""
 
+import logging
+
 from ...ui_text import iface_, is_rtl, n_
 from . import annotate_math as am, deck_doc as dd, frame_cache as fcache, frame_source as fs, layout_math as lm
+
+_LOG = logging.getLogger(__name__)
 
 _LBL_EMPTY = n_("Add a video or image from Animator Pack → Ref Deck")
 _LBL_MISSING = n_("MISSING")
@@ -15,15 +19,69 @@ _LBL_DRAW = n_("Draw")
 _LBL_CLR = n_("Clr")
 _LBL_RESET = n_("1:1")
 
-DRAW_TOOLS = ("FREEHAND", "LINE", "ARROW", "ARC", "TRAJECTORY")
+DRAW_TOOLS = ("FREEHAND", "LINE", "ARROW", "ARC", "TRAJECTORY", "TEXT")
 _TOOL_SHORT = {
     "FREEHAND": n_("Free"),
     "LINE": n_("Line"),
     "ARROW": n_("Arr"),
     "ARC": n_("Arc"),
     "TRAJECTORY": n_("Traj"),
+    "TEXT": n_("Txt"),
 }
 FOOTER_COUNT = 8
+_GRAY_SHADER_CACHE = {"shader": None, "failed": False, "warned": False}
+
+
+def reset_shader_cache():
+    """Clear cached GPU shaders on deck teardown or graphics-context reset so compilation retries cleanly."""
+    _GRAY_SHADER_CACHE["shader"] = None
+    _GRAY_SHADER_CACHE["failed"] = False
+    _GRAY_SHADER_CACHE["warned"] = False
+
+
+def _get_grayscale_image_shader():
+    """Lazily compile a portable Blender 5.3 Rec.709 grayscale image shader (Metal, Vulkan, OpenGL)."""
+    if _GRAY_SHADER_CACHE["shader"] is not None:
+        return _GRAY_SHADER_CACHE["shader"]
+    if _GRAY_SHADER_CACHE["failed"]:
+        return None
+    try:
+        import gpu
+        vert_out = gpu.types.GPUStageInterfaceInfo("angelo_refdeck_gray_if")
+        vert_out.smooth("VEC2", "uv_interp")
+        info = gpu.types.GPUShaderCreateInfo()
+        info.push_constant("MAT4", "u_mvp")
+        info.push_constant("FLOAT", "u_alpha")
+        info.sampler(0, "FLOAT_2D", "image")
+        info.vertex_in(0, "VEC2", "pos")
+        info.vertex_in(1, "VEC2", "texCoord")
+        info.vertex_out(vert_out)
+        info.fragment_out(0, "VEC4", "fragColor")
+        info.vertex_source(
+            "void main() {\n"
+            "  uv_interp = texCoord;\n"
+            "  gl_Position = u_mvp * vec4(pos, 0.0, 1.0);\n"
+            "}\n"
+        )
+        rw, gw, bw = am.REC709_LUMA_WEIGHTS
+        info.fragment_source(
+            "void main() {\n"
+            "  vec4 c = texture(image, uv_interp);\n"
+            f"  float y = dot(c.rgb, vec3({rw:.4f}, {gw:.4f}, {bw:.4f}));\n"
+            "  fragColor = vec4(y, y, y, c.a * u_alpha);\n"
+            "}\n"
+        )
+        sh = gpu.shader.create_from_info(info)
+        _GRAY_SHADER_CACHE["shader"] = sh
+        _GRAY_SHADER_CACHE["failed"] = False
+        _GRAY_SHADER_CACHE["warned"] = False
+        return sh
+    except Exception as exc:
+        _GRAY_SHADER_CACHE["failed"] = True
+        if not _GRAY_SHADER_CACHE["warned"]:
+            _GRAY_SHADER_CACHE["warned"] = True
+            _LOG.warning("Ref Deck grayscale GPU shader unavailable, falling back to color: %s", exc)
+        return None
 
 
 def _truncate(text, max_chars):
@@ -34,10 +92,12 @@ def _truncate(text, max_chars):
 
 def _draw_polyline_segments(col_sh, poly_sh, segs, color, width, viewport_wh):
     """Draw thick 2D line segments consistently across Metal, Vulkan, and OpenGL."""
+    import gpu
     from gpu_extras.batch import batch_for_shader
     flat = [pt for seg in segs for pt in seg]
     if not flat:
         return
+    gpu.state.blend_set("ALPHA")
     if poly_sh is not None:
         b_ln = batch_for_shader(poly_sh, "LINES", {"pos": flat})
         poly_sh.bind()
@@ -55,7 +115,9 @@ def _draw_polyline_segments(col_sh, poly_sh, segs, color, width, viewport_wh):
 def _draw_rect(shader, x, y, w, h, color):
     if w <= 0.0 or h <= 0.0:
         return
+    import gpu
     from gpu_extras.batch import batch_for_shader
+    gpu.state.blend_set("ALPHA")
     verts = ((x, y), (x + w, y), (x + w, y + h), (x, y + h))
     batch = batch_for_shader(shader, "TRIS", {"pos": verts}, indices=((0, 1, 2), (0, 2, 3)))
     shader.bind()
@@ -63,15 +125,33 @@ def _draw_rect(shader, x, y, w, h, color):
     batch.draw(shader)
 
 
-def _draw_textured_quad(shader, tex, pic_rect, flip_h=False, flip_v=False):
+def _draw_textured_quad(shader, tex, pic_rect, flip_h=False, flip_v=False, *, grayscale=False, alpha=1.0):
+    import gpu
     from gpu_extras.batch import batch_for_shader
     px, py, pw, ph = pic_rect
     verts = ((px, py), (px + pw, py), (px + pw, py + ph), (px, py + ph))
     uvs = lm.picture_uv_quad(flip_h=flip_h, flip_v=flip_v)
-    batch = batch_for_shader(shader, "TRIS", {"pos": verts, "texCoord": uvs}, indices=((0, 1, 2), (0, 2, 3)))
-    shader.bind()
-    shader.uniform_sampler("image", tex)
-    batch.draw(shader)
+    use_sh = _get_grayscale_image_shader() if grayscale else None
+    active_sh = use_sh if use_sh is not None else shader
+    batch = batch_for_shader(active_sh, "TRIS", {"pos": verts, "texCoord": uvs}, indices=((0, 1, 2), (0, 2, 3)))
+    active_sh.bind()
+    if use_sh is not None:
+        mvp = gpu.matrix.get_projection_matrix() @ gpu.matrix.get_model_view_matrix()
+        active_sh.uniform_float("u_mvp", mvp)
+        active_sh.uniform_float("u_alpha", float(max(0.1, min(1.0, alpha))))
+    active_sh.uniform_sampler("image", tex)
+    batch.draw(active_sh)
+    return bool(use_sh is not None)
+
+
+def _measure_text_w(text, size=11):
+    try:
+        import blf
+        blf.size(0, max(8, int(round(size))))
+        w, _h = blf.dimensions(0, str(text))
+        return float(w)
+    except Exception:
+        return float(len(str(text)) * size * 0.62)
 
 
 def _draw_text(x, y, text, size=11, color=(0.94, 0.95, 0.97, 1.0)):
@@ -163,6 +243,8 @@ def draw_deck_overlay(state, scene, region, scale, doc, blend_dir, resolve_clip_
                 tex, tw, th, status = fcache.cache().request_texture(
                     resolved, src_f, max_w=max_dim, max_h=max_dim, media_kind=mkind,
                 )
+                if tw and th and isinstance(getattr(state, "last_clip_dims", None), dict):
+                    state.last_clip_dims[clip["id"]] = (int(tw), int(th))
             else:
                 tex, tw, th, status = None, 0, 0, "ERROR"
 
@@ -175,12 +257,40 @@ def draw_deck_overlay(state, scene, region, scale, doc, blend_dir, resolve_clip_
                 cell, tw or clip.get("width", 16), th or clip.get("height", 9),
                 zoom=clip.get("zoom", 1.0), pan_xy=pan_xy,
             )
+            gray_rendered = False
             if _set_scissor(gpu, cx + 1.0, cy + 1.0, cw - 2.0, ch - 2.0, region.width, region.height):
                 if tex is not None:
-                    _draw_textured_quad(img_sh, tex, pic_rect, flip_h=bool(clip.get("flip_h")), flip_v=bool(clip.get("flip_v")))
+                    gray_rendered = _draw_textured_quad(
+                        img_sh, tex, pic_rect,
+                        flip_h=bool(clip.get("flip_h")), flip_v=bool(clip.get("flip_v")),
+                        grayscale=bool(clip.get("grayscale", False)),
+                        alpha=opacity,
+                    )
                 else:
                     lbl = iface_(_LBL_MISSING) if status == "ERROR" else iface_(_LBL_LOADING)
                     _draw_text(cx + 8 * scale, cy + ch * 0.5, lbl, size=11 * scale, color=(0.95, 0.55, 0.35, 1.0))
+
+                # Composition / balance guide overlay (THIRDS, CENTER_CROSS, DYNAMIC_SYMMETRY, PLUMB_LINE).
+                gmode = str(clip.get("guide_mode") or "NONE").upper()
+                if gmode != "NONE":
+                    px_guide = (
+                        float(state.plumb_preview_x)
+                        if (
+                            gmode == "PLUMB_LINE"
+                            and state.drag_mode == "PLUMB"
+                            and idx == state.pan_cell_idx
+                            and getattr(state, "plumb_preview_x", None) is not None
+                        )
+                        else float(clip.get("plumb_x", 0.5))
+                    )
+                    g_segs = am.build_guide_segments(
+                        gmode, pic_rect,
+                        plumb_x=px_guide,
+                        flip_h=bool(clip.get("flip_h")),
+                    )
+                    if g_segs:
+                        g_col = (0.28, 0.90, 0.98, 0.72) if gmode == "PLUMB_LINE" else (0.95, 0.96, 1.0, 0.38)
+                        _draw_polyline_segments(col_sh, poly_sh, g_segs, g_col, (1.6 if gmode == "PLUMB_LINE" else 1.1) * scale, vp_wh)
 
                 for annot in clip.get("annotations") or ():
                     vis, a_s, tint = am.annotation_visibility_alpha(annot, src_f)
@@ -198,6 +308,24 @@ def draw_deck_overlay(state, scene, region, scale, doc, blend_dir, resolve_clip_
                         rad = max(2.0 * scale, (sw + 3.0 * scale) * 0.5)
                         for bx, by in beads:
                             _draw_rect(col_sh, bx - rad, by - rad, rad * 2.0, rad * 2.0, acol)
+                    if str(annot.get("tool") or "").upper() == "TEXT" and beads and annot.get("text"):
+                        bx, by = beads[0]
+                        note_s = _truncate(str(annot["text"]), dd.MAX_TEXT_ANNOT_CHARS)
+                        txt_sz = 9.5 * scale
+                        pill_w = max(28.0 * scale, _measure_text_w(note_s, txt_sz) + 12.0 * scale)
+                        pill_h = 16.0 * scale
+                        _draw_rect(col_sh, bx + 4.0 * scale, by - 4.0 * scale, pill_w, pill_h, (0.06, 0.07, 0.10, 0.86 * a_s))
+                        _draw_text(bx + 8.0 * scale, by, note_s, size=txt_sz, color=acol)
+
+                if getattr(state, "text_edit_active", False) and idx == getattr(state, "text_edit_cell_idx", -1) and state.text_edit_uv:
+                    u_e, v_e = state.text_edit_uv
+                    ex, ey = am.unflipped_norm_to_pixel(u_e, v_e, pic_rect, flip_h=bool(clip.get("flip_h")), flip_v=bool(clip.get("flip_v")))
+                    edit_s = f"{state.text_edit_buf}|"
+                    txt_sz = 10.0 * scale
+                    pw_e = max(68.0 * scale, _measure_text_w(edit_s, txt_sz) + 14.0 * scale)
+                    ph_e = 18.0 * scale
+                    _draw_rect(col_sh, ex + 4.0 * scale, ey - 4.0 * scale, pw_e, ph_e, (0.10, 0.14, 0.24, 0.94))
+                    _draw_text(ex + 8.0 * scale, ey, edit_s, size=txt_sz, color=(1.0, 0.92, 0.35, 1.0))
 
                 if state.drag_mode == "DRAW" and idx == state.draw_cell_idx and len(state.live_stroke_pts) >= 2:
                     live_ann = {"tool": state.draw_tool, "points": state.live_stroke_pts}
@@ -214,9 +342,38 @@ def draw_deck_overlay(state, scene, region, scale, doc, blend_dir, resolve_clip_
             sync_tag = "IND" if str(clip.get("sync_mode", "TIMELINE")).upper() == "INDEPENDENT" else "TL"
             zm = float(clip.get("zoom", 1.0))
             zm_tag = f" {zm:.1f}×" if abs(zm - 1.0) > 0.05 else ""
-            suffix = f" · f{src_f} [{sync_tag}]{zm_tag}"
+            gs_tag = (" BW" if gray_rendered else " BW!") if clip.get("grayscale") else ""
+            g_tag = " PLUMB" if str(clip.get("guide_mode") or "NONE").upper() == "PLUMB_LINE" else ""
+            spd_v = float(clip.get("speed", 1.0) or 1.0)
+            spd_tag = f" {spd_v:g}×" if abs(spd_v - 1.0) > 0.05 else ""
+            suffix = f" · f{src_f} [{sync_tag}]{spd_tag}{zm_tag}{gs_tag}{g_tag}"
             max_lbl = max(4, int((cw - 12 * scale) / max(5.8 * scale, 1.0)) - len(suffix))
-            _draw_text(cx + 5 * scale, cy + 4 * scale, _truncate(clip["label"], max_lbl) + suffix, size=9.5 * scale)
+            badge_txt = _truncate(clip["label"], max_lbl) + suffix
+            bx_txt = (cx + cw - 5 * scale - _measure_text_w(badge_txt, 9.5 * scale)) if rtl else (cx + 5 * scale)
+            _draw_text(max(cx + 3 * scale, bx_txt), cy + 4 * scale, badge_txt, size=9.5 * scale)
+
+        # Selected-cell A-B scrub strip right above footer (with A/B frame readout).
+        sx, sy, sw_bar, sh_bar = lm.scrub_bar_rect(deck_rect, scale=scale)
+        _draw_rect(col_sh, sx, sy, sw_bar, sh_bar, (0.07, 0.08, 0.11, opacity))
+        if sel_clip is not None:
+            tot_f = max(1, int(sel_clip.get("frame_count", 1) or 1))
+            in_f = max(0, min(tot_f - 1, int(sel_clip.get("in_frame", 0) or 0)))
+            out_f = (tot_f - 1) if sel_clip.get("out_frame") is None else max(in_f, min(tot_f - 1, int(sel_clip["out_frame"])))
+            cur_f = int(state.last_clip_frames.get(sel_clip["id"], in_f))
+            denom = float(max(1, tot_f - 1))
+            t_in = in_f / denom
+            t_out = out_f / denom
+            t_cur = max(0.0, min(1.0, cur_f / denom))
+            if rtl:
+                t_in, t_out = 1.0 - t_out, 1.0 - t_in
+                t_cur = 1.0 - t_cur
+            ab_x = sx + t_in * sw_bar
+            ab_w = max(2.0, (t_out - t_in) * sw_bar)
+            _draw_rect(col_sh, ab_x, sy + 2.0 * scale, ab_w, max(2.0, sh_bar - 4.0 * scale), (0.24, 0.48, 0.82, 0.72))
+            px_cur = sx + t_cur * sw_bar
+            _draw_rect(col_sh, px_cur - 1.5 * scale, sy + 1.0, 3.0 * scale, max(2.0, sh_bar - 2.0), (1.0, 0.82, 0.22, 0.96))
+            ab_lbl = f"A:{in_f}  f{cur_f}/{tot_f - 1}  B:{out_f}"
+            _draw_text(sx + 4.0 * scale, sy + 1.5 * scale, ab_lbl, size=8.0 * scale, color=(0.90, 0.93, 0.98, 0.88))
 
         # Footer controls (8 slots, hover + active highlights, RTL-aware).
         sync_lbl = "IND" if (sel_clip and str(sel_clip.get("sync_mode", "TIMELINE")).upper() == "INDEPENDENT") else "TL"
@@ -242,7 +399,8 @@ def draw_deck_overlay(state, scene, region, scale, doc, blend_dir, resolve_clip_
                 _draw_rect(col_sh, sx + 2.0, dy + 3.0, max(1.0, seg_w - 4.0), ftr_h - 6.0, bg)
             elif is_hov:
                 _draw_rect(col_sh, sx + 2.0, dy + 3.0, max(1.0, seg_w - 4.0), ftr_h - 6.0, (0.24, 0.27, 0.34, 0.85))
-            _draw_text(sx + 5 * scale, dy + 7 * scale, flbl, size=9.5 * scale)
+            fg = (0.04, 0.05, 0.07, 1.0) if (is_on and slot_i == 5) else (0.94, 0.95, 0.97, 1.0)
+            _draw_text(sx + 5 * scale, dy + 7 * scale, flbl, size=9.5 * scale, color=fg)
 
         # Subtle bottom-right resize grip ticks so artists see the corner handle immediately.
         gx = dx + dw - 4.0 * scale

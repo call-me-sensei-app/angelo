@@ -26,10 +26,16 @@ from .garment_live_drape_sim import LiveDrapeSession
 from .ref_hand_math import resolve_hand_preset_angles
 from .ref_sandbox_build import (
     draft_and_drape_sandbox_garment,
+    spawn_duo_mannequins,
     spawn_reference_hand,
     spawn_studio_mannequin,
 )
-from .ref_sandbox_look import apply_study_lighting, apply_study_shading, frame_reference_camera
+from .ref_sandbox_look import (
+    apply_study_lighting,
+    apply_study_shading,
+    export_reference_pack,
+    frame_reference_camera,
+)
 from .ref_sandbox_spec import BODY_POSE_PRESETS, REF_ROLE_PROP, REF_SANDBOX_PROP
 from .refusal_codes import RefusalError
 
@@ -76,7 +82,23 @@ def apply_hand_pose_to_armature(
     if arm_obj is None or arm_obj.type != "ARMATURE" or arm_obj.pose is None:
         raise ValueError("Select a rigged hand or character armature first")
     skel = _build_hand_skeleton(arm_obj)
-    hands = H.find_hands(skel)
+    raw_hands = H.find_hands(skel)
+    # Guard against mistaking torso bones (Chest/Spine/Hips) + Neck/Arms for a palm on fingerless body mannequins!
+    _torso_tokens = ("chest", "spine", "hips", "pelvis", "torso", "root", "neck", "head")
+    _limb_tokens = ("clavicle", "shoulder", "upperarm", "upper_arm", "forearm", "thigh", "shin", "neck", "head")
+    hands = []
+    for h in raw_hands:
+        hl = str(h.name).lower()
+        if any(tok in hl for tok in _torso_tokens):
+            continue
+        digit_names = [
+            skel.names[bi].lower()
+            for dg in h.digits for bi in dg.joints
+            if 0 <= bi < len(skel.names)
+        ]
+        if any(any(lt in dn for lt in _limb_tokens) for dn in digit_names):
+            continue
+        hands.append(h)
     if not hands:
         raise ValueError(f"No rigged hands detected on armature {arm_obj.name!r}")
     if arm_obj.get(REF_ROLE_PROP) == "HAND_ARMATURE":
@@ -372,6 +394,54 @@ def apply_ref_sandbox_stage(context, operation):
             lighting=light_rec["lighting"],
         )
 
+    if subj == "POSES":
+        from .studios.pose_library.pose_bank_apply import apply_starter_pose_to_scene
+        from .studios.pose_library.pose_bank_data import get_starter_pose
+
+        pid = str(p.get("pose_id") or "contrapposto_classic").strip().lower()
+        pspec = get_starter_pose(pid)
+        if pspec is None:
+            raise RefusalError(f"Unknown starter pose_id {pid!r}", code="VALIDATION")
+        body_obj = _resolve_opt(context, p.get("body_object"))
+        arm_obj = _resolve_opt(context, p.get("armature"))
+        partner_arm = _resolve_opt(context, p.get("partner_armature"))
+        partner_body = None
+        floor_obj = None
+        if body_obj is None and arm_obj is None:
+            if pspec["is_duo"]:
+                arm_obj, body_obj, partner_arm, partner_body, floor_obj = spawn_duo_mannequins(
+                    scene, cut=p["cut"], name=p["name"], stage_context=context, alias=p["alias"],
+                )
+            else:
+                arm_obj, body_obj, floor_obj = spawn_studio_mannequin(
+                    scene, cut=p["cut"], mode="POSES", name=p["name"], stage_context=context, alias=p["alias"],
+                )
+        elif arm_obj is None and body_obj is not None:
+            arm_obj = find_body_armature(body_obj)
+        if arm_obj is None:
+            raise RefusalError("ref_sandbox_stage (POSES) requires a rigged body or mannequin armature", code="VALIDATION")
+        if vl is not None:
+            vl.update()
+        pose_rec = apply_starter_pose_to_scene(
+            scene, arm_obj, pid, partner_armature=partner_arm,
+            blend_factor=float(p.get("blend_factor", 1.0)),
+            mirror=bool(p.get("mirror", False)),
+            view_layer=vl,
+        )
+        created_meshes = [o for o in (body_obj, partner_body, floor_obj) if o is not None]
+        look_rec = apply_study_shading(created_meshes, shading=p["shading"], context=context) if created_meshes else {"shading": p["shading"]}
+        light_rec = apply_study_lighting(scene, created_meshes, preset=p["lighting"], context=context) if created_meshes else {"lighting": p["lighting"]}
+        if vl is not None:
+            vl.update()
+        anchor = body_obj or arm_obj
+        return _readback(
+            anchor, operation, created=True, subject=subj, pose_id=pose_rec["pose_id"],
+            title=pose_rec["title"], is_duo=pose_rec["is_duo"],
+            armature=arm_obj.name, partner_armature=(partner_arm.name if partner_arm else ""),
+            prompt_description=pose_rec["prompt_description"],
+            shading=look_rec["shading"], lighting=light_rec["lighting"],
+        )
+
     body_obj = _resolve_opt(context, p.get("body_object"))
     arm_obj = _resolve_opt(context, p.get("armature"))
     floor_obj = None
@@ -412,6 +482,54 @@ def apply_ref_sandbox_pose(context, obj, operation):
     subj = str(p["subject"]).upper()
     scene, vl = context.scene, context.view_layer
     arm_obj = _resolve_opt(context, p.get("armature"))
+    if subj == "POSES":
+        from .studios.pose_library.pose_bank_apply import apply_starter_pose_to_scene
+        from .studios.pose_library.pose_bank_data import get_starter_pose
+
+        pid = str(p.get("pose_id") or "contrapposto_classic").strip().lower()
+        pspec = get_starter_pose(pid)
+        if pspec is None:
+            raise RefusalError(f"Unknown starter pose_id {pid!r}", code="VALIDATION")
+        body_obj = _resolve_opt(context, p.get("body_object"))
+        arm_obj = _resolve_opt(context, p.get("armature"))
+        partner_arm = _resolve_opt(context, p.get("partner_armature"))
+        partner_body = None
+        floor_obj = None
+        if body_obj is None and arm_obj is None:
+            if pspec["is_duo"]:
+                arm_obj, body_obj, partner_arm, partner_body, floor_obj = spawn_duo_mannequins(
+                    scene, cut=p["cut"], name=p["name"], stage_context=context, alias=p["alias"],
+                )
+            else:
+                arm_obj, body_obj, floor_obj = spawn_studio_mannequin(
+                    scene, cut=p["cut"], mode="POSES", name=p["name"], stage_context=context, alias=p["alias"],
+                )
+        elif arm_obj is None and body_obj is not None:
+            arm_obj = find_body_armature(body_obj)
+        if arm_obj is None:
+            raise RefusalError("ref_sandbox_stage (POSES) requires a rigged body or mannequin armature", code="VALIDATION")
+        if vl is not None:
+            vl.update()
+        pose_rec = apply_starter_pose_to_scene(
+            scene, arm_obj, pid, partner_armature=partner_arm,
+            blend_factor=float(p.get("blend_factor", 1.0)),
+            mirror=bool(p.get("mirror", False)),
+            view_layer=vl,
+        )
+        created_meshes = [o for o in (body_obj, partner_body, floor_obj) if o is not None]
+        look_rec = apply_study_shading(created_meshes, shading=p["shading"], context=context) if created_meshes else {"shading": p["shading"]}
+        light_rec = apply_study_lighting(scene, created_meshes, preset=p["lighting"], context=context) if created_meshes else {"lighting": p["lighting"]}
+        if vl is not None:
+            vl.update()
+        anchor = body_obj or arm_obj
+        return _readback(
+            anchor, operation, created=True, subject=subj, pose_id=pose_rec["pose_id"],
+            title=pose_rec["title"], is_duo=pose_rec["is_duo"],
+            armature=arm_obj.name, partner_armature=(partner_arm.name if partner_arm else ""),
+            prompt_description=pose_rec["prompt_description"],
+            shading=look_rec["shading"], lighting=light_rec["lighting"],
+        )
+
     body_obj = _resolve_opt(context, p.get("body_object"))
     garment_obj = _resolve_opt(context, p.get("garment_object"))
 
@@ -422,6 +540,34 @@ def apply_ref_sandbox_pose(context, obj, operation):
         rec = apply_hand_pose_to_armature(
             arm, hand_pose=p.get("hand_pose") or "RELAXED", hand_side=p["hand_side"],
             curl_scale=p["curl_scale"], spread_scale=p["spread_scale"], finger_overrides=p["finger_overrides"],
+        )
+        if vl is not None:
+            vl.update()
+        return _readback(arm, operation, **rec)
+
+    if subj == "POSES" or p.get("pose_id"):
+        from .studios.pose_library.pose_bank_apply import apply_starter_pose_to_scene
+        from .studios.pose_library.pose_bank_data import get_starter_pose
+
+        pid = str(p.get("pose_id") or "contrapposto_classic").strip().lower()
+        if get_starter_pose(pid) is None:
+            raise RefusalError(f"Unknown starter pose_id {pid!r}", code="VALIDATION")
+        arm = arm_obj or (obj if obj is not None and obj.type == "ARMATURE" else find_body_armature(obj))
+        if arm is None:
+            arm = next((o for o in scene.objects if o.type == "ARMATURE" and o.get(REF_ROLE_PROP) == "MANNEQUIN_ARMATURE"), None)
+        if arm is None:
+            raise RefusalError("ref_sandbox_pose (POSES) requires an armature target", code="VALIDATION")
+        partner_arm = _resolve_opt(context, p.get("partner_armature"))
+        if partner_arm is None:
+            partner_arm = next(
+                (o for o in scene.objects if o.type == "ARMATURE" and o != arm and o.get(REF_ROLE_PROP) == "MANNEQUIN_PARTNER_ARMATURE"),
+                None,
+            )
+        rec = apply_starter_pose_to_scene(
+            scene, arm, pid, partner_armature=partner_arm,
+            blend_factor=float(p.get("blend_factor", 1.0)),
+            mirror=bool(p.get("mirror", False)),
+            view_layer=vl,
         )
         if vl is not None:
             vl.update()
@@ -461,6 +607,25 @@ def apply_ref_sandbox_look(context, obj, operation):
     anchor = obj or (targets[0] if targets else None)
     if anchor is None:
         raise RefusalError("ref_sandbox_look requires at least one mesh object in the scene", code="VALIDATION")
+    pack_mode = str(p.get("export_pack") or "SINGLE").upper()
+    if pack_mode in ("PASS_PACK", "MULTI_ANGLE_PACK"):
+        if staged and getattr(context, "mode", None) == "PREVIEW":
+            raise RefusalError("export_pack writes files to disk and is blocked during PREVIEW mode", code="PREVIEW_NO_DISK_MUTATION")
+        out_dir = p.get("output_dir") or p.get("capture_path")
+        if not out_dir:
+            from .studio_command_palette import resolve_project_output_dir
+            import time as _t
+            out_dir = resolve_project_output_dir(f"Reference/PosePack_{int(_t.time())}")
+        pack_rec = export_reference_pack(
+            scene, targets, output_dir=out_dir, pack_mode=pack_mode,
+            camera_view=p.get("camera_view") or "FRONT", lens_mm=p["lens_mm"],
+            resolution=p["resolution"], line_width_mm=p["line_width_mm"],
+            lighting=p.get("lighting") or "REMBRANDT",
+            pose_description=p.get("pose_description") or "",
+            context=context,
+        )
+        return _readback(anchor, operation, **pack_rec)
+
     shade_rec = apply_study_shading(
         targets, shading=p["shading"], shadow_threshold=p["shadow_threshold"],
         line_width_mm=p["line_width_mm"], context=context,

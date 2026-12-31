@@ -464,7 +464,7 @@ class AnimatorPackCardTests(unittest.TestCase):
             with self.subTest(rtl=rtl), mock.patch.object(ui_text, "is_rtl", lambda: rtl):
                 plan = card.layout(VIEW, 1280, 800, 1.0, kit.UiState())
                 self.assertGreater(plan.card[2], 200)
-                self.assertLessEqual(plan.card[3], 535.0)
+                self.assertLessEqual(plan.card[3], 625.0)   # Kit rhythm (4.1.0): groups breathe; still well inside 800.
         card.act("space_type", "BONE", host)
         card.act("space_switch", None, host)
         card.act("mask_preset", "ARMS_ONLY", host)
@@ -674,7 +674,7 @@ class AnimatorSlidersAndToolsMathTests(unittest.TestCase):
             with self.subTest(pro_tools=True, rtl=rtl), mock.patch.object(ui_text, "is_rtl", lambda: rtl):
                 plan = card.layout(VIEW, 1280, 900, 1.0, kit.UiState())
                 self.assertGreater(plan.card[2], 200)
-                self.assertLessEqual(plan.card[3], 860.0)
+                self.assertLessEqual(plan.card[3], 880.0)   # Within the 900 px region's edges; the rest scrolls (card_kit_fit).
         card.act("slider_mode", "TIME_OFFSET_STAGGER", host)
         card.act("scrub_slider", None, host)
         card.act("temp_pivot_create", None, host)

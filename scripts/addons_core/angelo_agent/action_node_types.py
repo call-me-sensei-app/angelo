@@ -13,6 +13,8 @@ from .action_schema_types import (number, integer, enum, text, array, obj, vecto
                                   COLOR, ANGLES, SCALE, UNIT, NODE_ID, HANDLE, TYPED_NODE_ALTERNATIVES)
 from .action_world_spec import IMAGE_ID
 from .action_npr_nodes import NPR_EXTRA_SHADER_INPUTS, NPR_SHADER_NODE_TYPES
+from .matsynth_pbr_spec import MATSYNTH_SHADER_NODE_TYPES
+from .studios.weathering.scratches_math import ANGELO_SCRATCHES_SHADER_NODE_TYPE
 from .node_generic import DENIED_NODES, TYPE_PATTERN as NODE_TYPE_PATTERN, SOCKET_PATTERN
 from .rna_rules import PATH_PATTERN
 
@@ -23,6 +25,7 @@ _principled_inputs = {
     'Subsurface Weight': number(0, 1, 0), 'Subsurface Radius': array(number(0, 100), 3, 3, [1.0, 0.2, 0.1]),
     'Subsurface Scale': number(0, 100, 0.005),
     'Specular IOR Level': number(0, 1, 0.5), 'Anisotropic': number(0, 1, 0),
+    'Anisotropic Rotation': number(0, 1, 0),
     'Transmission Weight': number(0, 1, 0), 'Coat Weight': number(0, 1, 0),
     'Coat Roughness': number(0, 1, 0.03), 'Coat IOR': number(1, 4, 1.5),
     'Sheen Weight': number(0, 1, 0),
@@ -58,6 +61,8 @@ SHADER_NODE_TYPES = {
     'BSDF_PRINCIPLED': ('ShaderNodeBsdfPrincipled', _principled_inputs, {}, ['BSDF']),
     'OUTPUT_MATERIAL': ('ShaderNodeOutputMaterial', {}, {}, []),
     **NPR_SHADER_NODE_TYPES,
+    **MATSYNTH_SHADER_NODE_TYPES,
+    **ANGELO_SCRATCHES_SHADER_NODE_TYPE,
 }
 
 GEOMETRY_NODE_TYPES = {
@@ -89,7 +94,11 @@ TYPED_NODE_ALTERNATIVES.update({kind: spec[0] for types in (SHADER_NODE_TYPES, G
                                 for kind, spec in types.items() if spec[0] not in DENIED_NODES})
 
 _extra_inputs = {
-    'SHADER': {'OUTPUT_MATERIAL': ['Surface'], 'BSDF_PRINCIPLED': ['Normal'], **NPR_EXTRA_SHADER_INPUTS},
+    'SHADER': {
+        'OUTPUT_MATERIAL': ['Surface'],
+        'BSDF_PRINCIPLED': ['Normal', 'Tangent', 'Coat Normal'],
+        **NPR_EXTRA_SHADER_INPUTS,
+    },
     'GEOMETRY': {'GROUP_OUTPUT': ['Geometry'], 'TRANSFORM_GEOMETRY': ['Geometry'], 'SET_POSITION': ['Geometry'],
                  'SUBDIVIDE_MESH': ['Mesh'], 'EXTRUDE_MESH': ['Mesh'], 'JOIN_GEOMETRY': ['Geometry'],
                  'SET_SHADE_SMOOTH': ['Geometry']},

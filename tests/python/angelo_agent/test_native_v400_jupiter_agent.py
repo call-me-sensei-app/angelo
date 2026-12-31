@@ -265,7 +265,7 @@ class TestJupiter08GrammarRlvr(unittest.TestCase):
         gbnf = j08.AngeloGrammarCompiler().export_gbnf("HEADLESS_MCP")
         self.assertIn("root ::= tool-call", gbnf)
         self.assertIn("tool-name ::=", gbnf)
-        self.assertEqual(len(headless_mcp_contract.HEADLESS_TOOL_NAMES), 11)
+        self.assertEqual(len(headless_mcp_contract.HEADLESS_TOOL_NAMES), 12)
         for tool in headless_mcp_contract.HEADLESS_TOOL_NAMES:
             self.assertIn(tool, gbnf, f"Missing headless tool {tool} in GBNF")
 
@@ -275,7 +275,7 @@ class TestJupiter08GrammarRlvr(unittest.TestCase):
         for kw in ("box", "sphere", "cyl", "cone", "torus", "mat", "camera", "deliver", "bevel"):
             self.assertIn(f'"{kw}"', apvm_gbnf)
         hs = comp.export_json_schema("HEADLESS_MCP")
-        self.assertEqual(len(hs["oneOf"]), 11)
+        self.assertEqual(len(hs["oneOf"]), 12)
         self.assertEqual({b["properties"]["tool"]["const"] for b in hs["oneOf"]}, set(headless_mcp_contract.HEADLESS_TOOL_NAMES))
         as_schema = comp.export_json_schema("APVM_LITE")
         self.assertIn("box", as_schema["properties"]["allowed_builtins"]["items"]["enum"])

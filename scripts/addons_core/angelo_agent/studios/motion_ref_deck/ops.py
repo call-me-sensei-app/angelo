@@ -101,6 +101,14 @@ def _clip_summary(clip, scene, blend_dir):
         sync_frame=clip.get("sync_frame", 1), speed=clip.get("speed", 1.0),
         timing_mode=clip.get("timing_mode", "REAL_TIME"), loop_mode=clip.get("loop_mode", "LOOP"),
     )
+    visible_f = mapped
+    try:
+        from . import overlay as deck_ov
+        if deck_ov.is_open():
+            visible_f = int(deck_ov.visible_clip_frame(clip, scene))
+    except Exception:
+        visible_f = mapped
+    annots = list(clip.get("annotations") or ())
     return {
         "id": clip["id"],
         "label": clip["label"],
@@ -112,6 +120,7 @@ def _clip_summary(clip, scene, blend_dir):
         "fps": clip.get("fps", 24.0),
         "frame_count": clip.get("frame_count", 1),
         "mapped_frame": mapped,
+        "visible_frame": visible_f,
         "in_frame": clip.get("in_frame", 0),
         "out_frame": clip.get("out_frame"),
         "sync_frame": clip.get("sync_frame", 1),
@@ -121,9 +130,22 @@ def _clip_summary(clip, scene, blend_dir):
         "loop_mode": clip.get("loop_mode", "LOOP"),
         "flip_h": bool(clip.get("flip_h", False)),
         "flip_v": bool(clip.get("flip_v", False)),
+        "grayscale": bool(clip.get("grayscale", False)),
+        "guide_mode": str(clip.get("guide_mode", "NONE")).upper(),
+        "plumb_x": float(clip.get("plumb_x", 0.5)),
         "zoom": clip.get("zoom", 1.0),
         "tags": list(clip.get("tags") or ()),
-        "annotation_count": len(clip.get("annotations") or ()),
+        "annotation_count": len(annots),
+        "annotations": [
+            {
+                "id": a.get("id", ""),
+                "tool": a.get("tool", "FREEHAND"),
+                "frame": int(a.get("frame", 0)),
+                "hold_frames": int(a.get("hold_frames", 1)),
+                **({"text": a["text"]} if a.get("text") else {}),
+            }
+            for a in annots[:32]
+        ],
     }
 
 
@@ -139,7 +161,13 @@ def apply_motion_ref_deck_ops(context, operation):
 
     try:
         doc = _read_doc(scene)
-        board = dd.get_board(doc, params.get("board_id"))
+        req_bid = params.get("board_id")
+        is_create = (op == "BOARD_EDIT" and str(params.get("board_action") or "").upper() == "CREATE")
+        board = dd.get_board(doc, req_bid, strict=(bool(req_bid) and not is_create))
+        if board is None:
+            return make_error_receipt(
+                "motion_ref_deck_ops", "NOT_FOUND", f"Board {req_bid!r} not found.", field="board_id",
+            )
 
         if op == "INSPECT":
             from . import overlay as deck_ov
@@ -222,6 +250,9 @@ def apply_motion_ref_deck_ops(context, operation):
                 "loop_mode": params.get("loop_mode", "LOOP"),
                 "flip_h": bool(params.get("flip_h", False)),
                 "flip_v": bool(params.get("flip_v", False)),
+                "grayscale": bool(params.get("grayscale", False)),
+                "guide_mode": str(params.get("guide_mode") or "NONE").upper(),
+                "plumb_x": float(params.get("plumb_x", 0.5)),
                 "zoom": params.get("zoom", 1.0),
                 "pan_xy": params.get("pan_xy", [0.0, 0.0]),
                 "tags": params.get("tags") or [],
@@ -273,9 +304,21 @@ def apply_motion_ref_deck_ops(context, operation):
             for k in ("sync_mode", "timing_mode", "loop_mode"):
                 if params.get(k) is not None:
                     clip[k] = str(params[k]).upper()
-            for k in ("flip_h", "flip_v"):
+            for k in ("flip_h", "flip_v", "grayscale"):
                 if params.get(k) is not None:
                     clip[k] = bool(params[k])
+            if params.get("guide_mode") is not None:
+                gm = str(params["guide_mode"]).upper()
+                if gm not in am.GUIDE_MODES:
+                    return make_error_receipt(
+                        "motion_ref_deck_ops", "VALIDATION", f"Unsupported guide_mode {gm!r}.", field="guide_mode",
+                    )
+                clip["guide_mode"] = gm
+            if params.get("plumb_x") is not None:
+                px_val = float(params["plumb_x"])
+                if not math.isfinite(px_val):
+                    return make_error_receipt("motion_ref_deck_ops", "VALIDATION", "plumb_x must be finite.", field="plumb_x")
+                clip["plumb_x"] = max(0.0, min(1.0, px_val))
             if params.get("tags") is not None:
                 clip["tags"] = [str(t).strip()[:32] for t in (params["tags"] or ()) if str(t).strip()][:16]
             _write_doc_journaled(scene, doc, undo_journal=uj)
@@ -320,16 +363,25 @@ def apply_motion_ref_deck_ops(context, operation):
                 doc_changed = True
             if doc_changed:
                 _write_doc_journaled(scene, doc, undo_journal=uj)
+            open_warn = ""
             if ov_act == "OPEN":
-                deck_ov.open_deck(scene)
+                if not deck_ov.open_deck(scene):
+                    open_warn = "NO_VIEW_3D"
             elif ov_act == "CLOSE":
                 deck_ov.close_deck()
             elif ov_act == "TOGGLE":
+                was_open = deck_ov.is_open()
                 deck_ov.toggle_deck(scene)
+                if not was_open and not deck_ov.is_open():
+                    open_warn = "NO_VIEW_3D"
+            details = {"overlay_open": deck_ov.is_open(), "playing": deck_ov.is_playing()}
+            if open_warn:
+                details["warning"] = open_warn
             return _ok_receipt(
-                op, "Updated Motion Reference Deck playback state.",
+                op,
+                "Motion Reference Deck overlay requires an open 3D Viewport." if open_warn else "Updated Motion Reference Deck playback state.",
                 scene_changed=doc_changed,
-                details={"overlay_open": deck_ov.is_open(), "playing": deck_ov.is_playing()},
+                details=details,
             )
 
         if op == "ANNOTATE":
@@ -363,22 +415,74 @@ def apply_motion_ref_deck_ops(context, operation):
                 sw = float(params.get("stroke_width", 2.5))
                 if not math.isfinite(sw):
                     return make_error_receipt("motion_ref_deck_ops", "VALIDATION", "stroke_width must be finite.", field="stroke_width")
+                tool_name = str(params.get("tool") or "FREEHAND").upper()
+                note_text = dd._sanitize_text_note(params.get("text"))
+                if tool_name == "TEXT" and not note_text:
+                    return make_error_receipt(
+                        "motion_ref_deck_ops", "VALIDATION", "ANNOTATE ADD with tool='TEXT' requires non-empty text.",
+                        field="text",
+                    )
+                csum = _clip_summary(clip, scene, bdir)
                 rec = {
                     "id": aid,
-                    "tool": str(params.get("tool") or "FREEHAND").upper(),
-                    "frame": int(params.get("frame") if params.get("frame") is not None else _clip_summary(clip, scene, bdir)["mapped_frame"]),
-                    "hold_frames": max(1, min(10000, int(params.get("hold_frames", 1)))),
-                    "onion_before": max(0, min(12, int(params.get("onion_before", 2)))),
-                    "onion_after": max(0, min(12, int(params.get("onion_after", 2)))),
+                    "tool": tool_name,
+                    "frame": int(params.get("frame") if params.get("frame") is not None else csum["visible_frame"]),
+                    "hold_frames": max(1, min(dd.MAX_HOLD_FRAMES, int(params.get("hold_frames", 1)))),
+                    "onion_before": max(0, min(dd.MAX_ONION_FRAMES, int(params.get("onion_before", 2)))),
+                    "onion_after": max(0, min(dd.MAX_ONION_FRAMES, int(params.get("onion_after", 2)))),
                     "color_rgba": col,
-                    "stroke_width": max(0.5, min(24.0, sw)),
+                    "stroke_width": max(dd.MIN_STROKE_WIDTH, min(dd.MAX_STROKE_WIDTH, sw)),
                     "points": pts,
                 }
+                if note_text:
+                    rec["text"] = note_text
                 annots.append(rec)
                 _write_doc_journaled(scene, doc, undo_journal=uj)
                 return _ok_receipt(
                     op, f"Added {rec['tool']} annotation '{aid}' at frame {rec['frame']}.",
                     details={"annotation": rec, "annotation_count": len(annots)},
+                )
+            if aact == "UPDATE":
+                aid = str(params.get("annot_id") or "").strip()
+                target_a = next((a for a in annots if a.get("id") == aid), None)
+                if target_a is None:
+                    return make_error_receipt("motion_ref_deck_ops", "NOT_FOUND", f"Annotation {aid!r} not found.", field="annot_id")
+                if params.get("text") is not None:
+                    note_text = dd._sanitize_text_note(params.get("text"))
+                    if str(target_a.get("tool", "")).upper() == "TEXT" and not note_text:
+                        return make_error_receipt(
+                            "motion_ref_deck_ops", "VALIDATION", "TEXT annotation requires non-empty text.", field="text",
+                        )
+                    target_a["text"] = note_text
+                if params.get("points"):
+                    pts = am.normalize_points(params.get("points"))
+                    if pts:
+                        target_a["points"] = pts
+                if params.get("frame") is not None:
+                    target_a["frame"] = max(0, int(params["frame"]))
+                if params.get("hold_frames") is not None:
+                    target_a["hold_frames"] = max(1, min(dd.MAX_HOLD_FRAMES, int(params["hold_frames"])))
+                if params.get("onion_before") is not None:
+                    target_a["onion_before"] = max(0, min(dd.MAX_ONION_FRAMES, int(params["onion_before"])))
+                if params.get("onion_after") is not None:
+                    target_a["onion_after"] = max(0, min(dd.MAX_ONION_FRAMES, int(params["onion_after"])))
+                if params.get("stroke_width") is not None:
+                    sw = float(params["stroke_width"])
+                    if not math.isfinite(sw):
+                        return make_error_receipt("motion_ref_deck_ops", "VALIDATION", "stroke_width must be finite.", field="stroke_width")
+                    target_a["stroke_width"] = max(dd.MIN_STROKE_WIDTH, min(dd.MAX_STROKE_WIDTH, sw))
+                if params.get("color_rgba") is not None:
+                    raw_col = params["color_rgba"]
+                    if not (isinstance(raw_col, (list, tuple)) and len(raw_col) == 4):
+                        return make_error_receipt("motion_ref_deck_ops", "VALIDATION", "color_rgba must have 4 components.", field="color_rgba")
+                    col = [float(c) for c in raw_col]
+                    if not all(math.isfinite(c) for c in col):
+                        return make_error_receipt("motion_ref_deck_ops", "VALIDATION", "color_rgba values must be finite.", field="color_rgba")
+                    target_a["color_rgba"] = [max(0.0, min(1.0, c)) for c in col]
+                _write_doc_journaled(scene, doc, undo_journal=uj)
+                return _ok_receipt(
+                    op, f"Updated annotation '{aid}' on '{clip['label']}'.",
+                    details={"annotation": target_a, "annotation_count": len(annots)},
                 )
             if aact == "REMOVE":
                 aid = str(params.get("annot_id") or "")
@@ -390,7 +494,7 @@ def apply_motion_ref_deck_ops(context, operation):
                 tf = (
                     int(params["frame"])
                     if params.get("frame") is not None
-                    else int(_clip_summary(clip, scene, bdir)["mapped_frame"])
+                    else int(_clip_summary(clip, scene, bdir)["visible_frame"])
                 )
                 clip["annotations"] = [a for a in annots if int(a.get("frame", -1)) != tf]
             elif aact == "CLEAR_CLIP":
@@ -414,6 +518,7 @@ def apply_motion_ref_deck_ops(context, operation):
                 image_name=params.get("image_name") or "Angelo_RefDeck_Sheet",
                 output_path=params.get("output_path") or "",
                 include_annotations=bool(params.get("include_annotations", True)),
+                include_guides=bool(params.get("include_guides", True)),
                 blend_dir=bdir,
             )
             return _ok_receipt(
@@ -436,6 +541,7 @@ def apply_motion_ref_deck_ops(context, operation):
                 requested_frames=params.get("frames") or None,
                 tile_size=params.get("tile_size", 512),
                 include_annotations=bool(params.get("include_annotations", True)),
+                include_guides=bool(params.get("include_guides", True)),
                 blend_dir=bdir,
             )
             return _ok_receipt(

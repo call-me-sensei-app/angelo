@@ -449,7 +449,7 @@ def terse_receipt(tool, result, *, accepted=False, currency=None):
                 + " (one Undo step): " + _changes(result))
         where = "live"
     entry = {"verified": head + ". Checks passed %s (%d/%d): " % (where, len(rows), len(rows)) + "; ".join(lines)}
-    for key in ("preview_id", "views"):
+    for key in ("preview_id", "views", "post_views", "post"):
         if key in receipt: entry[key] = receipt[key]
     entry.update(commit_facts(result))
     live = receipt.get("live_revisions") or {}

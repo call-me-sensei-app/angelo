@@ -52,7 +52,8 @@ LOOK_ITEMS = (
     ("DUST", n_("Dust", "Angelo"), n_("Desert dust: a pale sky and 4 km visibility")),
     ("MORNING_MIST", n_("Morning Mist", "Angelo"), n_("Mist on the ground under a clear sky")),
     ("FOG", n_("Fog", "Angelo"), n_("Fog under broken cloud")),
-    ("STORM", n_("Storm", "Angelo"), n_("A low dark deck and 3 km visibility")))
+    ("STORM", n_("Storm", "Angelo"), n_("A low dark deck and 3 km visibility")),
+    ("WHITEOUT", n_("Whiteout", "Angelo"), n_("Heavy blizzard overcast and 120 m visibility")))
 STAR_ITEMS = (
     ("SUN", n_("Sun", "Angelo"), n_("Our sun: 5,772 K")),
     ("BLUE_STAR", n_("Blue Star", "Angelo"), n_("12,000 K: blue-white, a small disc")),
@@ -61,7 +62,7 @@ STAR_ITEMS = (
     ("ORANGE_DWARF", n_("Orange Dwarf", "Angelo"), n_("4,500 K: orange, a larger disc")),
     ("RED_DWARF", n_("Red Dwarf", "Angelo"), n_("3,200 K: deep orange-red, a disc three times the sun's")))
 WEATHER_FIELDS = ("look", "clouds", "haze", "visibility", "aerosols", "star", "sun_temperature", "sun_irradiance",
-                  "limb_darkening")
+                  "limb_darkening", "ice_halo")
 NIGHT_ITEMS = (("AUTO", n_("Stars and Moon", "Angelo"), n_("Stars and the moon come out as night falls")),
                ("OFF", n_("Off", "Angelo"), n_("No stars or moon")))
 
@@ -134,6 +135,8 @@ class ANGELO_OT_sky(bpy.types.Operator):
     limb_darkening: bpy.props.FloatProperty(name="Limb Darkening", default=-1.0, min=-1.0, max=1.0,
                                             description="How much darker the disc's edge is, 0 to 1 (-1: the "
                                                         "star's)")
+    ice_halo: bpy.props.FloatProperty(name="Ice Halo", default=0.0, min=0.0, max=1.0,
+                                      description="22-degree atmospheric ice-crystal halo, parhelia & sun pillar")
     key: bpy.props.BoolProperty(name="Key at Frame", default=False, options={"SKIP_SAVE"},
                                 description="Add this sky as a key at the frame; the sky changes between its keys")
     key_frame: bpy.props.IntProperty(name="Key Frame", default=0, description="0: the current frame")

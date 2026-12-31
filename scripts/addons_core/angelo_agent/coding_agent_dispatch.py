@@ -292,10 +292,9 @@ def dispatch_background_call(session, tool, arguments, *, deliver_out=None):
             all_ok = True
             for i in slice_idx:
                 q = qs[i]
-                data = store.slice_ref(
-                    q.get("ref"), q.get("path", ""),
-                    offset=int(q.get("offset", 0)), limit=int(q.get("limit", 50)), max_bytes=slice_max,
-                )
+                ref_s = str(q.get("ref") or "").strip()
+                tgt_store = context_budget.default_store() if ref_s.startswith("$gres_") else store
+                data = tgt_store.slice_ref(ref_s, q.get("path", ""), offset=int(q.get("offset", 0)), limit=int(q.get("limit", 50)), max_bytes=slice_max)
                 ok = bool(data.get("ok"))
                 all_ok = all_ok and ok
                 local_out[i] = {"id": q.get("id", f"q{i}"), "kind": "SLICE", "ok": ok, "data": data}

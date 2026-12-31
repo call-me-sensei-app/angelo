@@ -51,6 +51,7 @@ def update_live_idle_state(session, prev_pos, *, brush_hit=False):
     """
     if (
         brush_hit or session.grab_active or session.pass_through
+        or getattr(session, "_sew_ramp", None) is not None
         or (session.recording and int(getattr(session, "recorded_frames", 0)) < 120)
         or (session._gpu_sim is not None and session._native_dirty)
         or bool(np.any(session.wind_vec != 0.0))
@@ -130,14 +131,14 @@ def set_live_macro_fabric(session, stiffness=0.5, creases=0.5):
     session.macro_damping = m["damping"]
     if session._gpu_sim is not None:
         session._gpu_sim.air_damping = m["damping"]
-        session._gpu_sim.bend_nonlinear = m["bend_nonlinear"]
-        if session._gpu_sim.native is not None:
-            session._gpu_sim.native.set_cloth_aniso(bend_nonlinear=m["bend_nonlinear"])
+        session._gpu_sim.set_cloth_aniso(bend_nonlinear=m["bend_nonlinear"])
     return m
 
 
 def set_live_unbutton_count(session, unbutton_top=0):
     """Toggle top-to-bottom placket button pairs open/closed during live cloth simulation."""
+    from .garment_sewing_helpers import init_live_sew_ramp
+
     wake_live_idle(session)
     all_pairs = list(getattr(session, "_all_button_pairs", session.button_pairs) or ())
     session._all_button_pairs = all_pairs
@@ -145,15 +146,23 @@ def set_live_unbutton_count(session, unbutton_top=0):
     seam_pairs = list(getattr(session, "_seam_pairs", ()) or ())
     session.button_pairs = list(active) + seam_pairs
     session.unbutton_top = max(0, int(unbutton_top))
+    seam_r = list(getattr(session, "_seam_stitch_rest", ()) or ())
+    seam_s = list(getattr(session, "_seam_stitch_scale", ()) or ())
+    if len(seam_r) == len(seam_pairs):
+        session._stitch_rest = np.asarray([0.002] * len(active) + seam_r, dtype=np.float32)
+    if len(seam_s) == len(seam_pairs):
+        session._stitch_scale = np.asarray([1.0] * len(active) + seam_s, dtype=np.float32)
     if session._gpu_sim is not None and len(session._gpu_sim.stitches):
         n_st = len(session._gpu_sim.stitches)
-        scales = np.ones(n_st, dtype=np.float64)
-        # Button pairs sit at the front of loose_stitch_edges; zero out unbuttoned pairs cleanly.
+        base_sc = list(getattr(session, "_gpu_base_stitch_scale", ()) or ())
+        scales = np.asarray(base_sc[:n_st], dtype=np.float64) if len(base_sc) >= n_st else np.ones(n_st, dtype=np.float64)
         n_btn = min(len(all_pairs), n_st)
         n_open = min(max(0, len(all_pairs) - len(active)), n_btn)
         if n_open > 0:
             scales[:n_open] = 0.0
         session._gpu_sim.set_cloth_aniso(stitch_scale=scales)
+    if getattr(session, "_sew_ramp", None) is not None:
+        init_live_sew_ramp(session)
     return len(active)
 
 
@@ -278,7 +287,9 @@ def sync_session_positions_and_pins(session):
 
 
 def redrape_session(session):
-    """Reset cloth vertices to pre-drape initial positions with zero velocity for a clean redrape."""
+    """Reset cloth vertices to pre-drape initial positions with zero velocity and restart any wide seam ramp."""
+    from .garment_sewing_helpers import init_live_sew_ramp
+
     wake_live_idle(session)
     session.pos[:] = session.initial_pos
     session.prev_pos[:] = session.initial_pos
@@ -290,6 +301,7 @@ def redrape_session(session):
         if session._gpu_sim.native is not None:
             session._gpu_sim.native.set_positions(session.pos, session.vel)
             session._gpu_sim._last_native_pos = session.pos.copy()
+    init_live_sew_ramp(session)
 
 
 def save_fold_shape_key(garment_obj, name="Fold_01", world_pos=None):

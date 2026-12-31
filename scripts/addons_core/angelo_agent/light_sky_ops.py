@@ -69,6 +69,8 @@ SKY_PARAMETERS = {
                            "description": "W/m^2 above the air (0: the sun's 1361)"},
         "limb_darkening": {"type": "number", "minimum": -1, "maximum": 1, "default": -1.0,
                            "description": "Linear limb-darkening coefficient 0-1 (-1: the star's)"},
+        "ice_halo": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.0,
+                     "description": "22-degree atmospheric ice-crystal halo, parhelia & sun pillar (0-1)"},
         "key": {"type": "boolean", "default": False,
                 "description": "Add this sky as a key at key_frame; the sky animates between its keys"},
         "key_frame": {"type": "integer", "minimum": -1048574, "maximum": 1048574, "default": 0,

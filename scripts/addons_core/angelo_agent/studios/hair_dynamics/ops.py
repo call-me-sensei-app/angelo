@@ -34,7 +34,7 @@ from .spec import (
 
 
 def _maybe_update(context):
-    if hasattr(context, "track_id"):
+    if getattr(context, "track_id", None) is not None and hasattr(context, "collection"):
         _update_stage(context)
     elif getattr(context, "view_layer", None) is not None:
         context.view_layer.update()
@@ -230,6 +230,45 @@ def apply_hair_dynamics_sim(context, operation):
         if co not in col_objs:
             col_objs.append(co)
 
+    if op == "BAKE_COSSERAT":
+        from ... import ipc_physics_ops
+        from ...ipc_physics_bridge import IpcPhysicsError, IpcPhysicsStopped
+        journal_hair_dynamics_state(context, groom_obj, surf_obj, col_objs)
+        cols = list(col_objs)
+        if surf_obj is not None and surf_obj not in cols:
+            cols.append(surf_obj)
+        wind_v = tuple(p.get("wind") or (0.0, 0.0, 0.0))
+        try:
+            c_res = ipc_physics_ops.run_ipc_cosserat_hair(
+                groom_obj,
+                scene,
+                colliders=cols,
+                fibre_preset=p.get("fibre_preset") or p.get("preset") or "HUMAN_HAIR",
+                hold_groom=float(p.get("hold_groom", 0.65)),
+                frames=int(p.get("frames", 24)),
+                start_frame=(p.get("frame_start") if p.get("frame_start") is not None else p.get("start_frame")),
+                wind=wind_v,
+                gap_mm=float(p.get("margin_mm") or 1.0),
+                bake_animation=True,
+                view_layer=getattr(context, "view_layer", None),
+                airflow=p.get("airflow"),
+                track_id=getattr(context, "track_id", None),
+                resolver=getattr(context, "resolve", None),
+            )
+        except (ValueError, IpcPhysicsError, IpcPhysicsStopped) as err:
+            return make_error_receipt("hair_dynamics_sim", "VALIDATION", str(err), field="groom_object")
+        air_st = c_res.pop("_air_cache_stage", None) if isinstance(c_res, dict) else None
+        if air_st and getattr(context, "track_id", None) is not None and hasattr(context, "extras"):
+            context.extras["v300_staged_airflow_cache"] = air_st
+            context.extras.setdefault("v300_multiphysics_commits", []).append({"rigids": [], "cloths": [], "strands": [], "airflow_cache_stage": air_st})
+        _maybe_update(context)
+        return make_success_receipt(
+            "hair_dynamics_sim",
+            changed=[{"name": groom_obj.name, "type": "OBJECT"}],
+            elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+            details=c_res,
+        )
+
     if op == "REMOVE":
         recipe = read_recipe(groom_obj)
         journal_hair_dynamics_state(context, groom_obj, surf_obj, col_objs)
@@ -415,10 +454,8 @@ def apply_hair_dynamics_sim(context, operation):
         insp = inspect_hair_dynamics(groom_obj, scene)
         insp["removed_colliders"] = removed
         return make_success_receipt(
-            "hair_dynamics_sim",
-            changed=[{"name": groom_obj.name, "type": "OBJECT"}],
-            elapsed_ms=(time.perf_counter() - t0) * 1000.0,
-            details=insp,
+            "hair_dynamics_sim", changed=[{"name": groom_obj.name, "type": "OBJECT"}],
+            elapsed_ms=(time.perf_counter() - t0) * 1000.0, details=insp,
         )
 
     if op == "CONFIGURE":
@@ -428,44 +465,29 @@ def apply_hair_dynamics_sim(context, operation):
             recipe["frame_end"] = int(p["frame_end"])
         req_sub = max([8] + [int(c.get("required_substeps", 8)) for c in recipe.get("colliders", ())])
         merged_overrides = dict(recipe.get("params") or {})
-        # If preset or quality changed explicitly, let preset base take over before explicit field overrides
         if p.get("preset") != recipe.get("preset") or p.get("quality") != recipe.get("quality"):
             merged_overrides = {k: v for k, v in p.items() if v is not None}
         else:
-            for k, v in p.items():
-                if v is not None:
-                    merged_overrides[k] = v
+            merged_overrides.update({k: v for k, v in p.items() if v is not None})
         cfg = resolve_preset_params(
             preset=p.get("preset") or recipe.get("preset", "NATURAL"),
             quality=p.get("quality") or recipe.get("quality", "GOOD"),
-            overrides=merged_overrides,
-            required_sub=req_sub,
+            overrides=merged_overrides, required_sub=req_sub,
         )
-        recipe["preset"] = cfg["preset"]
-        recipe["quality"] = cfg["quality"]
-        recipe["params"] = cfg
+        recipe.update({"preset": cfg["preset"], "quality": cfg["quality"], "params": cfg})
         ensure_wind_effector(scene, eff_col, groom_obj.name, cfg["wind"], assets["Custom Force"], assets["Set Effector"])
         build_hair_dynamics_stack(groom_obj, assets["Hair Dynamics"], eff_col, cfg)
         _write_recipe(groom_obj, recipe)
         _maybe_update(context)
         insp = inspect_hair_dynamics(groom_obj, scene)
         cache_out = resolve_project_output_dir(f"Exports/SimCache/hair/{safe_filename(groom_obj.name, fallback='Groom')}")
-        insp["suggested_job"] = {
-            "kind": "BAKE_SIMULATION",
-            "target": groom_obj.name,
-            "output": cache_out,
-        }
+        insp["suggested_job"] = {"kind": "BAKE_SIMULATION", "target": groom_obj.name, "output": cache_out}
         return make_success_receipt(
-            "hair_dynamics_sim",
-            changed=[{"name": groom_obj.name, "type": "OBJECT"}],
-            elapsed_ms=(time.perf_counter() - t0) * 1000.0,
-            details=insp,
+            "hair_dynamics_sim", changed=[{"name": groom_obj.name, "type": "OBJECT"}],
+            elapsed_ms=(time.perf_counter() - t0) * 1000.0, details=insp,
         )
 
-    return make_error_receipt(
-        "hair_dynamics_sim", "UNSUPPORTED_OP",
-        f"Unknown hair_dynamics_sim operation: {op}", field="operation",
-    )
+    return make_error_receipt("hair_dynamics_sim", "UNSUPPORTED_OP", f"Unknown hair_dynamics_sim operation: {op}", field="operation")
 
 
 from .bake import bake_hair_dynamics_to_sim_cache, build_hand_sweep_demo_fixture  # noqa: F401

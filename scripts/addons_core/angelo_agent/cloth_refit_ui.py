@@ -164,34 +164,24 @@ def _format_clipping_status(action, garment_name, rec):
             if (not is_scan) and pre > 0:
                 return card_mod.SUCCESS_KIND, iface_(REPAIR_REST_CLEAN, garment=garment_name, pre=pre), ""
             return card_mod.INFO_KIND if is_scan else card_mod.SUCCESS_KIND, iface_(REST_CLEAN, garment=garment_name), ""
-        if is_scan:
-            title = plural_(
-                post,
-                "Found {count} clipped vertex in rest pose ({pen:.1f} mm)",
-                "Found {count} clipped vertices in rest pose ({pen:.1f} mm)",
-                pen=pen,
-            )
-        else:
-            title = iface_(REPAIR_REST_REMAIN, garment=garment_name, pre=pre, post=post)
+        title = plural_(
+            post,
+            "Found {count} clipped vertex in rest pose ({pen:.1f} mm)",
+            "Found {count} clipped vertices in rest pose ({pen:.1f} mm)",
+            pen=pen,
+        ) if is_scan else iface_(REPAIR_REST_REMAIN, garment=garment_name, pre=pre, post=post)
         return card_mod.WARN_KIND, title, iface_(CLIP_NEXT_STEP)
 
     if rec.get("clean"):
         if (not is_scan) and pre > 0:
             return card_mod.SUCCESS_KIND, iface_(REPAIR_CLEAN, garment=garment_name, pre=pre, poses=poses), ""
-        return (
-            card_mod.INFO_KIND if is_scan else card_mod.SUCCESS_KIND,
-            iface_(SCAN_CLEAN, garment=garment_name, poses=poses),
-            "",
-        )
-    if is_scan:
-        title = plural_(
-            post,
-            "Found {count} clipped vertex across {poses} poses (worst: {pose}, {pen:.1f} mm)",
-            "Found {count} clipped vertices across {poses} poses (worst: {pose}, {pen:.1f} mm)",
-            poses=poses, pose=pose, pen=pen,
-        )
-    else:
-        title = iface_(REPAIR_REMAIN, garment=garment_name, pre=pre, post=post, poses=poses)
+        return card_mod.INFO_KIND if is_scan else card_mod.SUCCESS_KIND, iface_(SCAN_CLEAN, garment=garment_name, poses=poses), ""
+    title = plural_(
+        post,
+        "Found {count} clipped vertex across {poses} poses (worst: {pose}, {pen:.1f} mm)",
+        "Found {count} clipped vertices across {poses} poses (worst: {pose}, {pen:.1f} mm)",
+        poses=poses, pose=pose, pen=pen,
+    ) if is_scan else iface_(REPAIR_REMAIN, garment=garment_name, pre=pre, post=post, poses=poses)
     return card_mod.WARN_KIND, title, iface_(CLIP_NEXT_STEP)
 
 
@@ -298,16 +288,20 @@ class Live:
         area = next((a for a in live_windows.areas(window) if a.type == "VIEW_3D"), None) if window else None
         if area is not None:
             outer["area"] = area
-        sel_garments = [
-            obj for obj in layer.objects
-            if obj.type == "MESH" and obj.library is None and obj != body and obj.select_get(view_layer=layer)
-        ]
-        if garment not in sel_garments:
-            sel_garments.insert(0, garment)
+        # Only include extra live-selected garments when the displayed garment is actually selected (Astra P0-06).
+        if garment.select_get(view_layer=layer):
+            sel_garments = [
+                obj for obj in layer.objects
+                if obj.type == "MESH" and obj.library is None and obj != body and obj.select_get(view_layer=layer)
+            ]
+            if garment not in sel_garments:
+                sel_garments.insert(0, garment)
+        else:
+            sel_garments = [garment]
         inner = {
             "scene": scene, "view_layer": layer,
             "active_object": garment, "object": garment,
-            "selected_objects": (sel_garments + [body]) if action == "refit_multilayer" else [garment, body],
+            "selected_objects": (sel_garments + [body]) if action in ("refit_multilayer", "transfer_weights_only") else [garment, body],
         }
         stack = contextlib.ExitStack()
         try:
@@ -345,6 +339,19 @@ class Live:
         if action == "restore_original":
             self._clipping_summary = ""
             return True, card_mod.SUCCESS_KIND, iface_(RESTORE_DONE, garment=garment.name), ""
+        if action == "transfer_weights_only":
+            from . import weight_inpaint_ops as wt_ops
+            rec_w = wt_ops.last_transfer_receipt()
+            tlist = rec_w.get("targets") or ()
+            n_t = max(1, len(tlist))
+            return True, card_mod.SUCCESS_KIND, plural_(
+                n_t,
+                "Transferred weights from {body} to {count} garment: {direct} direct, {inpainted} inpainted",
+                "Transferred weights from {body} to {count} garments: {direct} direct, {inpainted} inpainted",
+                body=body.name, count=n_t,
+                direct=sum(int(t.get("direct_samples", 0)) for t in tlist),
+                inpainted=sum(int(t.get("inpainted_verts", 0)) for t in tlist),
+            ), ""
         if action == "refit_multilayer":
             from . import cloth_multilayer_ops as multi_ops
 
@@ -372,39 +379,42 @@ class Live:
 def _invoke_op(action, options, garment_name, body_name, *, has_armature=True, garment_names=""):
     if action == "restore_original":
         return bpy.ops.angelo.cloth_refit_restore("EXEC_DEFAULT", True, garment_name=garment_name)
+    if action == "transfer_weights_only":
+        return bpy.ops.angelo.weight_transfer(
+            "EXEC_DEFAULT", True, source_name=body_name,
+            target_names=garment_names or json.dumps([garment_name]),
+            inpaint_mode=str(options.get("inpaint_mode", "POINT")),
+            anatomy_guard=str(options.get("anatomy_guard", "AUTO")),
+            preserve_rigid_islands=bool(options.get("preserve_rigid_islands", True)),
+        )
     fabric = options.get("fabric_preset", "AUTO")
     fabric_val = "" if fabric == "AUTO" else str(fabric)
-    wmode = str(options.get("weight_transfer_mode", "GEODESIC"))
+    wmode = str(options.get("weight_transfer_mode", "ROBUST_INPAINT"))
     if action == "refit_multilayer":
-        g_list = [n.strip() for n in (garment_names or garment_name).split(",") if n.strip()]
-        # The picker belongs to the named garment. Keep every other layer on Auto.
+        from .weight_inpaint_spec import parse_name_list
+        g_list = parse_name_list(garment_names) if garment_names else [garment_name]
         f_presets = ",".join(fabric_val if name == garment_name else "" for name in g_list) if fabric_val else ""
         return bpy.ops.angelo.cloth_refit_multilayer(
-            "EXEC_DEFAULT", True,
-            body_name=body_name,
-            garment_names=garment_names or garment_name,
-            fabric_presets=f_presets,
-            align_mode=options["align_mode"],
+            "EXEC_DEFAULT", True, body_name=body_name, garment_names=garment_names or json.dumps([garment_name]),
+            fabric_presets=f_presets, align_mode=options["align_mode"],
             match_rest_pose=bool(options["match_rest_pose"]),
             transfer_weights=bool(options["transfer_weights"]) and has_armature,
-            weight_transfer_mode=wmode,
+            weight_transfer_mode=wmode, inpaint_mode=str(options.get("inpaint_mode", "POINT")),
+            anatomy_guard=str(options.get("anatomy_guard", "AUTO")),
             preserve_rigid_islands=bool(options["preserve_rigid_islands"]),
             tag_spring_chains=bool(options.get("tag_spring_chains", False)),
         )
     if action == "refit":
         preset = options["fit_preset"]
         return bpy.ops.angelo.cloth_refit(
-            "EXEC_DEFAULT", True,
-            garment_name=garment_name, body_name=body_name,
-            align_mode=options["align_mode"],
-            match_rest_pose=bool(options["match_rest_pose"]),
-            clearance_mm=FIT_PRESET_CLEARANCE_MM.get(preset, 3.5),
-            ease_mm=FIT_PRESET_EASE_MM.get(preset, 3.5),
+            "EXEC_DEFAULT", True, garment_name=garment_name, body_name=body_name,
+            align_mode=options["align_mode"], match_rest_pose=bool(options["match_rest_pose"]),
+            clearance_mm=FIT_PRESET_CLEARANCE_MM.get(preset, 3.5), ease_mm=FIT_PRESET_EASE_MM.get(preset, 3.5),
             stiffness=0.82 if fabric_val else FIT_PRESET_STIFFNESS.get(preset, 0.78),
             bend_stiffness=0.35 if fabric_val else FIT_PRESET_BEND_STIFFNESS.get(preset, 0.30),
-            fabric_preset=fabric_val,
-            transfer_weights=bool(options["transfer_weights"]) and has_armature,
-            weight_transfer_mode=wmode,
+            fabric_preset=fabric_val, transfer_weights=bool(options["transfer_weights"]) and has_armature,
+            weight_transfer_mode=wmode, inpaint_mode=str(options.get("inpaint_mode", "POINT")),
+            anatomy_guard=str(options.get("anatomy_guard", "AUTO")),
             preserve_rigid_islands=bool(options["preserve_rigid_islands"]),
             tag_spring_chains=bool(options.get("tag_spring_chains", False)),
         )

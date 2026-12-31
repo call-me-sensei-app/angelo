@@ -219,6 +219,28 @@ class ProgramObjectsMixin(ProgramObjectClonesMixin):
             wcopy = private_world(self, stage, self.scene.world)
             wcopy[SOURCE] = int(self.scene.world.session_uid)
             stage.scene.world = wcopy
+        if any(
+            operation["kind"] == "node_graph_patch" and (operation.get("parameters") or {}).get("domain") == "COMPOSITOR"
+            for operation in stage.binding["program"]["operations"]
+        ):
+            from . import compositor_stack
+            live_effects = getattr(self.scene, "compositor_effects", None)
+            if live_effects is not None and len(live_effects) > 0:
+                seeded = []
+                for idx, eff in enumerate(live_effects):
+                    ng = getattr(eff, "node_group", None)
+                    if ng is not None:
+                        c_ng = self._track(stage, ng.copy())
+                        seeded.append({"index": idx, "name": getattr(eff, "name", ""), "orig_name": ng.name, "tree": c_ng})
+                stage.extras["v330_compositor_seeded"] = seeded
+                active_idx = int(getattr(live_effects, "active_index", 0) or 0)
+                stage.extras["v330_compositor_active_index"] = active_idx
+            else:
+                live_comp = next(iter(compositor_stack.groups(self.scene)), None)
+                if live_comp is not None:
+                    c_ng = self._track(stage, live_comp.copy())
+                    stage.extras["v330_compositor_seeded"] = [{"index": 0, "name": "", "orig_name": live_comp.name, "tree": c_ng}]
+                    stage.extras["v330_compositor_active_index"] = 0
 
 
     def copy_world(self, stage):
@@ -312,11 +334,15 @@ class ProgramObjectsMixin(ProgramObjectClonesMixin):
         from .action_catalog import resource_dependencies
         from .action_kernels import apply_operation
         from .program_material_facts import begin_operation, finish_operation
+        from . import node_graph_auto_layout as _ng_auto
+        before_tree_keys = _ng_auto.snapshot_stage_tree_keys(stage) if operation["kind"] not in ("node_graph_patch", "node_edit") else None
         proof = begin_operation(stage, operation)
         started = time.perf_counter()
         try:
             with self._override(stage):
                 outcome = apply_operation(stage.context, operation)
+                if before_tree_keys is not None:
+                    _ng_auto.auto_layout_stage_trees(stage, before_tree_keys)
         finally:   # Every operation's main-thread time: a wrapped kind admits itself against what is left of the turn.
             extras = stage.context.extras
             extras[SPENT_KEY] = extras.get(SPENT_KEY, 0.0) + time.perf_counter() - started

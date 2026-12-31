@@ -22,6 +22,7 @@ from .action_schema_types import (
     text,
 )
 from .cloth_fabric_library import FABRIC_PRESETS, LAYER_ORDER_MAX, LAYER_ORDER_MIN
+from .weight_inpaint_spec import ANATOMY_GUARD_MODES, INPAINT_MODES
 from .cloth_refit_pose_spec import (  # noqa: F401
     BILATERAL_POSE_ROLES,
     POSE_DEFINITIONS,
@@ -61,7 +62,7 @@ FIT_PRESET_BEND_STIFFNESS = read_only.frozen({"SNUG": 0.42, "STANDARD": 0.30, "L
 CLIPPING_FIX_MODES = ("REST_PUSH", "CORRECTIVE_KEYS", "BODY_MASK", "HYBRID")
 EXPORT_MODES = ("SHAPE_KEY", "ORIGINAL_KEY", "TOGGLE", "BOTH")
 POSE_BATTERY_PROFILES = ("STANDARD", "PRE_SIM_SCREEN", "UPPER_BODY", "LOWER_BODY", "FULL", "EXTENDED")
-WEIGHT_TRANSFER_MODES = ("GEODESIC", "SURFACE")
+WEIGHT_TRANSFER_MODES = ("ROBUST_INPAINT", "GEODESIC", "SURFACE")
 
 _SLUG_RE = re.compile(r"[^a-zA-Z0-9_]+")
 
@@ -141,6 +142,16 @@ CLOTH_REFIT_AVATAR_SCHEMA = obj({
     "pin_groups": dict(array(text(64), 0, 8, []), uniqueItems=True),
     "transfer_weights": boolean(True),
     "weight_transfer_mode": enum(WEIGHT_TRANSFER_MODES, "GEODESIC"),
+    "inpaint_mode": enum(INPAINT_MODES, "POINT"),
+    "anatomy_guard": enum(ANATOMY_GUARD_MODES, "AUTO"),
+    "transfer_mask": nullable(text(64)),
+    "invert_transfer_mask": boolean(False),
+    "inpaint_mask": nullable(text(64)),
+    "invert_inpaint_mask": boolean(False),
+    "inpaint_threshold": number(0.0, 1.0, 0.5),
+    "max_distance": nullable(number(0.0005, 5.0)),
+    "max_normal_angle": number(5.0, 175.0, 60.0),
+    "smooth_strength": number(0.0, 1.0, 0.25),
     "weight_smooth_iters": integer(0, 20, 4),
     "preserve_rigid_islands": boolean(True),
     "max_bone_influences": integer(0, MAX_BONE_INFLUENCES, 4),
@@ -170,6 +181,16 @@ CLOTH_REFIT_MULTILAYER_SCHEMA = obj({
     "self_collision": boolean(True),
     "transfer_weights": boolean(True),
     "weight_transfer_mode": enum(WEIGHT_TRANSFER_MODES, "GEODESIC"),
+    "inpaint_mode": enum(INPAINT_MODES, "POINT"),
+    "anatomy_guard": enum(ANATOMY_GUARD_MODES, "AUTO"),
+    "transfer_mask": nullable(text(64)),
+    "invert_transfer_mask": boolean(False),
+    "inpaint_mask": nullable(text(64)),
+    "invert_inpaint_mask": boolean(False),
+    "inpaint_threshold": number(0.0, 1.0, 0.5),
+    "max_distance": nullable(number(0.0005, 5.0)),
+    "max_normal_angle": number(5.0, 175.0, 60.0),
+    "smooth_strength": number(0.0, 1.0, 0.25),
     "weight_smooth_iters": integer(0, 20, 4),
     "preserve_rigid_islands": boolean(True),
     "max_bone_influences": integer(0, MAX_BONE_INFLUENCES, 4),
@@ -226,17 +247,15 @@ CLOTH_REFIT_NOTES = {
     "cloth_refit_avatar": (
         "cloth_refit_avatar: profile-free refit of target garment mesh onto body_object (optional source_body, "
         "armature, fabric_preset, variant_seed). Auto-aligns proportions and A/T rest pose, runs XPBD cloth "
-        "collision, transfers part-isolated GEODESIC bone weights with rigid-island preservation & 4-bone cap. "
-        "A successful refit saves the chosen fabric_preset on the garment. For example, use JACKET_LEATHER for "
-        "a leather jacket, SATIN_WEAVE for silk satin, SILK_SATIN_88 for lightweight silk satin, "
-        "SILK_CHIFFON for sheer silk, COTTON_JERSEY for a tee "
-        "or HEAVY_DENIM for jeans. Shading is separate."
+        "collision, transfers bone weights (GEODESIC default, SURFACE, or ROBUST_INPAINT harmonic inpainting "
+        "with double-wall coupling and Transfer/Inpaint masks). Saves fabric_preset on the garment. For example, "
+        "use JACKET_LEATHER, SATIN_WEAVE, SILK_SATIN_88, SILK_CHIFFON, COTTON_JERSEY, or HEAVY_DENIM. Shading is separate."
     ),
     "cloth_refit_multilayer": (
         "cloth_refit_multilayer: simultaneously drapes target + additional stacked garments onto body_object using "
-        "L0..L4 layer_orders, coupled inter-layer & self-collision, seeded settled variants, anti-leak geodesic "
-        "weight transfer, and optional spring-bone hem tagging. Supply fabric_presets in target-first order "
-        "followed by the listed garments, one preset per mesh."
+        "L0..L4 layer_orders, coupled inter-layer & self-collision, seeded settled variants, weight transfer "
+        "(GEODESIC, SURFACE, or ROBUST_INPAINT), and optional spring-bone hem tagging. Supply fabric_presets in "
+        "target-first order followed by the listed garments, one preset per mesh."
     ),
     "cloth_refit_clipping_fix": (
         "cloth_refit_clipping_fix: sweeps deterministic multi-pose test battery (and optional frame_start..frame_end) "
@@ -252,7 +271,18 @@ CLOTH_REFIT_NOTES = {
 }
 
 
-def canonical_cloth_refit_avatar(result, _raw=None):
+def _enforce_mask_mode_contract(params, raw):
+    """Never silently ignore explicit Transfer/Inpaint masks under non-robust weight modes (Astra P0-08)."""
+    has_mask = bool((params.get("transfer_mask") or "").strip() or (params.get("inpaint_mask") or "").strip())
+    if not has_mask or params.get("weight_transfer_mode") == "ROBUST_INPAINT":
+        return
+    raw_p = raw.get("parameters") if isinstance(raw, dict) else None
+    if isinstance(raw_p, dict) and "weight_transfer_mode" in raw_p:
+        raise ValueError("transfer_mask and inpaint_mask require weight_transfer_mode='ROBUST_INPAINT'")
+    params["weight_transfer_mode"] = "ROBUST_INPAINT"
+
+
+def canonical_cloth_refit_avatar(result, raw=None):
     params, target = result["parameters"], result["target"]
     if params["body_object"] == target:
         raise ValueError("cloth_refit_avatar body_object must differ from target garment")
@@ -263,6 +293,7 @@ def canonical_cloth_refit_avatar(result, _raw=None):
     sk_name = params.get("shape_key_name")
     if sk_name is not None and str(sk_name).strip() == "Basis":
         raise ValueError("Shape key name cannot be 'Basis' for cloth_refit_avatar")
+    _enforce_mask_mode_contract(params, raw)
 
 
 def canonical_cloth_refit_clipping_fix(result, _raw=None):
@@ -291,7 +322,7 @@ def canonical_cloth_refit_export_toggle(result, _raw=None):
         raise ValueError("Shape key name cannot be 'Basis' for cloth_refit_export_toggle")
 
 
-def canonical_cloth_refit_multilayer(result, _raw=None):
+def canonical_cloth_refit_multilayer(result, raw=None):
     params, target = result["parameters"], result["target"]
     body = params["body_object"]
     if body == target:
@@ -309,6 +340,7 @@ def canonical_cloth_refit_multilayer(result, _raw=None):
         raise ValueError("cloth_refit_multilayer layer_orders length must match total garments (%d)" % total_g)
     if params["fabric_presets"] and len(params["fabric_presets"]) != total_g:
         raise ValueError("cloth_refit_multilayer fabric_presets length must match total garments (%d)" % total_g)
+    _enforce_mask_mode_contract(params, raw)
 
 
 def cloth_refit_spec_rules():

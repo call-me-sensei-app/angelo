@@ -12,31 +12,22 @@ import contextlib
 import bpy
 
 from . import (
-    card_identity,
-    card_keep_clear as keep,
-    hair_card as card_mod,
-    hair_hm_ops as hm_ops,
-    hair_multiview_program as mv_ops,
-    hair_pose_lock as pose_lock,
-    hair_profile_editor as prof_ed,
-    hair_refit_ops as refit_ops,
-    hair_rig_ops as rig_ops,
-    hair_sculpt_artist_ops as artist_ops,
-    hair_sculpt_camera_trace as cam_trace,
-    hair_sculpt_inspect as inspect_mod,
-    hair_sculpt_live as hlive,
-    hair_sculpt_mesh_brush as mesh_brush,
-    hair_sculpt_ops as ops,
-    hair_sculpt_tool as tool,
-    hair_strip_uv_ops as strip_uv_ops,
-    hair_texture_ui as texture,
-    hair_texture_v2_ops as tex_v2_ops,
-    hair_turnaround_ops as turnaround_ops,
-    hair_vrchat_ops as vrchat_ops,
+    card_identity, card_keep_clear as keep, hair_card as card_mod,
+    hair_hm_ops as hm_ops, hair_multiview_program as mv_ops,
+    hair_panel_workflow_ops as panel_wf_ops, hair_pose_lock as pose_lock,
+    hair_profile_editor as prof_ed, hair_refit_ops as refit_ops,
+    hair_rig_ops as rig_ops, hair_sculpt_artist_ops as artist_ops,
+    hair_sculpt_camera_trace as cam_trace, hair_sculpt_inspect as inspect_mod,
+    hair_sculpt_live as hlive, hair_sculpt_mesh_brush as mesh_brush,
+    hair_sculpt_ops as ops, hair_sculpt_tool as tool,
+    hair_strand_gizmo as strand_gizmo, hair_strip_uv_ops as strip_uv_ops,
+    hair_texture_ui as texture, hair_texture_v2_ops as tex_v2_ops,
+    hair_turnaround_ops as turnaround_ops, hair_vrchat_ops as vrchat_ops,
     live_windows,
 )
 from .display_text import operator_reason
 from .hair_sculpt_spec import HAIR_COLOR_PALETTE, PANEL_TAG, WALL_TAG
+from .studios.hair_salon import guide_cage_bl_ops as gc_bl_ops
 from .ui_text import iface_, n_, plural_
 
 TITLE = n_("Stylized Hair")
@@ -55,17 +46,20 @@ CLEARED_LOCK = n_("Cleared Hair Pose Lock")
 APPLIED_HIGHLIGHT = n_("Applied anime hair highlight to {objects}")
 
 
+def _is_hair_target(obj):
+    if obj is None or obj.library is not None:
+        return False
+    if obj.type in {"MESH", "CURVE", "ARMATURE"}:
+        return True
+    return obj.type == "EMPTY" and bool(obj.get("angelo_hair_guide_cage_v1") or obj.get("angelo_hair_salon_v1"))
+
+
 def _local_targets(view_layer):
     if view_layer is None:
         return []
     active = getattr(view_layer.objects, "active", None)
-    selected = [
-        obj for obj in view_layer.objects
-        if obj.type in {"MESH", "CURVE", "ARMATURE"} and obj.library is None
-        and obj.select_get(view_layer=view_layer)
-    ]
-    if (active is not None and active.type in {"MESH", "CURVE", "ARMATURE"}
-            and active.library is None and active not in selected):
+    selected = [obj for obj in view_layer.objects if _is_hair_target(obj) and obj.select_get(view_layer=view_layer)]
+    if _is_hair_target(active) and active not in selected:
         selected.insert(0, active)
     return [obj for obj in selected if obj == active] + [obj for obj in selected if obj != active]
 
@@ -87,10 +81,7 @@ class Live:
         if live_selected:
             self._held = card_identity.Held(live_selected)
             return live_selected
-        resolved = [
-            obj for obj in self._held.resolve().values()
-            if obj is not None and obj.type in {"MESH", "CURVE", "ARMATURE"}
-        ]
+        resolved = [obj for obj in self._held.resolve().values() if _is_hair_target(obj)]
         if layer is not None:
             resolved = [obj for obj in resolved if layer.objects.get(obj.name) == obj]
         return resolved
@@ -101,6 +92,11 @@ class Live:
         if scene is None:
             scene = card_scene.scene_of(self.card)
         targets = self._resolve_targets(layer)
+        if self.card and self.card.pipeline_open and self.card.guide_cage_open:
+            from types import SimpleNamespace
+            from .studios.hair_salon.card_section import sync_display_state
+            ctx = SimpleNamespace(scene=scene, active_object=targets[0] if targets else None, selected_objects=targets)
+            sync_display_state(self.card, gc_bl_ops._resolve_active_cage_root(ctx))
         curves = [o for o in targets if o.type == "CURVE"]
         meshes = [o for o in targets if o.type == "MESH" and not o.get(PANEL_TAG)]
         walls = [o for o in meshes if o.get(WALL_TAG)]
@@ -149,7 +145,7 @@ class Live:
         )
 
     def apply(self, action, options, host):
-        from . import card_scene
+        from . import card_scene, refusal_codes
         window, scene, layer = self._scene_and_layer(host)
         if scene is None or layer is None:
             return False, iface_(card_scene.SCENE_GONE)
@@ -162,6 +158,15 @@ class Live:
             return True, ""
         if action == "curve_brush" and area is not None:
             tool.start(window, area, profile=options["profile"], tool_mode="CURVE_BRUSH")
+            return True, ""
+        if action == "hair_panel_sculpt" and area is not None:
+            tool.start(window, area, profile=options["profile"], tool_mode="PANEL_SCULPT")
+            return True, ""
+        if action == "hair_panel_marker" and area is not None:
+            tool.start(window, area, profile=options["profile"], tool_mode="PANEL_MARKER")
+            return True, ""
+        if action == "hair_sketch_draw" and area is not None:
+            tool.start(window, area, profile=options["profile"], tool_mode="SKETCH_REF")
             return True, ""
         if action == "edit_profile" and area is not None:
             prof_ed.start(window, area)
@@ -199,14 +204,52 @@ class Live:
                         obj.select_set(obj in targets, view_layer=layer)
                     layer.objects.active = targets[0]
                 result = _invoke_op(action, options)
-            except (ReferenceError, RuntimeError) as error:
+            except (ReferenceError, RuntimeError, ValueError, refusal_codes.RefusalError) as error:
                 return False, operator_reason(error)
         if not (result & {"FINISHED", "RUNNING_MODAL"}):
             return False, iface_(FAILED)
         return True, _feedback(action, ops.last_result(), result)
 
 
+_DIRECT_EXEC_OPS = {
+    "mirror_hair": ("stylized_hair_mirror", {}),
+    "scissors_split": ("stylized_hair_scissors", {}),
+    "branch_split": ("stylized_hair_branch", {"mode": "SPLIT_END"}),
+    "merge_trunks": ("stylized_hair_branch", {"mode": "MERGE_TRUNKS"}),
+    "fill_gap": ("stylized_hair_fill_gap", {}),
+    "add_curl": ("stylized_hair_extras", {"extra_kind": "CURL"}),
+    "add_noise": ("stylized_hair_extras", {"extra_kind": "NOISE"}),
+    "clear_extras": ("stylized_hair_extras", {"extra_kind": "CLEAR"}),
+    "attach_parting": ("stylized_hair_crown", {"action": "ATTACH"}),
+    "smooth_guides": ("stylized_hair_brush", {"action": "SMOOTH"}),
+    "optimize_guides": ("stylized_hair_brush", {"action": "OPTIMIZE"}),
+    "edges_to_curves": ("stylized_hair_edges_to_curves", {}),
+    "crown_normals": ("stylized_hair_crown_normals", {}),
+    "hair_outline": ("stylized_hair_outline", {}),
+    "hair_strip_uv": ("hair_strip_uv", {}),
+    "hair_flow_checker": ("hair_flow_checker", {}),
+    "hair_optimize_strands": ("hair_optimize_strands", {}),
+    "hair_rhythm_vary": ("hair_rhythm_vary", {}),
+    "hair_silhouette_split": ("hair_silhouette_split", {}),
+    "hair_texture_studio_bake": ("hair_texture_studio_bake", {}),
+    "hair_hm_generate_all": ("hair_hm_generate_all", {}),
+    "hair_hm_normals": ("hair_hm_normals", {}),
+    "hair_hm_light_gizmo": ("hair_hm_light_gizmo", {}),
+    "hair_physics_rig": ("hair_physics_rig", {}),
+    "hair_sway_test": ("hair_sway_test", {"motion": "TOGGLE"}),
+    "hair_refit_avatar": ("hair_refit_avatar", {}),
+    "hair_custom_shapekeys": ("hair_custom_shapekeys", {}),
+    "hair_sketch_clear": ("hair_sketch_plan", {"clear": True}),
+    "hair_panel_sculpt": ("hair_panel_shape", {}),
+    "hair_panel_marker": ("hair_panel_paint", {}),
+    "hair_panel_compile": ("hair_panel_compile", {}),
+}
+
+
 def _invoke_op(action, options):
+    if action in _DIRECT_EXEC_OPS:
+        op_name, kwargs = _DIRECT_EXEC_OPS[action]
+        return getattr(bpy.ops.angelo, op_name)("EXEC_DEFAULT", True, **kwargs)
     if action == "bridge_wall":
         return bpy.ops.angelo.stylized_hair_bridge("EXEC_DEFAULT", True, profile=options["profile"])
     if action == "thicken_wall":
@@ -233,73 +276,29 @@ def _invoke_op(action, options):
         return bpy.ops.angelo.stylized_hair_mesh_brush("EXEC_DEFAULT", True, mode="SURFACE_SNAP", island_mask=True)
     if action == "toggle_live":
         return bpy.ops.angelo.stylized_hair_live_toggle("EXEC_DEFAULT", True, mode="TOGGLE")
-    if action == "mirror_hair":
-        return bpy.ops.angelo.stylized_hair_mirror("EXEC_DEFAULT", True)
-    if action == "scissors_split":
-        return bpy.ops.angelo.stylized_hair_scissors("EXEC_DEFAULT", True)
-    if action == "branch_split":
-        return bpy.ops.angelo.stylized_hair_branch("EXEC_DEFAULT", True, mode="SPLIT_END")
-    if action == "merge_trunks":
-        return bpy.ops.angelo.stylized_hair_branch("EXEC_DEFAULT", True, mode="MERGE_TRUNKS")
-    if action == "fill_gap":
-        return bpy.ops.angelo.stylized_hair_fill_gap("EXEC_DEFAULT", True)
-    if action == "add_curl":
-        return bpy.ops.angelo.stylized_hair_extras("EXEC_DEFAULT", True, extra_kind="CURL")
-    if action == "add_noise":
-        return bpy.ops.angelo.stylized_hair_extras("EXEC_DEFAULT", True, extra_kind="NOISE")
-    if action == "clear_extras":
-        return bpy.ops.angelo.stylized_hair_extras("EXEC_DEFAULT", True, extra_kind="CLEAR")
     if action == "crown_parting":
         return bpy.ops.angelo.stylized_hair_crown("EXEC_DEFAULT", True, action="CREATE_PARTING",
                                                   style=options.get("parting_style", "CENTER"))
-    if action == "attach_parting":
-        return bpy.ops.angelo.stylized_hair_crown("EXEC_DEFAULT", True, action="ATTACH")
-    if action == "smooth_guides":
-        return bpy.ops.angelo.stylized_hair_brush("EXEC_DEFAULT", True, action="SMOOTH")
-    if action == "optimize_guides":
-        return bpy.ops.angelo.stylized_hair_brush("EXEC_DEFAULT", True, action="OPTIMIZE")
-    if action == "edges_to_curves":
-        return bpy.ops.angelo.stylized_hair_edges_to_curves("EXEC_DEFAULT", True)
     if action == "inspect_mode":
         return bpy.ops.angelo.stylized_hair_inspect("EXEC_DEFAULT", True, mode=str(options.get("value") or "OFF"))
-    if action == "crown_normals":
-        return bpy.ops.angelo.stylized_hair_crown_normals("EXEC_DEFAULT", True)
-    if action == "hair_outline":
-        return bpy.ops.angelo.stylized_hair_outline("EXEC_DEFAULT", True)
-    if action == "hair_strip_uv":
-        return bpy.ops.angelo.hair_strip_uv("EXEC_DEFAULT", True)
-    if action == "hair_flow_checker":
-        return bpy.ops.angelo.hair_flow_checker("EXEC_DEFAULT", True)
-    if action == "hair_optimize_strands":
-        return bpy.ops.angelo.hair_optimize_strands("EXEC_DEFAULT", True)
-    if action == "hair_rhythm_vary":
-        return bpy.ops.angelo.hair_rhythm_vary("EXEC_DEFAULT", True)
-    if action == "hair_silhouette_split":
-        return bpy.ops.angelo.hair_silhouette_split("EXEC_DEFAULT", True)
-    if action == "hair_texture_studio_bake":
-        return bpy.ops.angelo.hair_texture_studio_bake("EXEC_DEFAULT", True)
-    if action == "hair_hm_generate_all":
-        return bpy.ops.angelo.hair_hm_generate_all("EXEC_DEFAULT", True)
-    if action == "hair_hm_normals":
-        return bpy.ops.angelo.hair_hm_normals("EXEC_DEFAULT", True)
-    if action == "hair_hm_light_gizmo":
-        return bpy.ops.angelo.hair_hm_light_gizmo("EXEC_DEFAULT", True)
     if action == "hair_colorway_cycle":
         from . import hair_texture_v2_math as t2m
         keys = list(t2m.COLORWAY_PRESETS.keys())
         cur = tex_v2_ops.last_receipt().get("colorway", keys[0])
         nxt = keys[(keys.index(cur) + 1) % len(keys)] if cur in keys else keys[0]
         return bpy.ops.angelo.hair_colorway_switch("EXEC_DEFAULT", True, colorway=nxt)
-    if action == "hair_physics_rig":
-        return bpy.ops.angelo.hair_physics_rig("EXEC_DEFAULT", True)
-    if action == "hair_sway_test":
-        return bpy.ops.angelo.hair_sway_test("EXEC_DEFAULT", True, motion="TOGGLE")
-    if action == "hair_refit_avatar":
-        return bpy.ops.angelo.hair_refit_avatar("EXEC_DEFAULT", True)
-    if action == "hair_custom_shapekeys":
-        return bpy.ops.angelo.hair_custom_shapekeys("EXEC_DEFAULT", True)
     if action == "hair_vrchat_export":
         return bpy.ops.angelo.hair_vrchat_export("INVOKE_DEFAULT", True)
+    if action in ("hair_sketch_plan", "hair_sketch_draw"):
+        return bpy.ops.angelo.hair_sketch_plan("EXEC_DEFAULT", True, preset=options.get("sketch_preset", "ANIME_BOB"))
+    if action == "hair_migrate_part":
+        return bpy.ops.angelo.hair_migrate_subassembly("EXEC_DEFAULT", True, preset=options.get("migrate_preset", "FLUFFY_TAIL"))
+    if action == "hair_migrate_blend":
+        return bpy.ops.angelo.hair_migrate_subassembly("INVOKE_DEFAULT", True, browse_blend=True)
+    if action == "hair_head_proxy":
+        return bpy.ops.angelo.hair_head_proxy("EXEC_DEFAULT", True, shape=options.get("proxy_shape", "ANIME_HEAD"))
+    if action in gc_bl_ops.CARD_ACTIONS:
+        return gc_bl_ops.invoke_card_action(action, options)
     if action in turnaround_ops.CARD_ACTIONS:
         return turnaround_ops.invoke_card_action(action, options)
     color = HAIR_COLOR_PALETTE.get(options.get("hair_color", "MIDNIGHT"), HAIR_COLOR_PALETTE["MIDNIGHT"])
@@ -309,7 +308,30 @@ def _invoke_op(action, options):
     )
 
 
+_STATIC_FEEDBACK = {
+    "pose_unlock": CLEARED_LOCK,
+    "edit_profile": n_("Updated 2D hair profile"),
+    "apply_custom_profile": n_("Updated 2D hair profile"),
+    "mirror_hair": n_("Mirrored hair across X"),
+    "scissors_split": n_("Split hair with Scissors"),
+    "merge_trunks": n_("Merged upper hair lock trunks"),
+    "attach_parting": n_("Attached roots to Crown Parting"),
+    "smooth_guides": n_("Refined guide curve anchors"),
+    "optimize_guides": n_("Refined guide curve anchors"),
+    "crown_normals": n_("Blended smooth anime crown normals"),
+    "hair_outline": n_("Added tip-safe anime ink outline"),
+    "hair_rhythm_vary": n_("Applied Large/Medium/Small strand rhythm"),
+    "hair_refit_avatar": n_("Refitted hair to target head"),
+    "hair_vrchat_export": n_("Exported VRChat hair bundle"),
+    "hair_sketch_plan": n_("Added 3D hair sketch plan"),
+    "hair_sketch_draw": n_("Added 3D hair sketch plan"),
+    "hair_sketch_clear": n_("Cleared 3D hair sketch plan"),
+}
+
+
 def _feedback(action, receipt, result_flags=None):
+    if action in _STATIC_FEEDBACK:
+        return iface_(_STATIC_FEEDBACK[action])
     if action == "add_panel":
         tpl = ADDED_STANDALONE_PANEL if receipt.get("standalone") else ADDED_PANEL
         return iface_(tpl, name=receipt.get("object", "HairPanel"))
@@ -325,84 +347,70 @@ def _feedback(action, receipt, result_flags=None):
     if action == "pose_bake_rest":
         objs = plural_(int(receipt.get("count", 1)), "{count} hair object", "{count} hair objects")
         return iface_(BAKED_REST, objects=objs)
-    if action == "pose_unlock":
-        return iface_(CLEARED_LOCK)
-    if action in ("edit_profile", "apply_custom_profile"):
-        return iface_(n_("Updated 2D hair profile"))
     if action in ("curve_brush", "relax_mesh", "snap_surface"):
         return iface_(n_("Updated {verts} (island auto-masked)"),
                       verts=plural_(int(receipt.get("moved_verts", 0)), "{count} vertex", "{count} vertices"))
     if action == "toggle_live":
         return iface_(n_("Switched hair wall to {state}"), state=receipt.get("state", "live"))
-    if action == "mirror_hair":
-        return iface_(n_("Mirrored hair across X"))
-    if action == "scissors_split":
-        return iface_(n_("Split hair with Scissors"))
     if action == "branch_split":
         return iface_(n_("Created Y-branch hair lock ({name})"), name=receipt.get("object", "StylizedHairYBranch"))
-    if action == "merge_trunks":
-        return iface_(n_("Merged upper hair lock trunks"))
     if action == "fill_gap":
         return iface_(n_("Filled scalp gap ({name})"), name=receipt.get("object", "HairGapFill"))
     if action in ("add_curl", "add_noise", "clear_extras"):
         return iface_(n_("Updated procedural hair modifiers ({kind})"), kind=receipt.get("extra_kind", action))
     if action == "crown_parting":
         return iface_(n_("Created Crown Parting ({name})"), name=receipt.get("object", "HairParting"))
-    if action == "attach_parting":
-        return iface_(n_("Attached roots to Crown Parting"))
-    if action in ("smooth_guides", "optimize_guides"):
-        return iface_(n_("Refined guide curve anchors"))
     if action == "edges_to_curves":
         return iface_(n_("Extracted {count} guide curves"), count=int(receipt.get("count", 1)))
     if action == "inspect_mode":
-        md = receipt.get("mode", "OFF")
-        return iface_(n_("Hair inspection: {mode}"), mode=md.title().replace("_", " "))
-    if action == "crown_normals":
-        return iface_(n_("Blended smooth anime crown normals"))
-    if action == "hair_outline":
-        return iface_(n_("Added tip-safe anime ink outline"))
+        return iface_(n_("Hair inspection: {mode}"), mode=receipt.get("mode", "OFF").title().replace("_", " "))
     if action == "hair_strip_uv":
-        r = strip_uv_ops.last_receipt()
-        return iface_(n_("Rectified {count} strands into Strip UVs"), count=int(r.get("strands_packed", 0)))
+        return iface_(n_("Rectified {count} strands into Strip UVs"), count=int(strip_uv_ops.last_receipt().get("strands_packed", 0)))
     if action == "hair_flow_checker":
-        r = strip_uv_ops.last_receipt()
-        return iface_(n_("Hair Flow Checker ON")) if r.get("active") else iface_(n_("Hair Flow Checker OFF"))
+        return iface_(n_("Hair Flow Checker ON")) if strip_uv_ops.last_receipt().get("active") else iface_(n_("Hair Flow Checker OFF"))
     if action == "hair_optimize_strands":
         r = strip_uv_ops.last_receipt()
         return iface_(n_("Optimized hair: {pre} → {post} tris"), pre=int(r.get("pre_tris", 0)), post=int(r.get("post_tris", 0)))
-    if action == "hair_rhythm_vary":
-        return iface_(n_("Applied Large/Medium/Small strand rhythm"))
     if action == "hair_silhouette_split":
-        r = strip_uv_ops.last_receipt()
-        return iface_(n_("Opened Silhouette Split view")) if r.get("active") else iface_(n_("Closed Silhouette Split view"))
+        return iface_(n_("Opened Silhouette Split view")) if strip_uv_ops.last_receipt().get("active") else iface_(n_("Closed Silhouette Split view"))
     if action == "hair_texture_studio_bake":
-        r = tex_v2_ops.last_receipt()
-        return iface_(n_("Baked Hair Texture v2 ({cw})"), cw=r.get("colorway", "RAINY_BLUE"))
+        return iface_(n_("Baked Hair Texture v2 ({cw})"), cw=tex_v2_ops.last_receipt().get("colorway", "RAINY_BLUE"))
     if action == "hair_hm_generate_all":
-        r = hm_ops.last_receipt()
-        return iface_(n_("Generated Hair HM + Live Ring ({mat})"), mat=r.get("material", "HairHM"))
+        return iface_(n_("Generated Hair HM + Live Ring ({mat})"), mat=hm_ops.last_receipt().get("material", "HairHM"))
     if action == "hair_hm_normals":
         r = hm_ops.last_receipt()
         return iface_(n_("Computed {mode} hair normals ({n} strands)"), mode=r.get("mode", "HYBRID_ANIME"), n=int(r.get("strand_count", 0)))
     if action == "hair_hm_light_gizmo":
-        r = hm_ops.last_receipt()
-        return iface_(n_("HM Light Gizmo ready ({name})"), name=r.get("light_gizmo", "HM_LightDir"))
+        return iface_(n_("HM Light Gizmo ready ({name})"), name=hm_ops.last_receipt().get("light_gizmo", "HM_LightDir"))
     if action == "hair_colorway_cycle":
-        r = tex_v2_ops.last_receipt()
-        return iface_(n_("Switched colorway to {cw}"), cw=r.get("colorway", ""))
+        return iface_(n_("Switched colorway to {cw}"), cw=tex_v2_ops.last_receipt().get("colorway", ""))
     if action == "hair_physics_rig":
         r = rig_ops.last_receipt()
         return iface_(n_("Auto-rigged {chains} hair chains ({bones} bones)"), chains=int(r.get("chain_count", 0)), bones=int(r.get("total_bones", 0)))
     if action == "hair_sway_test":
-        r = rig_ops.last_receipt()
-        return iface_(n_("Hair Sway Test active")) if r.get("active") else iface_(n_("Restored rest pose"))
-    if action == "hair_refit_avatar":
-        return iface_(n_("Refitted hair to target head"))
+        return iface_(n_("Hair Sway Test active")) if rig_ops.last_receipt().get("active") else iface_(n_("Restored rest pose"))
     if action == "hair_custom_shapekeys":
-        r = refit_ops.last_receipt()
-        return iface_(n_("Generated {count} customization shape keys"), count=int(r.get("generated_count", 0)))
-    if action == "hair_vrchat_export":
-        return iface_(n_("Exported VRChat hair bundle"))
+        return iface_(n_("Generated {count} customization shape keys"), count=int(refit_ops.last_receipt().get("generated_count", 0)))
+    if action == "hair_panel_sculpt":
+        return iface_(n_("Shaped drawing panel ({count} vertices)"), count=int(panel_wf_ops.last_receipt().get("moved_vertices", 0)))
+    if action == "hair_panel_marker":
+        cnt = int(panel_wf_ops.last_receipt().get("added_count", 0))
+        return plural_(cnt, "Painted {count} panel strand", "Painted {count} panel strands", count=cnt)
+    if action == "hair_panel_compile":
+        cnt = int(panel_wf_ops.last_receipt().get("lock_count", 0))
+        return plural_(cnt, "Compiled {count} quad hair lock", "Compiled {count} quad hair locks", count=cnt)
+    if action in ("hair_migrate_part", "hair_migrate_blend"):
+        cnt = int(panel_wf_ops.last_receipt().get("object_count", 0))
+        return plural_(cnt, "Migrated sub-assembly ({count} part)", "Migrated sub-assembly ({count} parts)", count=cnt)
+    if action == "hair_head_proxy":
+        r = panel_wf_ops.last_receipt()
+        return iface_(
+            n_("Head proxy: {verdict} ({pct}% patch match)"),
+            verdict=panel_wf_ops.verdict_label(r.get("verdict")),
+            pct=int(round(float(r.get("patch_match_ratio", 0.0)) * 100)),
+        )
+    if action in gc_bl_ops.CARD_ACTIONS:
+        return gc_bl_ops.feedback_card_action(action, result_flags)
     if action in turnaround_ops.CARD_ACTIONS:
         return turnaround_ops.feedback_card_action(action, result_flags)
     objs = plural_(int(receipt.get("count", 1)), "{count} mesh", "{count} meshes")
@@ -440,7 +448,8 @@ CLASSES = (
     *ops.CLASSES, *artist_ops.CLASSES, *mesh_brush.CLASSES,
     *prof_ed.CLASSES, *inspect_mod.CLASSES, *cam_trace.CLASSES, *tool.CLASSES, *texture.CLASSES,
     *strip_uv_ops.CLASSES, *tex_v2_ops.CLASSES, *rig_ops.CLASSES, *refit_ops.CLASSES, *vrchat_ops.CLASSES,
-    *mv_ops.CLASSES, *turnaround_ops.CLASSES, ANGELO_OT_stylized_hair_card,
+    *mv_ops.CLASSES, *turnaround_ops.CLASSES, *strand_gizmo.CLASSES, *panel_wf_ops.CLASSES,
+    *gc_bl_ops.CLASSES, ANGELO_OT_stylized_hair_card,
 )
 
 
@@ -451,6 +460,7 @@ def register():
     hm_ops.register()
     hlive.register()
     inspect_mod.register()
+    strand_gizmo.register()
     if strip_uv_ops._on_load_pre not in bpy.app.handlers.load_pre:
         bpy.app.handlers.load_pre.append(strip_uv_ops._on_load_pre)
     if rig_ops._on_load_pre not in bpy.app.handlers.load_pre:
@@ -468,6 +478,7 @@ def unregister():
     from . import card_host, chat_destinations
     hlive.unregister()
     inspect_mod.unregister()
+    strand_gizmo.unregister()
     hm_ops.unregister()
     strip_uv_ops.clear_flow_checker()
     strip_uv_ops.clear_silhouette_split()

@@ -22,7 +22,8 @@ LANDS_NONE = {
     # Persistent (a file load drops other timers before load_post): settles the Sky card's preview after an Undo, a
     # Redo, a load or an append, and gives cameras back a clip end no sky needs. No job result lands.
     ("sky_preview.py", "edit_tool_hold.guarded(_settle)"): "settles the Sky card's preview; no job result",
-    ("app_notices.py", "tick"): "shows app notices", ("chat_toggle.py", "_watch"): "redraws bars, moves the corner",
+    ("app_notices.py", "tick"): "shows app notices", ("chat_composer.py", "callback"): "wakes composer caret blink",
+    ("chat_toggle.py", "_watch"): "redraws bars, moves the corner",
     ("chat_view.py", "animate_popovers"): "animation", ("engine_link_ui.py", "_start_remembered"): "starts a link",
     ("engine_suggest_ui.py", "tick"): "scans for engines to suggest", ("font_watch.py", "check"): "reloads fonts",
     ("job_render_video.py", "reap"): "an encoder's end; its job ends in JobManager._end",

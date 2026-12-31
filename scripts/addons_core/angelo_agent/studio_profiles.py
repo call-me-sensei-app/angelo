@@ -46,15 +46,18 @@ STUDIO_PROFILES = {
     "anime": {
         "title": "Anime, VRoid/VRM, Stylized Hair & Outfits",
         "kinds": (
-            "anime_character_base", "anime_eye_kit", "anime_garment_fit", "garment_procedural_shell",
-            "stylized_hair_spec", "stylized_hair_wall", "stylized_hair_panel", "anime_hair_style",
-            "hair_analyze_strands", "hair_texture_studio", "anime_cel_shader", "anime_face_sdf_shader",
-            "anime_outline", "anime_lineart", "character_conform", "rig_transfer", "painterly_studio_ops",
+            "anime_character_base", "anime_eye_kit", "char_measure", "char_proportion_sculpt",
+            "garment_pattern_create", "garment_trim_shade", "anime_garment_fit", "garment_procedural_shell",
+            "deformable_physics_sim", "hair_dynamics_sim", "rig_anim_studio_ops",
+            "stylized_hair_spec", "hair_salon_ops", "stylized_hair_wall", "stylized_hair_panel", "stylized_hair_highlight", "anime_hair_style",
+            "hair_analyze_strands", "hair_texture_studio", "anime_cel_shader", "anime_face_normals", "anime_face_sdf_shader",
+            "anime_outline", "anime_lineart", "puppet_25d_ops", "character_conform", "rig_transfer", "painterly_studio_ops", "vrm_studio_ops",
         ),
         "tips": (
             "Prefer anime_* studio ops over raw mesh_from_data for fast clean topology; compose with custom mesh_from_data accessories.",
-            "Character: {kind:'anime_character_base',target:null,parameters:{style:'GENSHIN_TALL'|'SHONEN'|'SHOJO'|'CHIBI',body_type:'FEMALE'|'MALE',height_m:1.65,pose:'A_POSE',alias:'hero'}} -> anime_eye_kit(target:'$hero') -> anime_garment_fit(target:'$hero',garment_preset:'TUNIC_TOP'|'PLEATED_SKIRT'|'BOOTS').",
-            "Hair: stylized_hair_spec(head_object:'$hero',construction_method:'HYBRID_SHEETS') or anime_hair_style(target:'$hero').",
+            "Character: {kind:'anime_character_base',target:null,parameters:{style:'GENSHIN_TALL'|'SHONEN'|'SHOJO'|'CHIBI',body_type:'FEMALE'|'MALE',height_m:1.65,pose:'A_POSE',alias:'hero'}} -> anime_eye_kit(target:'$hero',face_curve_preset:'IDOL_STAR',pupil_shape:'STAR') -> garment_pattern_create(body_object:'$hero',block:'PLEATED_SKIRT',tier_preset:'IDOL_4_TIER',alias:'skirt').",
+            "Coupled Recipe, Trims & Skirt Bones: char_proportion_sculpt(body_fat:0.4,skirt_length_scale:1.15,cascade_garments:['$skirt'],cascade_trims:['$bow']), garment_procedural_shell(operation:'COSTUME_TRIM_ADD',trim_kind:'RIBBON_BOW',alias:'bow'), rig_anim_studio_ops(operation:'SECONDARY_CHAIN_BUILD',target_mesh:'$skirt',armature:'$rig',chain_layout:'RADIAL_SKIRT').",
+            "Hair & Cloth Physics: hair_salon_ops(operation='GUIDE_CAGE_BUILD',head_object='$hero',guide_cage_preset='ANIME_BOB',alias='hair'), stylized_hair_spec(head_object='$hero',construction_method:'HYBRID_SHEETS'), hair_dynamics_sim(operation='BAKE_COSSERAT',groom_object='$hair'), deformable_physics_sim(solver_mode='IPC_EXACT'|'AUTO',bake_mode='SHAPE_KEYS').",
         ),
     },
     "environment": {
@@ -75,7 +78,7 @@ STUDIO_PROFILES = {
         "title": "PBR/OpenPBR Materials, Shader Graphs, Sky, Lighting & Render",
         "kinds": (
             "material_principled", "material_pbr_setup", "material_pbr_preset", "openpbr_material",
-            "node_graph_patch", "world_configure", "light_create", "camera_create",
+            "weathering_ops", "node_graph_patch", "world_configure", "light_create", "camera_create",
             "property_set", "camera_studio_ops", "light_mixer_adjust", "lookdev_turntable_ops", "render_queue_ops",
         ),
         "tips": (
@@ -88,22 +91,26 @@ STUDIO_PROFILES = {
         "title": "Rigging, Skinning, Posing, Keyframes, Body Jiggle & MoCap",
         "kinds": (
             "armature_create", "skin_voxel_bind", "skin_bind", "bone_set", "ik_setup",
-            "rig_anim_studio_ops", "twist_corrective_ops", "body_jiggle_ops",
+            "rig_anim_studio_ops", "twist_corrective_ops", "body_jiggle_ops", "vrm_studio_ops",
             "keyframes_set", "pose_library_ops", "mocap_studio_ops", "gnm_head_studio",
         ),
         "tips": (
             "Bind & pose: armature_create -> skin_voxel_bind(armature='$rig') -> bone_set(pose rotations).",
-            "Modular rigs/Shot Sculpt/Sticky Pin/Cage stream: rig_anim_studio_ops; soft-tissue jiggle: body_jiggle_ops.",
+            "Modular rigs/Shot Sculpt/Sticky Pin/Cage stream & radial skirt/coat/ribbon spring chains (SECONDARY_CHAIN_BUILD + VRM 1.0 colliders): rig_anim_studio_ops; soft-tissue jiggle: body_jiggle_ops.",
         ),
     },
     "vfx": {
-        "title": "VFX Shot Studio, Matchmove, Fluids, Fracture & 3DGS Splats",
+        "title": "VFX Shot Studio, Matchmove, Sparse GPU APIC Fluids, Fracture & 3DGS Splats",
         "kinds": (
-            "vfx_shot_ops", "vfx_matchmove_ops", "fluid_whitewater_sim", "fracture_edge_damage",
+            "vfx_shot_ops", "vfx_matchmove_ops", "fluid_liquid_sim", "fluid_whitewater_sim",
+            "fluid_vdb_sequence", "sim_cache_manage", "fracture_edge_damage", "material_fracture_sim",
+            "deformable_physics_sim", "multiphysics_coupled_sim",
             "gsplat_rig_ops", "gsplat_studio_ops", "node_graph_patch", "camera_studio_ops", "scene_take_manage",
         ),
         "tips": (
             "VFX shots (OCIO/ACES, overscan, STMap, LookDev rig, EXR AOVs, Nuke/Fusion): vfx_shot_ops.",
+            "Sparse GPU APIC liquids + bubbles + BFECC steam (same-program $alias): fluid_liquid_sim(preset='ESPRESSO_POUR',quality_tier='PREVIEW',cache_sequence=true,alias='cup') -> fluid_whitewater_sim(liquid_object='$cup',bubble_mode='SURFACE_BUBBLES') -> fluid_vdb_sequence(sim_mode='STEAM_PLUME',advection_mode='BFECC',liquid_object='$cup').",
+            "Exact IPC cloth/soft-body/inflatables/modifier bake: deformable_physics_sim(solver_mode='IPC_EXACT'|operation='BAKE_MODIFIER'|'INSPECT_IPC'); Jolt 5.6 multi-threaded rigid bodies & bonded destruction: multiphysics_coupled_sim(operation='BAKE_WORLD'|'INSPECT_JOLT'|solver_mode='JOLT') and material_fracture_sim(solver_mode='JOLT').",
             "3DGS/4DGS rigging & cleanup: gsplat_rig_ops, gsplat_studio_ops.",
         ),
     },
@@ -148,7 +155,11 @@ PROFILE_ALIASES = {
     "character": "anime",
     "vroid": "anime",
     "vrm": "anime",
+    "vrma": "anime",
+    "mtoon": "anime",
     "hair": "anime",
+    "toumeikan": "anime",
+    "through_bangs": "anime",
     "materials": "lookdev",
     "lighting": "lookdev",
     "render": "lookdev",
@@ -167,6 +178,14 @@ PROFILE_ALIASES = {
     "sculpt": "subd_sculpt",
     "retopo": "subd_sculpt",
     "csg": "cad",
+    "fluids": "vfx",
+    "liquid": "vfx",
+    "apic": "vfx",
+    "steam": "vfx",
+    "jolt": "vfx",
+    "rigid_body": "vfx",
+    "fracture": "vfx",
+    "destruction": "vfx",
 }
 
 PROFILE_INDEX_LINE = (

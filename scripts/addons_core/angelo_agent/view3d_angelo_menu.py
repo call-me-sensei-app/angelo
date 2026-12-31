@@ -129,6 +129,8 @@ HELPER_OPS = (
     "angelo.collect",
     "angelo.solo_collection",
     "angelo.add_modifier",
+    "angelo.node_graph_arrange",
+    "angelo.node_graph_coauthor_tidy",
 )
 
 RIG_OPS = (

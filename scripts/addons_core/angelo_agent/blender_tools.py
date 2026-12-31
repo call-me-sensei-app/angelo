@@ -391,8 +391,8 @@ class BlenderExecutor:
                 # edit's own preflight; turning a handle into a name here resolved an object named like a handle.
                 return sculpt.execute(self.window, area, region, name, arguments, self.observation_store)
             if name == "angelo_execute_python":
-                from . import (ensure_deferred_registered, fab_browser_verdict, material_display_sync, script_after,
-                               script_errors, script_mesh_check, script_prepare, write_roots)
+                from . import (ensure_deferred_registered, fab_browser_verdict, material_display_sync, node_graph_auto_layout,
+                               script_after, script_errors, script_mesh_check, script_prepare, write_roots)
                 ensure_deferred_registered(catch_errors=True)
                 output, mode = LimitedOutput(), bpy.context.mode
                 point = script_errors.restore_point(bpy, self.window)   # One Undo step holding the whole file as it is now.
@@ -404,7 +404,7 @@ class BlenderExecutor:
                 watch = script_errors.watch_history(bpy, point)  # Undo, Redo or a load inside the script.
                 prepared = script_prepare.Prepared(bpy, self.window.view_layer)   # Parent-inverse statements read fresh matrices.
                 observe = script_after.Observing(bpy, self._prior, output)   # Names it assigns, Booleans it applies.
-                display = material_display_sync.ScriptPass(bpy)   # Solid view of what it makes or edits, in its own step.
+                display, node_layout = material_display_sync.ScriptPass(bpy), node_graph_auto_layout.ScriptPass(bpy)   # Solid view & left-to-right node layout.
                 from . import script_file_rollback
                 file_txn = script_file_rollback.FileRollbackTransaction()
                 try:
@@ -421,9 +421,10 @@ class BlenderExecutor:
                     if watch is not None:
                         watch.stop()
                     kit.finish()   # The cutters its cuts used go once the script has run.
-                    display.finish(bpy)
+                    display.finish(bpy); layout_sum = node_layout.finish(bpy, skip=bool((watch is not None and watch.moved) or arguments.get("rollback")), detailed=True)
                     self.window.view_layer.update()
                     result = post_review_hooks.finish_script_success(self, bpy, arguments, read, output, point, mode, watch, kit, prepared, observe, confinement, file_txn, scene_signature, findings_fields, shim_budget)
+                    if layout_sum.get("trees_arranged"): result["node_graphs_auto_arranged"], result["node_layout"] = layout_sum["trees_arranged"], layout_sum
                 except script_errors.SCRIPT_FAILURES as error:
                     namespace.clear()
                     script_mesh_check.after(bpy, self._prior)

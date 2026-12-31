@@ -352,6 +352,7 @@ class HiddenTools:
             finally:
                 with bg_lock:
                     self._hidden_opening = False
+        if name == "angelo_close_file" and isinstance(arguments, dict) and arguments.get("discard"): return coded("invalid", "angelo_close_file(discard=true) is only supported on remote angelo-server sessions.")
         bg_lock = getattr(self, "_hidden_made", HiddenTools._hidden_made)
         with bg_lock:
             background = getattr(self, "_background_session", None)

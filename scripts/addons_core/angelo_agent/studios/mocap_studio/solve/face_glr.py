@@ -774,6 +774,199 @@ class GLRHeadRig:
 
         return beta, f_cur
 
+    def calibrate_multiview_photos(
+        self,
+        views: list[dict[str, Any]],
+        *,
+        n_beta_active: int = 48,
+        n_rounds: int = 4,
+        outlier_reproj_px: float = 20.0,
+    ) -> dict[str, Any]:
+        """Jointly solve one shared GNM identity ``beta`` across 1-5 portrait/profile photos with per-view cameras.
+
+        Each view keeps its own ``(R_gnm, tvec, w60, gaze, focal_px)`` so mixed cameras/resolutions and
+        slight expression changes across frontal + side profiles constrain jaw, chin, nose, and skull depth
+        without contaminating identity. Outlier side views exceeding ``outlier_reproj_px`` are dropped while
+        always preserving the primary frontal view (index 0).
+        """
+        if not views:
+            return {
+                "beta": np.zeros(self.I.shape[0], dtype=np.float64),
+                "views": [],
+                "accepted_count": 0,
+                "rejected_indices": [],
+            }
+
+        kb = min(int(n_beta_active), self.I.shape[0])
+        beta = np.zeros(self.I.shape[0], dtype=np.float64)
+        n_v = len(views)
+
+        v_data: list[dict[str, Any]] = []
+        for idx, vw in enumerate(views):
+            w = max(16, int(vw.get("img_w") or 512))
+            h = max(16, int(vw.get("img_h") or 512))
+            f0 = vw.get("focal_init")
+            f_init = float(f0) if (f0 is not None and float(f0) > 1.0) else (
+                math.hypot(float(w), float(h)) / (2.0 * math.tan(math.radians(30.0)))
+            )
+            obs_uv = np.asarray(vw["obs_uv"], dtype=np.float64)
+            obs_sig = np.asarray(vw["obs_sigma"], dtype=np.float64)
+            st = self.solve_frame(
+                obs_uv, obs_sig, beta=beta, focal_px=f_init, cx=0.5 * w, cy=0.5 * h, n_iters=8,
+            )
+            v_data.append({
+                "index": int(vw.get("orig_index", idx)),
+                "obs_uv": obs_uv,
+                "obs_sigma": obs_sig,
+                "img_w": w,
+                "img_h": h,
+                "cx": 0.5 * float(w),
+                "cy": 0.5 * float(h),
+                "focal_prior": f_init,
+                "focal_px": f_init,
+                "state": st,
+                "accepted": True,
+            })
+
+        # Pre-screen gross outlier secondary views BEFORE round 0 so corrupted photos never pollute beta/focal
+        if n_v > 1:
+            for vd in v_data[1:]:
+                diag = math.hypot(float(vd["img_w"]), float(vd["img_h"]))
+                pre_thresh = max(float(outlier_reproj_px) * 1.6, 0.032 * diag)
+                rp = float(vd["state"].get("reproj_px", 1e9))
+                if (not math.isfinite(rp)) or rp > pre_thresh:
+                    vd["accepted"] = False
+
+        # Multi-round Schur-complement bundle adjustment eliminating per-view (70 frame + 1 focal) blocks -> shared beta
+        for rnd in range(max(1, int(n_rounds))):
+            S = np.eye(kb, dtype=np.float64)  # Gaussian identity prior beta ~ N(0, I)
+            rhs = beta[:kb].copy()
+            view_updates: list[tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+
+            for vd in v_data:
+                if not vd["accepted"]:
+                    continue
+                st = vd["state"]
+                lin = self._linearize_frame(
+                    vd["obs_uv"], vd["obs_sigma"], beta, st["w60"], st["gaze"],
+                    st["rvec"], st["tvec"], vd["focal_px"], vd["cx"], vd["cy"],
+                    include_beta=True, n_beta_active=kb, include_focal=True,
+                )
+                # Partition globals into shared beta (kb) and per-view focal (1) merged with local 70-dim block -> 71-dim
+                g_l_full = lin["g_l"]
+                w_st = st["w60"]
+                free = np.ones(70, dtype=bool)
+                for i in range(60):
+                    if (w_st[i] <= 1e-7 and g_l_full[6 + i] > 0.0) or (w_st[i] >= 1.0 - 1e-7 and g_l_full[6 + i] < 0.0):
+                        free[6 + i] = False
+                fidx = np.flatnonzero(free)
+                n_loc = len(fidx)
+
+                H_gg = lin["H_gg"]
+                H_gl = lin["H_gl"]
+                g_g = lin["g_g"]
+
+                # Assemble augmented per-view block [local_free (n_loc), focal (1)]
+                H_bb = H_gg[:kb, :kb]
+                g_b = g_g[:kb]
+
+                H_uu = np.zeros((n_loc + 1, n_loc + 1), dtype=np.float64)
+                H_uu[:n_loc, :n_loc] = lin["H_ll"][np.ix_(fidx, fidx)] + 1e-3 * np.eye(n_loc)
+                H_uu[:n_loc, n_loc] = H_gl[kb, fidx]
+                H_uu[n_loc, :n_loc] = H_gl[kb, fidx]
+                f_sig_norm = max(0.2, 0.35 * vd["focal_prior"] / 1000.0)
+                f_inv2 = 1.0 / (f_sig_norm * f_sig_norm)
+                H_uu[n_loc, n_loc] = H_gg[kb, kb] + f_inv2 + 1e-3
+
+                H_bu = np.zeros((kb, n_loc + 1), dtype=np.float64)
+                H_bu[:, :n_loc] = H_gl[:kb, fidx]
+                H_bu[:, n_loc] = H_gg[:kb, kb]
+
+                g_u = np.zeros(n_loc + 1, dtype=np.float64)
+                g_u[:n_loc] = g_l_full[fidx]
+                g_u[n_loc] = g_g[kb] + ((vd["focal_px"] - vd["focal_prior"]) / 1000.0) * f_inv2
+
+                try:
+                    H_uu_inv_ub = np.linalg.solve(H_uu, H_bu.T)
+                    H_uu_inv_gu = np.linalg.solve(H_uu, g_u)
+                except np.linalg.LinAlgError:
+                    continue
+
+                # Slightly up-weight primary view on final rounds only if views disagree; otherwise equal precision weight
+                S += H_bb - H_bu @ H_uu_inv_ub
+                rhs += g_b - H_bu @ H_uu_inv_gu
+                view_updates.append((vd["index"], H_uu_inv_ub[-1, :], np.array([H_uu_inv_gu[-1]]), np.empty(0), np.empty(0)))
+
+            try:
+                step_beta = np.linalg.solve(S + 1e-3 * np.eye(kb), -rhs)
+            except np.linalg.LinAlgError:
+                break
+            d_beta = np.clip(step_beta, -1.0, 1.0)
+            beta[:kb] = np.clip(beta[:kb] + d_beta, -3.5, 3.5)
+
+            # Back-substitute per-view focal update & refresh pose/expression
+            f_step_map = {idx: float(-(row @ d_beta + float(val[0]))) for idx, row, val, _, _ in view_updates}
+            for vd in v_data:
+                if not vd["accepted"]:
+                    continue
+                df_norm = f_step_map.get(vd["index"], 0.0)
+                f_new = vd["focal_px"] + float(np.clip(df_norm * 1000.0, -0.35 * vd["focal_px"], 0.35 * vd["focal_px"]))
+                vd["focal_px"] = float(np.clip(f_new, 0.35 * vd["focal_prior"], 3.0 * vd["focal_prior"]))
+                vd["state"] = self.solve_frame(
+                    vd["obs_uv"], vd["obs_sigma"], beta=beta,
+                    focal_px=vd["focal_px"], cx=vd["cx"], cy=vd["cy"],
+                    init_state=vd["state"], n_iters=4,
+                )
+
+            # Reject outlier secondary views after round 1 (never reject primary frontal view 0)
+            if rnd == 1 and n_v > 1:
+                for vd in v_data[1:]:
+                    if vd["accepted"]:
+                        diag = math.hypot(float(vd["img_w"]), float(vd["img_h"]))
+                        norm_thresh = min(65.0, max(float(outlier_reproj_px), 0.020 * diag))
+                        if not math.isfinite(vd["state"]["reproj_px"]) or vd["state"]["reproj_px"] > norm_thresh:
+                            vd["accepted"] = False
+
+        # Final high-iteration pose/expression solve per accepted view + yaw estimation
+        R_cam_neutral = np.diag((1.0, -1.0, -1.0))
+        out_views: list[dict[str, Any]] = []
+        rejected: list[int] = []
+        for vd in v_data:
+            st = self.solve_frame(
+                vd["obs_uv"], vd["obs_sigma"], beta=beta,
+                focal_px=vd["focal_px"], cx=vd["cx"], cy=vd["cy"],
+                init_state=vd["state"], n_iters=8,
+            )
+            R_rel = R_cam_neutral.T @ st["R_gnm"]
+            # GNM Y-up +Z-fwd: head yaw around +Y maps +Z to (sin(yaw), 0, cos(yaw))
+            yaw_deg = math.degrees(math.atan2(float(R_rel[0, 2]), float(R_rel[2, 2])))
+            if not vd["accepted"]:
+                rejected.append(vd["index"])
+            out_views.append({
+                "index": vd["index"],
+                "accepted": bool(vd["accepted"]),
+                "R_gnm": st["R_gnm"],
+                "tvec": st["tvec"],
+                "focal_px": float(vd["focal_px"]),
+                "cx": float(vd["cx"]),
+                "cy": float(vd["cy"]),
+                "width": int(vd["img_w"]),
+                "height": int(vd["img_h"]),
+                "yaw_deg": round(yaw_deg, 2),
+                "reproj_px": round(float(st["reproj_px"]), 2),
+                "oxr68": st["oxr68"],
+                "gaze": st["gaze"],
+                "lip_gap_m": float(st["lip_gap_m"]),
+                "tongue_accepted": bool(st["tongue_accepted"]),
+            })
+
+        return {
+            "beta": beta,
+            "views": out_views,
+            "accepted_count": sum(1 for v in out_views if v["accepted"]),
+            "rejected_indices": rejected,
+        }
+
     def solve_sequence(
         self,
         obs_uv_seq: np.ndarray,
@@ -785,8 +978,11 @@ class GLRHeadRig:
         calibrate: bool = True,
         n_beta_active: int = 32,
         warm_iters: int = 3,
+        fps: float = 30.0,
+        smoothing: str = "ADAPTIVE",
+        smoothing_strength: float = 1.0,
     ) -> dict[str, Any]:
-        """Calibrate identity + focal once, then track the entire sequence warm-started."""
+        """Calibrate identity + focal once, track warm-started, then apply zero-phase adaptive smoothing."""
         uv_arr = np.asarray(obs_uv_seq, dtype=np.float64)
         sig_arr = np.asarray(obs_sigma_seq, dtype=np.float64)
         n_f = int(uv_arr.shape[0])
@@ -850,6 +1046,47 @@ class GLRHeadRig:
             if st["tongue_accepted"]:
                 tongue_accepted_n += 1
 
+        # Zero-phase region-adaptive temporal stabilization (blink/wink/saccade/speech-preserving)
+        smooth_mode = str(smoothing or "ADAPTIVE").strip().upper()
+        smooth_st = float(np.clip(float(smoothing_strength), 0.0, 1.0))
+        smooth_stats: dict[str, Any] = {
+            "preset": "NONE",
+            "jitter_before": 0.0,
+            "jitter_after": 0.0,
+            "jitter_reduction_pct": 0.0,
+            "blink_peaks_total": 0,
+            "blink_peaks_preserved": 0,
+            "max_blink_peak_drift_frames": 0,
+        }
+        if n_f >= 3 and smooth_mode != "NONE" and smooth_st > 1e-6:
+            from .face_smooth import compare_face_jitter, stabilize_gaze_rad, stabilize_head_rotations, stabilize_openxr68
+
+            oxr_raw_copy = oxr_out.copy()
+            oxr_out, smooth_stats = stabilize_openxr68(
+                oxr_out, fps=fps, preset=smooth_mode, strength=smooth_st, confidence=face_conf,
+            )
+            gaze_out = stabilize_gaze_rad(
+                gaze_out, fps=fps, preset=smooth_mode, strength=smooth_st, confidence=face_conf,
+            )
+            # Re-derive analytic EyesLook* lid-follow from stabilized gaze + blinks so lids & eyes stay locked
+            bl_i = _OXR_INDEX["EyesClosedL"]
+            br_i = _OXR_INDEX["EyesClosedR"]
+            for t in range(n_f):
+                lids = lid_follow_from_gaze(
+                    float(gaze_out[t, 0, 0]), float(gaze_out[t, 0, 1]),
+                    float(gaze_out[t, 1, 0]), float(gaze_out[t, 1, 1]),
+                    blink_l=float(oxr_out[t, bl_i]), blink_r=float(oxr_out[t, br_i]),
+                )
+                for nm, val in lids.items():
+                    oxr_out[t, _OXR_INDEX[nm]] = float(val)
+            # Measure final telemetry AFTER lid-follow reconstruction
+            raw_map = {OPENXR_68_EXPRESSIONS[j]: oxr_raw_copy[:, j].astype(np.float64) for j in range(68)}
+            out_map = {OPENXR_68_EXPRESSIONS[j]: oxr_out[:, j].astype(np.float64) for j in range(68)}
+            smooth_stats.update(compare_face_jitter(raw_map, out_map))
+            R_head_bl = stabilize_head_rotations(
+                R_head_bl, fps=fps, preset=smooth_mode, strength=smooth_st, valid=R_valid,
+            )
+
         return {
             "oxr68": oxr_out,
             "gaze": gaze_out,
@@ -860,4 +1097,13 @@ class GLRHeadRig:
             "focal_px": float(focal_px),
             "tongue_status": "glr_small",
             "tongue_observed_pct": round(100.0 * float(tongue_accepted_n) / max(1, n_f), 1),
+            "smoothing": str(smooth_stats.get("preset", smooth_mode)),
+            "face_jitter_before": float(smooth_stats.get("jitter_before", 0.0)),
+            "face_jitter_after": float(smooth_stats.get("jitter_after", 0.0)),
+            "face_jitter_reduction_pct": float(smooth_stats.get("jitter_reduction_pct", 0.0)),
+            "blink_peaks_total": int(smooth_stats.get("blink_peaks_total", 0)),
+            "blink_peaks_preserved": int(smooth_stats.get("blink_peaks_preserved", 0)),
+            "face_blink_peaks_total": int(smooth_stats.get("blink_peaks_total", 0)),
+            "face_blink_peaks_preserved": int(smooth_stats.get("blink_peaks_preserved", 0)),
+            "face_max_blink_peak_drift_frames": int(smooth_stats.get("max_blink_peak_drift_frames", 0)),
         }

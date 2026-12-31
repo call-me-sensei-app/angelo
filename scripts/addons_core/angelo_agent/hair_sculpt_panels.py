@@ -9,7 +9,7 @@ import bpy
 from mathutils import Matrix, Vector
 
 from . import hair_sculpt_math as hmath
-from .hair_sculpt_spec import PANEL_META_PROP, PANEL_TAG
+from .hair_sculpt_spec import PANEL_META_PROP, PANEL_TAG, SCALP_REF_PROP
 from .refusal_codes import RefusalError
 
 
@@ -149,11 +149,12 @@ def build_panel_object(
     else:
         sides = (1.0,)
 
-    all_verts, all_faces, all_uvs = [], [], []
+    all_verts, all_faces, all_uvs, islands_meta = [], [], [], []
     sx, sy, sz = axis_scales
-    for sgn in sides:
+    for island_idx, sgn in enumerate(sides):
         grid = _panel_grid_points(preset, frame, clearance_m, float(width), float(length), float(arch), su, sv, sgn)
         base_idx = len(all_verts)
+        face_start = len(all_faces)
         n_v, n_u = len(grid), len(grid[0])
         metric_verts = [pt for row in grid for pt in row]
         if anchored:
@@ -174,6 +175,7 @@ def build_panel_object(
                 d = base_idx + (iv + 1) * n_u + iu
                 local_faces.append((a, b, c, d))
                 local_uvs.append(((u0, v0), (u1, v0), (u1, v1), (u0, v1)))
+        flipped = False
         if ref_c is not None and local_faces:
             score = sum(
                 hmath.v_dot(
@@ -186,8 +188,32 @@ def build_panel_object(
                 for a, b, c, d in local_faces
             )
             if (score < 0.0) ^ mirrored:
+                flipped = True
                 local_faces = [(a, d, c, b) for a, b, c, d in local_faces]
                 local_uvs = [(u0, u3, u2, u1) for u0, u1, u2, u3 in local_uvs]
+        # Compute outward sign for evaluate_panel_uv's v_cross(tv, tu) directly against ref_c
+        outward_sign = 1.0
+        if ref_c is not None and n_v >= 2 and n_u >= 2:
+            mi, mj = n_v // 2, n_u // 2
+            p00 = metric_verts[max(0, mi - 1) * n_u + max(0, mj - 1)]
+            p10 = metric_verts[max(0, mi - 1) * n_u + min(n_u - 1, mj)]
+            p01 = metric_verts[min(n_v - 1, mi) * n_u + max(0, mj - 1)]
+            n_eval = hmath.v_cross(hmath.v_sub(p01, p00), hmath.v_sub(p10, p00))
+            if hmath.v_dot(n_eval, hmath.v_sub(p00, ref_c)) < 0.0:
+                outward_sign = -1.0
+        islands_meta.append({
+            'index': island_idx,
+            'vert_start': base_idx,
+            'vert_count': n_v * n_u,
+            'face_start': face_start,
+            'face_count': len(local_faces),
+            'segments_u': int(su),
+            'segments_v': int(sv),
+            'outward_sign': outward_sign,
+            'flipped': flipped,
+            'mirror_island': (1 - island_idx) if len(sides) == 2 else island_idx,
+            'mirror_flip_u': (len(sides) != 2),
+        })
         all_faces.extend(local_faces)
         all_uvs.extend(local_uvs)
 
@@ -206,9 +232,12 @@ def build_panel_object(
     obj = track(bpy.data.objects.new(name, mesh))
     obj[PANEL_TAG] = True
     logical_head = head_name if head_name is not None else (head_obj.name if head_obj is not None else '')
+    if logical_head:
+        obj[SCALP_REF_PROP] = logical_head
     obj[PANEL_META_PROP] = json.dumps({
         'preset': preset, 'side': side, 'clearance_mm': float(clearance_mm),
-        'head': logical_head,
+        'head': logical_head, 'segments_u': int(su), 'segments_v': int(sv),
+        'islands': islands_meta,
     }, sort_keys=True)
     obj.show_wire = True
     obj.hide_render = True

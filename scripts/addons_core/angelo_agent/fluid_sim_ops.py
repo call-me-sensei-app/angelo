@@ -13,7 +13,9 @@ import numpy as np
 
 from .action_budget import _update_stage
 from .fluid_vdb_coupling import spatial_neighbors as _spatial_neighbors
+from .gpu_sim_apic_fluid_bridge import ApicFluidError
 from .gpu_sim_native_bridge import run_liquid_native, run_smoke_native
+from .refusal_codes import RefusalError
 from .v300_path_guard import require_write_path
 from . import mesh_buffers
 
@@ -94,7 +96,35 @@ def _run_smoke_fire_solver(p, fps=24.0, is_staged=False):
 
     lin = np.linspace(-0.5 * dom + 0.5 * cell, 0.5 * dom - 0.5 * cell, n, dtype=np.float32)
     zz, yy, xx = np.meshgrid(np.linspace(0.5 * cell, dom - 0.5 * cell, n, dtype=np.float32), lin, lin, indexing="ij")
-    native = run_smoke_native(p, fps=fps)
+    sim_mode = str(p.get("sim_mode") or "FIRE_EXPLOSION").upper()
+    native = None
+    if sim_mode == "STEAM_PLUME":
+        try:
+            from .studios.apic_fluid.ops import run_native_bfecc_steam_frames
+            ep = p["emitter_pos"]
+            er = max(cell * 1.1, float(p["emitter_radius"]))
+            bf = run_native_bfecc_steam_frames(
+                grid_dims=(n, n, n),
+                dx=cell,
+                domain_min=(-0.5 * dom, -0.5 * dom, 0.0),
+                frames=max(1, int(p["frames"])),
+                fps=fps,
+                sim_mode="STEAM_PLUME",
+                advection_mode="BFECC",
+                buoyancy=float(p["buoyancy"]),
+                vorticity=float(p["vorticity"]),
+                cooling_rate=float(p["cooling_rate"]),
+                emitter_kind="SPHERE",
+                emitter_pos=(float(ep[0]), float(ep[1]), float(ep[2])),
+                emitter_radius_m=er,
+            )
+            if bf and bf.get("frame_grids"):
+                d_last, t_last = bf["frame_grids"][-1]
+                native = (d_last, t_last, float(bf.get("max_div", 0.0)), str(bf.get("backend", "CPU")))
+        except Exception:
+            native = None
+    if native is None:
+        native = run_smoke_native(p, fps=fps)
     if native is not None:
         dens, temp, max_div, backend_name = native
     else:
@@ -167,20 +197,25 @@ def _run_smoke_fire_solver(p, fps=24.0, is_staged=False):
             vdb_info = {"planned": True, "vdb_path": str(out_vdb)}
         else:
             from .fluid_vdb_coupling import export_sparse_smoke_vdb
-            vdb_info = export_sparse_smoke_vdb(dens, temp, dom, str(out_vdb))
+            vdb_info = export_sparse_smoke_vdb(dens, temp, dom, str(out_vdb), include_flame=(sim_mode == "FIRE_EXPLOSION"))
     return {
         "pts": pts.tolist(), "density": d_vals.tolist(), "temperature": t_vals.tolist(),
         "voxel_size": cell, "grid_res": n, "domain_size_m": dom, "active_voxels": int(active.sum()),
         "sparse_ratio": round(float(active.mean()), 4), "vdb": vdb_info, "_vdb_deferred": vdb_deferred,
         "max_temp": round(float(temp.max()), 3), "max_div": round(max_div, 5),
+        "sim_mode": sim_mode,
         "sim_ms": round((time.perf_counter() - t0) * 1000.0, 2), "backend": backend_name,
     }
 
 
 def materialize_smoke_volume(scene, name, res, blackbody=True):
+    is_steam = str(res.get("sim_mode") or "").upper() == "STEAM_PLUME"
     if res.get("vdb") and res["vdb"].get("vdb_path"):
         from .fluid_vdb_coupling import materialize_smoke_vdb_volume
-        return materialize_smoke_vdb_volume(scene, name, res["vdb"]["vdb_path"], res.get("domain_size_m", 4.0), blackbody=blackbody)
+        return materialize_smoke_vdb_volume(
+            scene, name, res["vdb"]["vdb_path"], res.get("domain_size_m", 4.0),
+            blackbody=blackbody, is_steam=is_steam,
+        )
     mesh = bpy.data.meshes.new(f"{name}_Voxels")
     pts = res["pts"] or [(0.0, 0.0, 0.2)]
     mesh.from_pydata(pts, [], [])
@@ -216,9 +251,14 @@ def materialize_smoke_volume(scene, name, res, blackbody=True):
     nt = mat.node_tree
     nt.nodes.clear()
     mout, pvol = nt.nodes.new("ShaderNodeOutputMaterial"), nt.nodes.new("ShaderNodeVolumePrincipled")
-    pvol.inputs["Color"].default_value = (0.28, 0.27, 0.30, 1.0)
-    pvol.inputs["Density"].default_value = 3.0
-    pvol.inputs["Anisotropy"].default_value = 0.35
+    if is_steam and not blackbody:
+        pvol.inputs["Color"].default_value = (0.94, 0.95, 0.97, 1.0)
+        pvol.inputs["Density"].default_value = 1.8
+        pvol.inputs["Anisotropy"].default_value = 0.55
+    else:
+        pvol.inputs["Color"].default_value = (0.28, 0.27, 0.30, 1.0)
+        pvol.inputs["Density"].default_value = 3.0
+        pvol.inputs["Anisotropy"].default_value = 0.35
     pvol.inputs["Blackbody Intensity"].default_value = 0.0
     nt.links.new(pvol.outputs["Volume"], mout.inputs["Volume"])
     if mat.name not in [m.name for m in obj.data.materials if m is not None]:
@@ -259,19 +299,23 @@ def materialize_smoke_volume(scene, name, res, blackbody=True):
 
 
 def apply_fluid_smoke_fire_sim(context, operation):
-    """Run sparse 3D Navier-Stokes smoke/fire/explosion simulation and materialize Principled Volume domain."""
+    """Run sparse 3D Navier-Stokes smoke/fire/explosion or BFECC steam simulation and materialize Principled Volume."""
     p = operation["parameters"]
     is_staged = hasattr(context, "track_id") and hasattr(context, "extras")
+    sim_mode = str(p.get("sim_mode") or "FIRE_EXPLOSION").upper()
+    raw_bb = p.get("material_blackbody")
+    blackbody = bool(raw_bb) if raw_bb is not None else (sim_mode == "FIRE_EXPLOSION")
     res = _run_smoke_fire_solver(p, fps=float(getattr(context.scene.render, "fps", 24)), is_staged=is_staged)
     if is_staged:
         context.extras.setdefault("v300_smoke_builds", []).append({
-            "name": p["domain_name"], "res": res, "blackbody": bool(p["material_blackbody"]),
+            "name": p["domain_name"], "res": res, "blackbody": blackbody,
         })
     else:
-        materialize_smoke_volume(context.scene, p["domain_name"], res, bool(p["material_blackbody"]))
+        materialize_smoke_volume(context.scene, p["domain_name"], res, blackbody)
     _update_stage(context)
     return {
-        "domain_name": p["domain_name"], "active_voxels": res["active_voxels"],
+        "domain_name": p["domain_name"], "sim_mode": sim_mode, "material_blackbody": blackbody,
+        "active_voxels": res["active_voxels"],
         "sparse_ratio": res["sparse_ratio"], "max_temp": res["max_temp"],
         "max_divergence": res["max_div"], "sim_ms": res["sim_ms"],
         "vdb": res.get("vdb"), "backend": res.get("backend", "NUMPY"),
@@ -281,14 +325,15 @@ def apply_fluid_smoke_fire_sim(context, operation):
 def _run_pbf_liquid_solver(p, colliders, fps=24.0):
     """Incompressible Position-Based Fluids (PBF/SPH) solver with O(N) spatial hash & BVH coupling."""
     t0 = time.perf_counter()
-    n_p = int(p["particle_count"])
-    b = p["domain_bounds"]
+    n_p = int(p["particle_count"] if p.get("particle_count") is not None else 192)
+    b = p.get("domain_bounds") or [-1.2, -1.2, 0.0, 1.2, 1.2, 2.6]
+    frames = int(p["frames"] if p.get("frames") is not None else 14)
     mn = np.array(b[:3], dtype=np.float64)
     mx = np.array(b[3:6], dtype=np.float64)
     margin = np.minimum(0.02, 0.25 * np.maximum(1e-4, mx - mn))
     h = float(p["smoothing_radius"])
     h2 = h * h
-    rho0 = float(p["rest_density"])
+    rho0 = float(p["rest_density"] if p.get("rest_density") is not None else 1000.0)
     visc = float(p["viscosity"])
     dt = (1.0 / max(1.0, float(fps))) / max(1, int(p["substeps"]))
 
@@ -328,7 +373,7 @@ def _run_pbf_liquid_solver(p, colliders, fps=24.0):
 
     tri_arr = np.array(col_tris, dtype=np.float32) if col_tris else None
     native = run_liquid_native(
-        pos, vel, h, rho0, mass, visc, dt, int(p["frames"]), int(p["substeps"]), 2,
+        pos, vel, h, rho0, mass, visc, dt, frames, int(p["substeps"]), 2,
         mn, mx, margin, collider_tris=tri_arr,
     )
     if native is not None:
@@ -337,7 +382,7 @@ def _run_pbf_liquid_solver(p, colliders, fps=24.0):
     else:
         backend_name = "NUMPY"
         col_hits = 0
-        for _f in range(int(p["frames"])):
+        for _f in range(frames):
             for _s in range(int(p["substeps"])):
                 vel[:, 2] -= 9.81 * dt
                 pred = pos + vel * dt
@@ -460,10 +505,100 @@ def materialize_liquid_surface(scene, name, res, build_mesh=True):
     return obj
 
 
+def _should_use_apic_sparse(p):
+    mode = str(p.get("solver_mode") or "AUTO").upper()
+    if mode == "APIC_SPARSE":
+        return True
+    if mode == "PBF":
+        return False
+    # AUTO routes to Sparse-Tiled APIC when >= 4096 particles, any named preset, quality tier, pour stream,
+    # container profile, surface tension, explicit cell_size_m, or animated USD cache is requested.
+    pc = p.get("particle_count")
+    if pc is not None and int(pc) >= 4096:
+        return True
+    if str(p.get("quality_tier") or "CUSTOM").upper() != "CUSTOM":
+        return True
+    if str(p.get("emitter_mode") or "BLOCK").upper() == "POUR_STREAM":
+        return True
+    if str(p.get("preset") or "CUSTOM").upper() != "CUSTOM":
+        return True
+    if str(p.get("container_profile") or "NONE").upper() != "NONE":
+        return True
+    if p.get("surface_tension") is not None and float(p["surface_tension"]) > 0.0:
+        return True
+    if bool(p.get("cache_sequence", False)) or bool(p.get("output_dir")):
+        return True
+    if p.get("cell_size_m") is not None:
+        return True
+    return False
+
+
 def apply_fluid_liquid_sim(context, operation):
-    """Run coupled PBF/SPH liquid simulation (incl. two-way rigid/cloth coupling) and build water surface."""
+    """Run PBF/SPH or Sparse 8x8x8-Tiled GPU APIC liquid simulation (up to 5M particles, capillary tension, pour inflow, animated USD)."""
     p = operation["parameters"]
+    op_kind = str(p.get("operation") or "SIMULATE").upper()
+    if op_kind == "INSPECT_APIC":
+        from .studios.apic_fluid.ops import inspect_apic_fluid_readiness
+        from .studios.apic_fluid.presets import CONTAINER_PROFILE_NAMES, LIQUID_PRESET_NAMES, QUALITY_TIERS
+        info = inspect_apic_fluid_readiness()
+        info["presets"] = list(LIQUID_PRESET_NAMES)
+        info["container_profiles"] = list(CONTAINER_PROFILE_NAMES)
+        info["quality_tiers"] = {k: {"particle_count": v["particle_count"], "frames": v["frames"], "hint": v["hint"]} for k, v in QUALITY_TIERS.items()}
+        info["read_only"] = True
+        return info
+
     cols = [o for h in p.get("collider_objects", ()) if (o := _resolve_obj(context, context.scene, h)) is not None and o.type == "MESH"]
+    if _should_use_apic_sparse(p):
+        from .studios.apic_fluid.ops import run_apic_liquid_pipeline
+        try:
+            apic_res = run_apic_liquid_pipeline(context, operation, colliders=cols)
+        except ApicFluidError as exc:
+            code_map = {
+                -3: "TILE_CAPACITY_EXCEEDED",
+                -4: "DOMAIN_LIMIT_EXCEEDED",
+                -5: "BACKEND_UNAVAILABLE",
+            }
+            raise RefusalError(str(exc), code=code_map.get(exc.code, "APIC_SIM_ERROR"))
+        if apic_res is not None:
+            _update_stage(context)
+            receipt = {
+                "solver_mode": "APIC_SPARSE",
+                "preset": apic_res["preset"],
+                "quality_tier": apic_res.get("quality_tier", "CUSTOM"),
+                "liquid_name": apic_res["liquid_name"],
+                "object_handle": apic_res.get("object_handle", apic_res["liquid_name"]),
+                "container_object": apic_res.get("container_object"),
+                "particle_count": apic_res["particle_count"],
+                "active_tiles": apic_res["active_tiles"],
+                "tiles_required": apic_res.get("tiles_required", apic_res["active_tiles"]),
+                "grid_dims": apic_res["grid_dims"],
+                "dx": apic_res["dx"],
+                "surface_tension": apic_res["surface_tension"],
+                "pressure_solver": apic_res.get("pressure_solver", "MGPCG"),
+                "converged": bool(apic_res.get("converged", True)),
+                "max_div": apic_res.get("max_div", 0.0),
+                "max_speed_m_s": apic_res.get("max_speed_m_s", 0.0),
+                "pool_level_z": apic_res["pool_level_z"],
+                "pool_valid": bool(apic_res.get("pool_valid", False)),
+                "surface_triangles": int(apic_res.get("surface_triangles", 0)),
+                "frames": apic_res["frames"],
+                "min_z": apic_res["min_z"],
+                "max_z": apic_res["max_z"],
+                "usdc": apic_res["usdc"],
+                "collider_hits": apic_res["collider_hits"],
+                "coupled_rigids": [],
+                "coupled_cloths": [],
+                "warnings": list(apic_res.get("warnings") or ()),
+                "sim_ms": apic_res["sim_ms"],
+                "backend": apic_res["backend"],
+            }
+            staged_entry = apic_res.get("_staged_build_entry")
+            if isinstance(staged_entry, dict):
+                staged_entry["op_result_ref"] = receipt
+            return receipt
+        if str(p.get("solver_mode") or "AUTO").upper() == "APIC_SPARSE":
+            raise RefusalError("Sparse APIC native library unavailable; cannot execute solver_mode='APIC_SPARSE'.", code="BACKEND_UNAVAILABLE")
+
     rigid_pairs = [(h, o) for h in p.get("coupled_rigid_objects", ()) if (o := _resolve_obj(context, context.scene, h)) is not None and o.type == "MESH"]
     cloth_pairs = [(h, o) for h in p.get("coupled_cloth_objects", ()) if (o := _resolve_obj(context, context.scene, h)) is not None and o.type == "MESH"]
     rigids, r_handle_by_name, r_obj_by_name = [o for _, o in rigid_pairs], {o.name: h for h, o in rigid_pairs}, {o.name: o for _, o in rigid_pairs}
@@ -475,7 +610,8 @@ def apply_fluid_liquid_sim(context, operation):
         from .fluid_vdb_coupling import apply_two_way_fluid_coupling
         pos_a, vel_a = np.array(res["pts"], dtype=np.float64), np.array(res["vel"], dtype=np.float64)
         sp = float(p["smoothing_radius"]) * 0.62
-        r_upd, c_upd = apply_two_way_fluid_coupling(pos_a, vel_a, float(p["rest_density"]) * (sp ** 3), float(p["smoothing_radius"]), rigids, cloths, 1.0 / max(1.0, fps))
+        rho0_use = float(p["rest_density"] if p.get("rest_density") is not None else 1000.0)
+        r_upd, c_upd = apply_two_way_fluid_coupling(pos_a, vel_a, rho0_use * (sp ** 3), float(p["smoothing_radius"]), rigids, cloths, 1.0 / max(1.0, fps))
         res["pts"], res["vel"] = pos_a.tolist(), vel_a.tolist()
     if hasattr(context, "track_id") and hasattr(context, "extras"):
         context.extras.setdefault("v300_liquid_builds", []).append({"name": p["liquid_name"], "res": res, "surface_mesh": bool(p["surface_mesh"])})

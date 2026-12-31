@@ -1,0 +1,470 @@
+/* SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+#include "stdcycles.h"
+
+float angelo_sc_ss(float a, float b, float x)
+{
+  float t = clamp((x - a) / (b - a), 0.0, 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}
+
+float angelo_sc_wrap_pi(float a)
+{
+  float two_pi = 6.28318530718;
+  return a - two_pi * floor((a + 3.14159265359) / two_pi);
+}
+
+float angelo_sc_hash(int x, int y, int z)
+{
+  point p = point(float(x) + 0.13, float(y) + 0.29, float(z) + 0.47);
+  return hashnoise(p);
+}
+
+vector angelo_sc_hash3(int x, int y, int z)
+{
+  point p = point(float(x) + 0.37, float(y) + 0.71, float(z) + 0.19);
+  color c = hashnoise(p);
+  return vector(c[0], c[1], c[2]);
+}
+
+void angelo_sc_eval_sheet(float u,
+                          float v,
+                          vector tu,
+                          vector tv,
+                          vector n,
+                          vector t0,
+                          vector b0,
+                          float plane_w,
+                          int pattern,
+                          float density,
+                          float width_m,
+                          float length_m,
+                          float base_dir,
+                          float spread,
+                          float curvature,
+                          float rough_base,
+                          float px_cross,
+                          int seed_i,
+                          int plane_id,
+                          output float total_cov,
+                          output float cov_sum,
+                          output float coh_x,
+                          output float coh_y,
+                          output float best_score,
+                          output vector win_dir,
+                          output float win_rough,
+                          output float win_depth,
+                          output float win_slope)
+{
+  if (plane_w <= 0.02 || density <= 1e-4) {
+    return;
+  }
+
+  float spread_eff = spread;
+  float curv_eff = curvature;
+  float dens_eff = density;
+  float w_base = width_m;
+  float l_base = length_m;
+  int per_cell = 1;
+  int use_arcs = 0;
+
+  if (pattern == 1) {
+    dens_eff = clamp(0.35 + density * 0.65, 0.0, 1.0);
+    w_base = width_m * 0.90;
+    l_base = length_m * 1.35;
+    spread_eff = clamp(spread * 0.14, 0.0, 1.0);
+
+    float ca0 = cos(base_dir);
+    float sa0 = sin(base_dir);
+    float u_along = u * ca0 + v * sa0;
+    float u_across = -u * sa0 + v * ca0;
+    float pitch = max(w_base * (2.35 - 1.25 * dens_eff), 0.00004);
+    float seg_len = max(l_base * 0.65, 0.002);
+    float subpx = angelo_sc_ss(pitch * 0.45, pitch * 2.2, px_cross);
+
+    int bix = int(floor(u_along / seg_len));
+    int biy = int(floor(u_across / pitch));
+    int salt = seed_i * 97 + plane_id * 31 + 17;
+
+    if (subpx < 0.999) {
+      for (int oy = -1; oy <= 1; oy++) {
+        for (int ox = -1; ox <= 1; ox++) {
+          int cx = bix + ox;
+          int cy = biy + oy;
+          if (angelo_sc_hash(cx * 3 + 1, cy * 5 + 2, salt) > dens_eff) {
+            continue;
+          }
+          vector r1 = angelo_sc_hash3(cx + 19, cy - 13, salt + 577);
+          vector r2 = angelo_sc_hash3(cx - 29, cy + 41, salt + 1291);
+          float prio = 0.12 + 0.88 * angelo_sc_hash(cx + 7, cy - 11, salt + 2111);
+
+          float c_along = (float(cx) + 0.15 + 0.70 * r1[0]) * seg_len;
+          float c_across = (float(cy) + 0.25 + 0.50 * r1[1]) * pitch;
+          float qa = u_along - c_along;
+          float qc = u_across - c_across;
+          float half_len = seg_len * (0.45 + 0.50 * r2[0]);
+          float t_end = fabs(qa) / max(half_len, 1e-5);
+          if (t_end >= 1.0) {
+            continue;
+          }
+          float tilt = (r1[2] - 0.5) * 0.35 * spread_eff;
+          float d_signed = qc - qa * tilt;
+          float taper = sqrt(max(1.0 - t_end * t_end, 0.0));
+          float w_local = max(w_base * (0.42 + 0.38 * r2[1]) * (0.35 + 0.65 * taper), 2e-6);
+          float w_eff = max(w_local, 0.5 * px_cross);
+          float abs_d = fabs(d_signed);
+          if (abs_d >= w_eff) {
+            continue;
+          }
+          float prof = angelo_sc_ss(w_eff, 0.0, abs_d);
+          float cov = prof * (1.0 - subpx) * plane_w;
+          if (cov <= 1e-4) {
+            continue;
+          }
+          float ang = base_dir + tilt;
+          vector s3 = tu * cos(ang) + tv * sin(ang);
+          s3 = s3 - n * dot(s3, n);
+          float sl2 = dot(s3, s3);
+          if (sl2 <= 1e-8) {
+            continue;
+          }
+          s3 /= sqrt(sl2);
+
+          total_cov = 1.0 - (1.0 - total_cov) * (1.0 - cov);
+          float phi_s = atan2(dot(s3, b0), dot(s3, t0));
+          coh_x += cos(2.0 * phi_s) * cov;
+          coh_y += sin(2.0 * phi_s) * cov;
+          cov_sum += cov;
+
+          float score = prio * angelo_sc_ss(0.01, 0.25, cov);
+          if (score > best_score) {
+            best_score = score;
+            win_dir = s3;
+            win_rough = clamp(rough_base * (0.82 + 0.36 * r2[2]), 0.01, 1.0);
+            win_depth = prio;
+            win_slope = clamp(d_signed / max(w_eff, 1e-6), -1.0, 1.0) * prof * (1.0 - subpx);
+          }
+        }
+      }
+    }
+
+    if (subpx > 0.001) {
+      vector s_brush = tu * ca0 + tv * sa0;
+      s_brush = s_brush - n * dot(s_brush, n);
+      float sl2 = dot(s_brush, s_brush);
+      s_brush = (sl2 > 1e-8) ? (s_brush / sqrt(sl2)) : t0;
+      float macro_pitch = max(px_cross, pitch);
+      float r_macro = angelo_sc_hash(int(floor(u_along / seg_len)),
+                                     int(floor(u_across / macro_pitch)),
+                                     salt + 911);
+      float cov_far = clamp(dens_eff * (0.68 + 0.28 * r_macro), 0.0, 0.98) * subpx * plane_w;
+      total_cov = 1.0 - (1.0 - total_cov) * (1.0 - cov_far);
+      float phi_s = atan2(dot(s_brush, b0), dot(s_brush, t0));
+      coh_x += cos(2.0 * phi_s) * cov_far;
+      coh_y += sin(2.0 * phi_s) * cov_far;
+      cov_sum += cov_far;
+      float far_score = 0.35 * subpx;
+      if (far_score > best_score) {
+        best_score = far_score;
+        win_dir = s_brush;
+        win_rough = clamp(rough_base * (0.90 + 0.20 * r_macro), 0.01, 1.0);
+        win_depth = 0.5;
+        win_slope = 0.0;
+      }
+    }
+    return;
+  }
+
+  if (pattern == 0) {
+    dens_eff = clamp(density * 0.72, 0.0, 1.0);
+    w_base = width_m * 0.80;
+    l_base = length_m * 1.15;
+    spread_eff = clamp(spread * 0.55, 0.0, 1.0);
+    curv_eff = clamp(curvature * 0.60, 0.0, 1.0);
+    per_cell = 2;
+  }
+  else if (pattern == 2) {
+    dens_eff = clamp(density * 0.90, 0.0, 1.0);
+    spread_eff = clamp(0.55 + spread * 0.45, 0.0, 1.0);
+    curv_eff = clamp(curvature * 0.85, 0.0, 1.0);
+    per_cell = 2;
+  }
+  else if (pattern == 3) {
+    dens_eff = clamp(density * 0.85, 0.0, 1.0);
+    curv_eff = clamp(0.35 + curvature * 0.65, 0.15, 1.0);
+    per_cell = 2;
+    use_arcs = 1;
+  }
+
+  for (int layer = 0; layer < 2; layer++) {
+    float l_scale = (layer == 0) ? 1.0 : 0.48;
+    float w_half = max(w_base * (layer == 0 ? 0.55 : 0.34), 2e-6);
+    float cell_sz = max(l_base * l_scale * 1.20, 0.0008);
+    float inv_cell = 1.0 / cell_sz;
+    int bix = int(floor(u * inv_cell));
+    int biy = int(floor(v * inv_cell));
+    int salt = seed_i * 97 + plane_id * 31 + layer * 131;
+
+    for (int oy = -1; oy <= 1; oy++) {
+      for (int ox = -1; ox <= 1; ox++) {
+        int cx = bix + ox;
+        int cy = biy + oy;
+
+        for (int k = 0; k < per_cell; k++) {
+          float spawn = angelo_sc_hash(cx * 3 + k, cy * 5 + layer, salt);
+          float layer_dens = (layer == 0) ? dens_eff : clamp(dens_eff * 0.80, 0.0, 1.0);
+          if (spawn > layer_dens) {
+            continue;
+          }
+          vector r1 = angelo_sc_hash3(cx + 19 * k + 7, cy - 13 * layer + 11, salt + 577);
+          vector r2 = angelo_sc_hash3(cx - 29 * k + 3, cy + 41 * layer - 5, salt + 1291);
+          float prio = 0.08 + 0.92 * angelo_sc_hash(cx + 7 * k, cy - 11 * layer, salt + 2111);
+
+          float cu = (float(cx) + 0.15 + 0.70 * r1[0]) * cell_sz;
+          float cv = (float(cy) + 0.15 + 0.70 * r1[1]) * cell_sz;
+          float qu = u - cu;
+          float qv = v - cv;
+
+          float d_signed = 1e6;
+          float t_end = 2.0;
+          float dx2 = 1.0;
+          float dy2 = 0.0;
+
+          if (use_arcs != 0) {
+            float rad = cell_sz * (0.28 + 0.56 * r1[2]);
+            float r_loc = hypot(qu, qv);
+            d_signed = r_loc - rad;
+            if (fabs(d_signed) < (w_half + px_cross) * 2.5 && r_loc > 1e-6) {
+              float phi = atan2(qv, qu);
+              float phi0 = base_dir + (r2[0] - 0.5) * 6.28318530718;
+              float half_sweep = (0.25 + 0.85 * curv_eff) * (0.45 + 0.55 * r2[1]);
+              float dphi = angelo_sc_wrap_pi(phi - phi0);
+              t_end = fabs(dphi) / max(half_sweep, 0.08);
+              dx2 = -qv / r_loc;
+              dy2 = qu / r_loc;
+            }
+          }
+          else {
+            float ang = base_dir + (r1[2] - 0.5) * 3.14159265359 * spread_eff;
+            float ca = cos(ang);
+            float sa = sin(ang);
+            float along = qu * ca + qv * sa;
+            float across = -qu * sa + qv * ca;
+            float half_len = cell_sz * (0.22 + 0.58 * r2[0]);
+            t_end = fabs(along) / max(half_len, 1e-5);
+            if (t_end < 1.0) {
+              float bend_k = (r2[1] - 0.5) * 0.48 * curv_eff / max(half_len, 1e-5);
+              float bend = bend_k * (along * along - 0.3333333 * half_len * half_len);
+              d_signed = across - bend;
+              float slope = 2.0 * bend_k * along;
+              float inv_sl = 1.0 / sqrt(1.0 + slope * slope);
+              float lx = inv_sl;
+              float ly = slope * inv_sl;
+              dx2 = lx * ca - ly * sa;
+              dy2 = lx * sa + ly * ca;
+            }
+          }
+
+          if (t_end >= 1.0) {
+            continue;
+          }
+
+          float taper = sqrt(max(1.0 - t_end * t_end, 0.0));
+          float w_local = w_half * (0.25 + 0.75 * taper);
+          float w_eff = max(w_local, 0.5 * px_cross);
+          float abs_d = fabs(d_signed);
+          if (abs_d >= w_eff) {
+            continue;
+          }
+
+          float profile = angelo_sc_ss(w_eff, 0.0, abs_d);
+          float energy = min(1.0, w_local / max(0.5 * px_cross, 1e-6));
+          float cov = profile * energy * plane_w;
+          if (cov <= 1e-4) {
+            continue;
+          }
+
+          vector s3 = tu * dx2 + tv * dy2;
+          s3 = s3 - n * dot(s3, n);
+          float sl2 = dot(s3, s3);
+          if (sl2 <= 1e-8) {
+            continue;
+          }
+          s3 /= sqrt(sl2);
+
+          total_cov = 1.0 - (1.0 - total_cov) * (1.0 - cov);
+          float phi_s = atan2(dot(s3, b0), dot(s3, t0));
+          coh_x += cos(2.0 * phi_s) * cov;
+          coh_y += sin(2.0 * phi_s) * cov;
+          cov_sum += cov;
+
+          float score = prio * angelo_sc_ss(0.01, 0.25, cov);
+          if (score > best_score) {
+            best_score = score;
+            win_dir = s3;
+            win_rough = clamp(rough_base * (0.78 + 0.44 * r2[2]), 0.01, 1.0);
+            win_depth = prio;
+            win_slope = clamp(d_signed / max(w_eff, 1e-6), -1.0, 1.0) * profile * energy;
+          }
+        }
+      }
+    }
+  }
+}
+
+shader node_angelo_scratches_texture(
+    int use_mapping = 0,
+    matrix mapping = matrix(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+    int pattern = 0,
+    point Vector = P,
+    normal NormalIn = N,
+    vector ReferenceTangent = vector(0.0, 0.0, 0.0),
+    float Scale = 1.0,
+    float Density = 0.55,
+    float Width = 0.00045,
+    float Length = 0.045,
+    float Direction = 0.0,
+    float Spread = 0.35,
+    float Curvature = 0.25,
+    float RoughnessIn = 0.22,
+    float Anisotropy = 0.88,
+    float Relief = 0.15,
+    float Seed = 1.0,
+    float MinFootprint = 0.00005,
+    output float Mask = 0.0,
+    output float Anisotropic = 0.0,
+    output vector Tangent = vector(1.0, 0.0, 0.0),
+    output float AnisotropicRotation = 0.0,
+    output float RoughnessOut = 0.22,
+    output float DepthOrder = 0.0,
+    output normal NormalOut = N,
+    output vector ScratchDirection = vector(1.0, 0.0, 0.0))
+{
+  point co = Vector;
+  if (use_mapping) {
+    co = transform(mapping, co);
+  }
+  float sc = max(fabs(Scale), 1e-4);
+  vector sp = vector(co) * sc;
+  float px = max(MinFootprint, max(length(Dx(sp)), length(Dy(sp))));
+  vector n = (dot(vector(NormalIn), vector(NormalIn)) > 1e-8) ? normalize(vector(NormalIn)) :
+                                                                 normalize(vector(N));
+
+  int has_ref = 0;
+  vector t0 = vector(1.0, 0.0, 0.0);
+  if (dot(ReferenceTangent, ReferenceTangent) > 1e-8) {
+    vector proj = ReferenceTangent - n * dot(ReferenceTangent, n);
+    float l2 = dot(proj, proj);
+    if (l2 > 1e-8) {
+      has_ref = 1;
+      t0 = proj / sqrt(l2);
+    }
+  }
+  if (has_ref == 0) {
+    vector axis = (fabs(n[2]) < 0.9) ? vector(0.0, 0.0, 1.0) : vector(1.0, 0.0, 0.0);
+    vector tc = cross(axis, n);
+    float l2 = dot(tc, tc);
+    t0 = (l2 > 1e-8) ? (tc / sqrt(l2)) : vector(1.0, 0.0, 0.0);
+  }
+  vector b0 = normalize(cross(n, t0));
+
+  int pat = int(clamp(float(pattern), 0.0, 4.0));
+  float dens = clamp(Density, 0.0, 1.0);
+  float w_m = clamp(Width, 1e-5, 0.05);
+  float l_m = clamp(Length, 0.0005, 2.0);
+  float spr = clamp(Spread, 0.0, 1.0);
+  float curv = clamp(Curvature, 0.0, 1.0);
+  float r_in = clamp(RoughnessIn, 0.01, 1.0);
+  float aniso_in = clamp(Anisotropy, 0.0, 1.0);
+  float rel_in = clamp(Relief, 0.0, 1.0);
+  int seed_i = int(max(floor(Seed + 0.5), 0.0));
+
+  float total_cov = 0.0;
+  float cov_sum = 0.0;
+  float coh_x = 0.0;
+  float coh_y = 0.0;
+  float best_score = -1.0;
+  vector win_dir = normalize(t0 * cos(Direction) + b0 * sin(Direction));
+  float win_rough = r_in;
+  float win_depth = 0.0;
+  float win_slope = 0.0;
+  float pole_keep = 1.0;
+
+  if (pat == 4) {
+    float r_xy = hypot(sp[0], sp[1]);
+    pole_keep = angelo_sc_ss(0.002, 0.025, r_xy);
+    float ring_pitch = max(w_m * 3.2, 0.00015);
+    float r_idx_f = r_xy / ring_pitch;
+    int r_idx = int(floor(r_idx_f));
+    float frac_r = r_idx_f - float(r_idx) - 0.5;
+    float phi = atan2(sp[1], sp[0]);
+    vector rnd = angelo_sc_hash3(r_idx, seed_i, 7919);
+    float ring_keep = (rnd[0] <= clamp(0.25 + 0.75 * dens, 0.0, 1.0)) ? 1.0 : 0.0;
+    float d_signed = (frac_r + (rnd[1] - 0.5) * 0.25) * ring_pitch;
+    float w_local = max(w_m * (0.45 + 0.35 * rnd[2]), 2e-6);
+    float w_eff = max(w_local, 0.5 * px);
+    float prof = angelo_sc_ss(w_eff, 0.0, fabs(d_signed));
+    float subpx = angelo_sc_ss(ring_pitch * 0.45, ring_pitch * 2.2, px);
+    float cov = mix(prof * ring_keep, clamp(0.50 + 0.45 * dens, 0.0, 0.98), subpx) * pole_keep;
+
+    vector s3 = vector(-sin(phi), cos(phi), 0.0);
+    s3 = s3 - n * dot(s3, n);
+    float sl2 = dot(s3, s3);
+    s3 = (sl2 > 1e-8) ? (s3 / sqrt(sl2)) : t0;
+
+    total_cov = cov;
+    cov_sum = cov;
+    float phi_s = atan2(dot(s3, b0), dot(s3, t0));
+    coh_x = cos(2.0 * phi_s) * cov;
+    coh_y = sin(2.0 * phi_s) * cov;
+    best_score = (cov > 1e-4) ? 1.0 : -1.0;
+    win_dir = s3;
+    win_rough = clamp(r_in * (0.85 + 0.30 * rnd[2]), 0.01, 1.0);
+    win_depth = (cov > 1e-4) ? (0.2 + 0.8 * rnd[0]) : 0.0;
+    win_slope = clamp(d_signed / max(w_eff, 1e-6), -1.0, 1.0) * prof * (1.0 - subpx);
+  }
+  else if (has_ref != 0) {
+    angelo_sc_eval_sheet(sp[0], sp[1], t0, b0, n, t0, b0, 1.0, pat, dens, w_m, l_m,
+                         Direction, spr, curv, r_in, px, seed_i, 0,
+                         total_cov, cov_sum, coh_x, coh_y, best_score, win_dir, win_rough, win_depth, win_slope);
+  }
+  else {
+    float pwx = pow(fabs(n[0]), 4.0);
+    float pwy = pow(fabs(n[1]), 4.0);
+    float pwz = pow(fabs(n[2]), 4.0);
+    float psum = max(pwx + pwy + pwz, 1e-6);
+    pwx /= psum; pwy /= psum; pwz /= psum;
+
+    angelo_sc_eval_sheet(sp[0], sp[1], vector(1.0, 0.0, 0.0), vector(0.0, 1.0, 0.0), n, t0, b0, pwz,
+                         pat, dens, w_m, l_m, Direction, spr, curv, r_in, px, seed_i, 0,
+                         total_cov, cov_sum, coh_x, coh_y, best_score, win_dir, win_rough, win_depth, win_slope);
+    angelo_sc_eval_sheet(sp[0], sp[2], vector(1.0, 0.0, 0.0), vector(0.0, 0.0, 1.0), n, t0, b0, pwy,
+                         pat, dens, w_m, l_m, Direction, spr, curv, r_in, px, seed_i, 1,
+                         total_cov, cov_sum, coh_x, coh_y, best_score, win_dir, win_rough, win_depth, win_slope);
+    angelo_sc_eval_sheet(sp[1], sp[2], vector(0.0, 1.0, 0.0), vector(0.0, 0.0, 1.0), n, t0, b0, pwx,
+                         pat, dens, w_m, l_m, Direction, spr, curv, r_in, px, seed_i, 2,
+                         total_cov, cov_sum, coh_x, coh_y, best_score, win_dir, win_rough, win_depth, win_slope);
+  }
+
+  float mask = clamp(total_cov, 0.0, 1.0);
+  float coh = (cov_sum > 1e-5) ? clamp(hypot(coh_x, coh_y) / cov_sum, 0.0, 1.0) : 1.0;
+  vector s_dir = normalize(win_dir - n * dot(win_dir, n));
+  vector h_tan = cross(n, s_dir);
+  float hl2 = dot(h_tan, h_tan);
+  h_tan = (hl2 > 1e-8) ? (h_tan / sqrt(hl2)) : b0;
+
+  float rot_rad = atan2(dot(h_tan, b0), dot(h_tan, t0));
+  float rot_turn = rot_rad / 6.28318530718;
+  rot_turn = rot_turn - floor(rot_turn);
+
+  Mask = mask;
+  Anisotropic = clamp(aniso_in * mask * mix(0.35, 1.0, coh) * pole_keep, 0.0, 1.0);
+  Tangent = h_tan;
+  AnisotropicRotation = rot_turn;
+  RoughnessOut = (best_score > -0.5) ? win_rough : r_in;
+  DepthOrder = (best_score > -0.5) ? win_depth : 0.0;
+  NormalOut = normal(normalize(n + h_tan * (win_slope * rel_in * 0.45)));
+  ScratchDirection = s_dir;
+}

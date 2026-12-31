@@ -31,8 +31,9 @@ IMPORT_EXT_TO_FORMAT = {
     ".usd": "USD", ".usdc": "USD", ".usda": "USD", ".usdz": "USD",
     ".obj": "OBJ", ".abc": "ABC", ".stl": "STL", ".ply": "PLY",
     ".step": "STEP", ".stp": "STEP", ".iges": "IGES", ".igs": "IGES", ".dxf": "DXF", ".dwg": "DWG", ".3dm": "3DM", ".ifc": "IFC",
+    ".vrm": "VRM", ".vrma": "VRMA",
 }
-_SCANNED_FORMATS = frozenset({"FBX", "GLTF", "OBJ", "STL"})
+_SCANNED_FORMATS = frozenset({"FBX", "GLTF", "OBJ", "STL", "VRM", "VRMA"})
 _CAD_IMPORT_FORMATS = frozenset({"STEP", "IGES", "DXF", "DWG", "3DM"})
 _FORMAT_ALIASES = {"GLB": "GLTF", "USDC": "USD", "USDA": "USD", "USDZ": "USD", "STP": "STEP", "IGS": "IGES"}
 

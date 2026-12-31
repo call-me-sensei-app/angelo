@@ -11,7 +11,7 @@ LOOK_LABELS = {"NONE": n_("Custom", "Angelo"), "CLEAR": n_("Clear Day", "Angelo"
                "FAIR": n_("Fair Weather", "Angelo"), "PARTLY_CLOUDY": n_("Partly Cloudy", "Angelo"),
                "OVERCAST": n_("Overcast", "Angelo"), "SUMMER_HAZE": n_("Summer Haze", "Angelo"),
                "DUST": n_("Dust", "Angelo"), "MORNING_MIST": n_("Morning Mist", "Angelo"), "FOG": n_("Fog", "Angelo"),
-               "STORM": n_("Storm", "Angelo")}   # As sky_ui's items.
+               "STORM": n_("Storm", "Angelo"), "WHITEOUT": n_("Whiteout", "Angelo")}   # As sky_ui's items.
 STAR_LABELS = {"SUN": n_("Sun", "Angelo"), "BLUE_STAR": n_("Blue Star", "Angelo"),
                "WHITE_STAR": n_("White Star", "Angelo"), "YELLOW_WHITE_STAR": n_("Yellow-White Star", "Angelo"),
                "ORANGE_DWARF": n_("Orange Dwarf", "Angelo"), "RED_DWARF": n_("Red Dwarf", "Angelo")}

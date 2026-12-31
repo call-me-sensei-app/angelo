@@ -20,6 +20,8 @@ from .vrm_glb_io import (  # noqa: F401
     append_image_bytes,
     build_glb,
     compact_glb_buffers,
+    extract_glb_image_bytes,
+    extract_glb_texture_bytes,
     parse_glb,
     read_accessor_floats,
 )
@@ -147,6 +149,77 @@ def _transform_mesh_in_place(doc, bin_data, mesh_idx, mat4):
                 out.append((nx, ny, nz))
         return _write_vec_accessor(doc, bin_data, acc_i, out, target=34962, include_minmax=False)
 
+    def xform_morph_norm(acc_i, base_norm_acc_i):
+        deltas = read_accessor_floats(doc, bin_data, acc_i)
+        base_vecs = read_accessor_floats(doc, bin_data, base_norm_acc_i) if base_norm_acc_i is not None else None
+        out = []
+        if base_vecs is not None and len(base_vecs) == len(deltas):
+            for (bx, by, bz), (dx, dy, dz) in zip(base_vecs, deltas):
+                nbx = nmat[0][0] * bx + nmat[0][1] * by + nmat[0][2] * bz
+                nby = nmat[1][0] * bx + nmat[1][1] * by + nmat[1][2] * bz
+                nbz = nmat[2][0] * bx + nmat[2][1] * by + nmat[2][2] * bz
+                lb = math.sqrt(nbx * nbx + nby * nby + nbz * nbz)
+                if lb > 1e-12:
+                    nbx, nby, nbz = nbx / lb, nby / lb, nbz / lb
+                mx, my, mz = bx + dx, by + dy, bz + dz
+                nmx = nmat[0][0] * mx + nmat[0][1] * my + nmat[0][2] * mz
+                nmy = nmat[1][0] * mx + nmat[1][1] * my + nmat[1][2] * mz
+                nmz = nmat[2][0] * mx + nmat[2][1] * my + nmat[2][2] * mz
+                lm = math.sqrt(nmx * nmx + nmy * nmy + nmz * nmz)
+                if lm > 1e-12:
+                    nmx, nmy, nmz = nmx / lm, nmy / lm, nmz / lm
+                    out.append((nmx - nbx, nmy - nby, nmz - nbz))
+                else:
+                    out.append((
+                        nmat_unit[0][0] * dx + nmat_unit[0][1] * dy + nmat_unit[0][2] * dz,
+                        nmat_unit[1][0] * dx + nmat_unit[1][1] * dy + nmat_unit[1][2] * dz,
+                        nmat_unit[2][0] * dx + nmat_unit[2][1] * dy + nmat_unit[2][2] * dz,
+                    ))
+        else:
+            for dx, dy, dz in deltas:
+                out.append((
+                    nmat_unit[0][0] * dx + nmat_unit[0][1] * dy + nmat_unit[0][2] * dz,
+                    nmat_unit[1][0] * dx + nmat_unit[1][1] * dy + nmat_unit[1][2] * dz,
+                    nmat_unit[2][0] * dx + nmat_unit[2][1] * dy + nmat_unit[2][2] * dz,
+                ))
+        return _write_vec_accessor(doc, bin_data, acc_i, out, target=34962, include_minmax=False)
+
+    def xform_morph_tan(acc_i, base_tan_acc_i):
+        deltas = read_accessor_floats(doc, bin_data, acc_i)
+        base_vecs = read_accessor_floats(doc, bin_data, base_tan_acc_i) if base_tan_acc_i is not None else None
+        out = []
+        if base_vecs is not None and len(base_vecs) == len(deltas):
+            for brow, (dx, dy, dz) in zip(base_vecs, deltas):
+                bx, by, bz = brow[0], brow[1], brow[2]
+                tbx = lin[0][0] * bx + lin[0][1] * by + lin[0][2] * bz
+                tby = lin[1][0] * bx + lin[1][1] * by + lin[1][2] * bz
+                tbz = lin[2][0] * bx + lin[2][1] * by + lin[2][2] * bz
+                lb = math.sqrt(tbx * tbx + tby * tby + tbz * tbz)
+                if lb > 1e-12:
+                    tbx, tby, tbz = tbx / lb, tby / lb, tbz / lb
+                mx, my, mz = bx + dx, by + dy, bz + dz
+                tmx = lin[0][0] * mx + lin[0][1] * my + lin[0][2] * mz
+                tmy = lin[1][0] * mx + lin[1][1] * my + lin[1][2] * mz
+                tmz = lin[2][0] * mx + lin[2][1] * my + lin[2][2] * mz
+                lm = math.sqrt(tmx * tmx + tmy * tmy + tmz * tmz)
+                if lm > 1e-12:
+                    tmx, tmy, tmz = tmx / lm, tmy / lm, tmz / lm
+                    out.append((tmx - tbx, tmy - tby, tmz - tbz))
+                else:
+                    out.append((
+                        lin_unit[0][0] * dx + lin_unit[0][1] * dy + lin_unit[0][2] * dz,
+                        lin_unit[1][0] * dx + lin_unit[1][1] * dy + lin_unit[1][2] * dz,
+                        lin_unit[2][0] * dx + lin_unit[2][1] * dy + lin_unit[2][2] * dz,
+                    ))
+        else:
+            for dx, dy, dz in deltas:
+                out.append((
+                    lin_unit[0][0] * dx + lin_unit[0][1] * dy + lin_unit[0][2] * dz,
+                    lin_unit[1][0] * dx + lin_unit[1][1] * dy + lin_unit[1][2] * dz,
+                    lin_unit[2][0] * dx + lin_unit[2][1] * dy + lin_unit[2][2] * dz,
+                ))
+        return _write_vec_accessor(doc, bin_data, acc_i, out, target=34962, include_minmax=False)
+
     cache = {}
 
     def cached(key, fn):
@@ -156,6 +229,8 @@ def _transform_mesh_in_place(doc, bin_data, mesh_idx, mat4):
 
     for prim in mesh.get("primitives") or ():
         attrs = prim.get("attributes") or {}
+        orig_norm_ai = attrs.get("NORMAL")
+        orig_tan_ai = attrs.get("TANGENT")
         if "POSITION" in attrs:
             ai = attrs["POSITION"]
             attrs["POSITION"] = cached(("pos", ai), lambda ai=ai: xform_pos(ai, True))
@@ -174,10 +249,16 @@ def _transform_mesh_in_place(doc, bin_data, mesh_idx, mat4):
                 tgt["POSITION"] = cached(("mpos", ai), lambda ai=ai: xform_pos(ai, False))
             if "NORMAL" in tgt:
                 ai = tgt["NORMAL"]
-                tgt["NORMAL"] = cached(("mnorm", ai), lambda ai=ai: xform_norm(ai, False))
+                tgt["NORMAL"] = cached(
+                    ("mnorm", orig_norm_ai, ai),
+                    lambda ai=ai, bn=orig_norm_ai: xform_morph_norm(ai, bn),
+                )
             if "TANGENT" in tgt:
                 ai = tgt["TANGENT"]
-                tgt["TANGENT"] = cached(("mtan3", ai), lambda ai=ai: xform_tan(ai, False))
+                tgt["TANGENT"] = cached(
+                    ("mtan3", orig_tan_ai, ai),
+                    lambda ai=ai, bt=orig_tan_ai: xform_morph_tan(ai, bt),
+                )
 
 
 def _skin_bind_worlds(doc, bin_data, skins, world_before):

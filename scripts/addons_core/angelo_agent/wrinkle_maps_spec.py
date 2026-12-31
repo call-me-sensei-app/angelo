@@ -72,11 +72,11 @@ WRINKLE_MAPS_MUTATIONS = {
 
 WRINKLE_MAPS_NOTES = {
     "wrinkle_tension_maps": (
-        "wrinkle_tension_maps: builds real-time animation- and tension-driven dynamic wrinkle normal maps "
-        "for clothing or facial rigs — installs a zero-Python Geometry Nodes edge-strain modifier "
-        "(angelo_tension_compress / angelo_tension_stretch), bakes physics-simulated or shape-key tangent-space "
-        "Normal_Rest / Normal_Compress / Normal_Stretch + Wrinkle_AO + RGBA region masks onto packed images, "
-        "and wires a live wrinkle-blending shader ready for EEVEE Next, Cycles, and real-time game export."
+        "wrinkle_tension_maps: builds baked physics/shape-key dynamic wrinkle normal-map texture packs "
+        "(prefer for facial rigs or baked-texture engines; use flex_folds_ops for zero-mesh-edit procedural "
+        "pose-driven cloth creases & sheer tights stretching) — installs Geometry Nodes edge-strain "
+        "(angelo_tension_compress / angelo_tension_stretch), bakes Normal_Rest / Normal_Compress / "
+        "Normal_Stretch + Wrinkle_AO + RGBA region masks, and wires live blending for EEVEE/Cycles/export."
     ),
 }
 

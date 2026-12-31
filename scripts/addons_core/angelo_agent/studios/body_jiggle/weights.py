@@ -72,7 +72,9 @@ def compute_region_falloff(verts, normals, region):
     eff_radii[1] = max(eff_radii[1], 1.25 * ell)
     q = rel_c / eff_radii[None, :]
     rho = np.linalg.norm(q, axis=1)
-    ellip_w = smootherstep(1.0 - rho)
+    # Cohesive yet rim-gentle C2 dome profile: fuller central soft-tissue bulk than (1 - rho) alone
+    # while keeping rim gradient moderate so fitted garment hems never crease or fold over.
+    ellip_w = 0.5 * (smootherstep(1.0 - rho) + smootherstep(1.0 - rho * rho))
 
     # Chest-wall / pelvis-wall gate: zero behind base plane B so back of ribcage never moves
     ahead = (pts - base[None, :]) @ ax_y
@@ -114,28 +116,59 @@ def compute_body_weights(verts, normals, regions):
     return out
 
 
-def _nearest_body_spatial_hash(query_pts, body_pts, cand_b_idx, search_radius):
-    """Exact nearest neighbor within ``search_radius`` using an O(N + M) uniform 3D grid (zero O(N*M) RAM)."""
+def _idw_body_weights_spatial_hash(query_pts, body_pts, body_w, cand_b_idx, search_radius, k_neighbors=4):
+    """Smooth inverse-distance-weighted K-nearest transfer within ``search_radius`` via O(N + M) 3D grid.
+
+    Eliminates discontinuous 1-NN spikes on garment rims/cleavage bridges while staying exact when a garment
+    vertex lies directly over a body surface point.
+    """
     n_q = len(query_pts)
-    nearest_b = np.full(n_q, -1, dtype=np.int64)
+    out_w = np.zeros(n_q, dtype=np.float64)
     nearest_d = np.full(n_q, np.inf, dtype=np.float64)
     if n_q == 0 or len(cand_b_idx) == 0:
-        return nearest_b, nearest_d
+        return out_w, nearest_d
 
     cb_pts = body_pts[cand_b_idx]
-    # Fast exact BLAS path when candidate set is small (<= 2500 vertices -> < 20 MB per chunk)
+    cb_w = body_w[cand_b_idx]
+    eps2 = (0.002) ** 2  # 2 mm smoothing floor prevents single-vertex spikes across cleavage gaps
+
+    def _eval_block(sub_q, pts_b, w_b):
+        q_norm2 = np.einsum("ij,ij->i", sub_q, sub_q)[:, None]
+        b_norm2 = np.einsum("ij,ij->i", pts_b, pts_b)[None, :]
+        d2 = np.maximum(0.0, q_norm2 + b_norm2 - 2.0 * (sub_q @ pts_b.T))
+        m_b = d2.shape[1]
+        kk = min(int(k_neighbors), m_b)
+        if kk == 1:
+            idx = np.argmin(d2, axis=1)
+            min_d2 = d2[np.arange(len(sub_q)), idx]
+            return w_b[idx], np.sqrt(min_d2)
+        if kk < m_b:
+            part = np.argpartition(d2, kk - 1, axis=1)[:, :kk]
+            row_i = np.arange(len(sub_q))[:, None]
+            kd2 = d2[row_i, part]
+            kw = w_b[part]
+        else:
+            kd2 = d2
+            kw = np.broadcast_to(w_b[None, :], d2.shape)
+        min_k = np.argmin(kd2, axis=1)
+        min_d = np.sqrt(kd2[np.arange(len(sub_q)), min_k])
+        inv_w = 1.0 / (kd2 + eps2)
+        blended = np.sum(kw * inv_w, axis=1) / np.sum(inv_w, axis=1)
+        # Preserve bit-exact weights for coincident/duplicated body vertices (d < 0.1 mm)
+        coinc = min_d < 1e-4
+        if np.any(coinc):
+            blended[coinc] = kw[coinc, min_k[coinc]]
+        return blended, min_d
+
+    # Fast BLAS path when candidate set is small (<= 2500 vertices -> < 20 MB per chunk)
     if len(cand_b_idx) <= 2500:
-        b_norm2 = np.einsum("ij,ij->i", cb_pts, cb_pts)
         chunk = 1024
         for start in range(0, n_q, chunk):
             end = min(n_q, start + chunk)
-            sub_q = query_pts[start:end]
-            q_norm2 = np.einsum("ij,ij->i", sub_q, sub_q)[:, None]
-            d2 = np.maximum(0.0, q_norm2 + b_norm2[None, :] - 2.0 * (sub_q @ cb_pts.T))
-            best = np.argmin(d2, axis=1)
-            nearest_b[start:end] = cand_b_idx[best]
-            nearest_d[start:end] = np.sqrt(d2[np.arange(len(sub_q)), best])
-        return nearest_b, nearest_d
+            bw_blk, md_blk = _eval_block(query_pts[start:end], cb_pts, cb_w)
+            out_w[start:end] = bw_blk
+            nearest_d[start:end] = md_blk
+        return out_w, nearest_d
 
     # Uniform 3D spatial hash with cell size = search_radius (guaranteed exact within search_radius via 3x3x3 cells)
     cell = max(1e-4, float(search_radius))
@@ -159,21 +192,18 @@ def _nearest_body_spatial_hash(query_pts, body_pts, cand_b_idx, search_radius):
             continue
         n_local = np.concatenate(neigh_parts)
         n_pts = cb_pts[n_local]
-        n_norm2 = np.einsum("ij,ij->i", n_pts, n_pts)
+        n_w = cb_w[n_local]
         q_idx = np.asarray(q_list, dtype=np.int64)
         for s in range(0, len(q_idx), 512):
             sub_qi = q_idx[s:s + 512]
-            sub_q = query_pts[sub_qi]
-            q_norm2 = np.einsum("ij,ij->i", sub_q, sub_q)[:, None]
-            d2 = np.maximum(0.0, q_norm2 + n_norm2[None, :] - 2.0 * (sub_q @ n_pts.T))
-            best = np.argmin(d2, axis=1)
-            nearest_b[sub_qi] = cand_b_idx[n_local[best]]
-            nearest_d[sub_qi] = np.sqrt(d2[np.arange(len(sub_qi)), best])
-    return nearest_b, nearest_d
+            bw_blk, md_blk = _eval_block(query_pts[sub_qi], n_pts, n_w)
+            out_w[sub_qi] = bw_blk
+            nearest_d[sub_qi] = md_blk
+    return out_w, nearest_d
 
 
 def transfer_garment_weights(garment_verts, body_verts, body_region_weights, regions, *, chunk_size=1024):
-    """Copy region weights from nearest body surface point with distance fade over [0.5*R, 1.2*R].
+    """Transfer region weights from nearest body surface points (smooth k=4 IDW) with distance fade over [0.5*R, 1.2*R].
 
     Never uses garment normals so inner and outer cloth faces share the exact same motion field.
     Uses per-region tight candidate AABBs + O(N+M) spatial hashing so 150k-vert characters stay fast & low-RAM.
@@ -207,15 +237,14 @@ def transfer_garment_weights(garment_verts, body_verts, body_region_weights, reg
         cand_b_idx = np.flatnonzero(np.all((b_pts >= r_min - 0.5 * r_m) & (b_pts <= r_max + 0.5 * r_m), axis=1))
         if len(cand_b_idx) == 0:
             continue
-        nearest_b, nearest_d = _nearest_body_spatial_hash(g_pts[cand_g_idx], b_pts, cand_b_idx, search_r)
-        valid = (nearest_b >= 0) & np.isfinite(nearest_d) & (nearest_d <= search_r)
+        blended_w, nearest_d = _idw_body_weights_spatial_hash(g_pts[cand_g_idx], b_pts, bw, cand_b_idx, search_r, k_neighbors=4)
+        valid = np.isfinite(nearest_d) & (nearest_d <= search_r)
         if not np.any(valid):
             continue
         v_g = cand_g_idx[valid]
-        v_b = nearest_b[valid]
         v_d = nearest_d[valid]
         fade = 1.0 - smoothstep(0.5 * r_m, 1.2 * r_m, v_d)
-        copied = bw[v_b] * fade
+        copied = blended_w[valid] * fade
         copied[copied < 1e-5] = 0.0
         out[rkey][v_g] = copied
 
@@ -228,6 +257,15 @@ def transfer_garment_weights(garment_verts, body_verts, body_region_weights, reg
     return out
 
 
+def _anchor_cluster_tuple(val):
+    """Normalize a region anchor entry (single bone name or iterable of rigid-frame siblings) to a non-empty tuple."""
+    if not val:
+        return ()
+    if isinstance(val, str):
+        return (val,)
+    return tuple(str(x) for x in val if x)
+
+
 def compute_bone_weight_redistribution(
     vertex_weights,
     region_weights,
@@ -237,12 +275,15 @@ def compute_bone_weight_redistribution(
     max_influences=4,
     deform_bone_set=None,
 ):
-    """Redistribute skin weights strictly from each region's anchor bone to its jiggle bone (zero-drift invariant).
+    """Redistribute skin weights from each region's anchor bone (or rigid-frame sibling cluster) to its jiggle bone.
 
-    w_jiggle = f(v) * w_anchor(v) ;  w_anchor' = (1 - f(v)) * w_anchor(v)
+    For each bone ``a`` in the region's rigid anchor cluster (e.g. ``('DEF-spine', 'DEF-pelvis.L', 'DEF-pelvis.R')``
+    on Rigify, or ``'Chest'`` on standard rigs):
+      w_jiggle += f(v) * w_a(v) ;  w_a' = (1 - f(v)) * w_a(v)
 
-    When adding a jiggle bone pushes a vertex over ``max_influences``, prunes the smallest non-anchor/non-jiggle
-    deform weight (or smallest overall if needed), renormalizes, records the exact original weight dict in
+    When adding a jiggle bone pushes a vertex over ``max_influences``, first folds remaining secondary
+    rigid-sibling weights into the primary anchor bone (zero geometric drift!), then prunes the smallest
+    non-protected deform weight if still over cap, renormalizes, records the exact original weight dict in
     ``backup`` for lossless REMOVE, and reports ``static_delta_max``.
     """
     n_v = len(vertex_weights)
@@ -253,28 +294,41 @@ def compute_bone_weight_redistribution(
     static_delta_max = 0.0
     cap = max(1, int(max_influences))
 
-    active_regions = [
-        rkey for rkey in REGION_KEYS
-        if rkey in region_weights and rkey in region_to_anchor and rkey in region_to_jiggle_bone
-        and region_to_anchor[rkey] and region_to_jiggle_bone[rkey]
-        and region_to_anchor[rkey] != region_to_jiggle_bone[rkey]
-    ]
+    active_regions = []
+    region_clusters = {}
+    for rkey in REGION_KEYS:
+        if rkey not in region_weights or rkey not in region_to_anchor or rkey not in region_to_jiggle_bone:
+            continue
+        jb = region_to_jiggle_bone[rkey]
+        if not jb:
+            continue
+        cluster = tuple(a for a in _anchor_cluster_tuple(region_to_anchor[rkey]) if a != jb)
+        if cluster:
+            active_regions.append(rkey)
+            region_clusters[rkey] = cluster
 
     for vi in range(n_v):
         orig = dict(vertex_weights[vi])
-        # Gather region requests for this vertex
+        # Gather region requests per bone in each region's rigid anchor cluster
         stolen_by_anchor = {}
-        additions = {}
+        sibling_to_primary = {}
+        primary_anchors = set()
         for rkey in active_regions:
             f = float(region_weights[rkey][vi])
             if f <= 1e-6:
                 continue
-            anc = region_to_anchor[rkey]
+            cluster = region_clusters[rkey]
+            primary = cluster[0]
             jb = region_to_jiggle_bone[rkey]
-            w_anc = float(orig.get(anc, 0.0))
-            if w_anc <= 1e-6:
-                continue
-            stolen_by_anchor.setdefault(anc, []).append((jb, f))
+            for idx_a, anc in enumerate(cluster):
+                w_anc = float(orig.get(anc, 0.0))
+                if w_anc <= 1e-6:
+                    continue
+                stolen_by_anchor.setdefault(anc, []).append((jb, f))
+                if idx_a == 0:
+                    primary_anchors.add(anc)
+                else:
+                    sibling_to_primary.setdefault(anc, primary)
 
         if not stolen_by_anchor:
             new_weights.append(orig)
@@ -299,7 +353,8 @@ def compute_bone_weight_redistribution(
                 rem = max(0.0, w_anc - total_stolen)
                 if rem > 1e-6:
                     updated[anc] = rem
-                    protected.add(anc)
+                    if anc in primary_anchors:
+                        protected.add(anc)
                 else:
                     updated.pop(anc, None)
 
@@ -312,9 +367,24 @@ def compute_bone_weight_redistribution(
             k for k, v in updated.items()
             if v > 1e-6 and (deform_bone_set is None or k in deform_bone_set or k in protected)
         ]
+        # Zero-drift slot consolidation: fold residual secondary rigid-sibling weights into primary anchor first
+        if len(deform_keys) > cap and sibling_to_primary:
+            for sib, prim in sorted(sibling_to_primary.items(), key=lambda kv: updated.get(kv[0], 0.0)):
+                if len(deform_keys) <= cap:
+                    break
+                w_sib = float(updated.get(sib, 0.0))
+                if w_sib > 1e-6 and prim != sib:
+                    updated[prim] = float(updated.get(prim, 0.0)) + w_sib
+                    updated.pop(sib, None)
+                    protected.add(prim)
+                    deform_keys = [
+                        k for k, v in updated.items()
+                        if v > 1e-6 and (deform_bone_set is None or k in deform_bone_set or k in protected)
+                    ]
+
         if len(deform_keys) > cap:
             truncated_count += 1
-            # Prefer keeping protected (jiggle/anchor) weights and highest weights
+            # Prefer keeping protected (jiggle/primary-anchor) weights and highest weights
             non_prot = sorted((updated[k], k) for k in deform_keys if k not in protected)
             drop_n = len(deform_keys) - cap
             dropped_sum = 0.0
@@ -351,18 +421,19 @@ def compute_bone_weight_redistribution(
 
 
 def compute_lockstep_residual(garment_weights, garment_region_weights, region_to_anchor):
-    """Measure max residual ``f(v) * (1 - w_anchor(v))`` where a garment isn't weighted to the chest/hips anchor."""
+    """Measure max residual ``f(v) * (1 - sum_{a in cluster} w_a(v))`` where a garment isn't weighted to the anchor cluster."""
     max_res = 0.0
     n_v = len(garment_weights)
     for rkey, anc in region_to_anchor.items():
         rw = garment_region_weights.get(rkey)
-        if rw is None or not anc:
+        cluster = _anchor_cluster_tuple(anc)
+        if rw is None or not cluster:
             continue
         for vi in range(n_v):
             f = float(rw[vi])
             if f <= 1e-4:
                 continue
-            w_anc = float(garment_weights[vi].get(anc, 0.0))
+            w_anc = sum(float(garment_weights[vi].get(a, 0.0)) for a in cluster)
             res = f * max(0.0, 1.0 - w_anc)
             if res > max_res:
                 max_res = res

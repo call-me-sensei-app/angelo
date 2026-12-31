@@ -3080,9 +3080,22 @@ static bool handle_load_file(bContext *C, const char *filepath_arg, const bool l
    * Instead, enabling auto-execution via `--enable-autoexec` causes the auto-execution
    * check to be skipped (if it's set), so it's fine to always enable the check here. */
   const bool use_scripts_autoexec_check = true;
+  /* Angelo: Windows crash-dialog restart launches with the autosave/quit.blend path as a CLI
+   * argument. Route it through #G_FILE_RECOVER_READ ONLY when it sits directly in the temp
+   * directory AND has a verified private Angelo recovery receipt so ordinary user files in /tmp
+   * can never be hijacked into recovery mode. */
+  const bool temp_recovery = !is_directory && WM_angelo_is_temp_recovery_file(filepath) &&
+                             WM_angelo_has_recovery_receipt(filepath);
+  const bool had_recover_flag = (G.fileflags & G_FILE_RECOVER_READ) != 0;
+  if (temp_recovery) {
+    G.fileflags |= G_FILE_RECOVER_READ;
+  }
   const bool success = !is_directory ?
                            WM_file_read(C, filepath, use_scripts_autoexec_check, &reports) :
                            WM_file_read_project(C, filepath, &reports);
+  if (temp_recovery && !had_recover_flag) {
+    G.fileflags &= ~G_FILE_RECOVER_READ;
+  }
 
   wmWindowManager *wm = CTX_wm_manager(C);
   WM_reports_from_reports_move(wm, &reports);

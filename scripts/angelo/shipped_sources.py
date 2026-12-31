@@ -94,11 +94,27 @@ BUILT_FILES = {
         )
     },
     **{
+        "addons_core/angelo_agent/" + name: "Angelo's native cross-platform Jolt 5.6.0 rigid-body & bonded-destruction library, built by CMake"
+        for name in (
+            "libbf_intern_angelo_jolt.dylib",
+            "libbf_intern_angelo_jolt.so",
+            "bf_intern_angelo_jolt.dll",
+        )
+    },
+    **{
         "addons_core/angelo_agent/" + name: "Angelo's native cross-platform TreeGen procedural vegetation & PBR bridge library, built by CMake"
         for name in (
             "libbf_intern_angelo_treegen.dylib",
             "libbf_intern_angelo_treegen.so",
             "bf_intern_angelo_treegen.dll",
+        )
+    },
+    **{
+        "addons_core/angelo_agent/" + name: "Angelo's native cross-platform C++20 volumetric Mesh-to-Hair, Facial Hair & Hair Cards v2 library, built by CMake"
+        for name in (
+            "libbf_intern_angelo_anyhair.dylib",
+            "libbf_intern_angelo_anyhair.so",
+            "bf_intern_angelo_anyhair.dll",
         )
     },
 }

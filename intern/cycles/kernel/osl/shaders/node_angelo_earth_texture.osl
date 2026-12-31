@@ -1,0 +1,119 @@
+/* SPDX-FileCopyrightText: 2026 Andreas Xirtus (xirtus/Matsynth)
+ * SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+ *
+ * SPDX-License-Identifier: MPL-2.0 */
+
+#include "stdcycles.h"
+
+float angelo_earth_osl_fbm(point p)
+{
+  return noise("perlin", p) +
+         0.5 * noise("perlin", p * 2.03 + vector(17.3, 5.1, 9.7)) +
+         0.25 * noise("perlin", p * 4.11 + vector(3.7, 41.3, 23.9));
+}
+
+point angelo_earth_to_yup(vector v)
+{
+  return point(v[0], v[2], -v[1]);
+}
+
+normal angelo_earth_to_zup(vector v)
+{
+  return normalize(normal(v[0], -v[2], v[1]));
+}
+
+float angelo_earth_eval(int earth_type,
+                        point p,
+                        vector n_yup,
+                        float depth,
+                        float loose,
+                        float sat,
+                        float film,
+                        float wear,
+                        float cover,
+                        output color out_c,
+                        output float out_r)
+{
+  color a = color(0.034, 0.022, 0.014);
+  color c = color(0.165, 0.098, 0.050);
+  color lit = color(0.120, 0.150, 0.030);
+  if (earth_type == 1) { a = color(0.080, 0.056, 0.035); c = color(0.185, 0.125, 0.075); lit = color(0.105, 0.150, 0.042); }
+  else if (earth_type == 2) { a = color(0.034, 0.024, 0.017); c = color(0.150, 0.100, 0.060); lit = color(0.105, 0.150, 0.042); }
+  else if (earth_type == 3) { a = color(0.120, 0.072, 0.043); c = color(0.30, 0.130, 0.060); lit = color(0.160, 0.165, 0.065); }
+  else if (earth_type == 4) { a = color(0.150, 0.115, 0.077); c = color(0.33, 0.245, 0.150); lit = color(0.160, 0.165, 0.065); }
+  else if (earth_type >= 5) { a = color(0.078, 0.058, 0.040); c = color(0.34, 0.290, 0.220); lit = color(0.160, 0.165, 0.065); }
+
+  float fb = angelo_earth_osl_fbm(p * 4.5);
+  float crumb = noise("perlin", p * 65.0);
+  float up = smoothstep(0.15, 0.65, n_yup[1]);
+  out_c = mix(a, c, clamp(depth * 1.4 + 0.35 * (0.5 + 0.5 * fb), 0.0, 1.0));
+  out_c *= (0.88 + 0.24 * crumb);
+  float h = 0.004 * crumb + 0.008 * loose * fb;
+  out_r = 0.90;
+
+  float mat_f = clamp(cover * up * (1.0 - wear) * smoothstep(-0.1, 0.35, fb), 0.0, 1.0);
+  if (mat_f > 0.0) {
+    out_c = mix(out_c, lit * (0.6 + 0.5 * (0.5 + 0.5 * crumb)), mat_f);
+    h += 0.004 * mat_f;
+    out_r = mix(out_r, 0.88, mat_f);
+  }
+  float soak = smoothstep(0.05, 0.85, max(sat, smoothstep(0.0, 0.001, film)));
+  out_c = mix(out_c, out_c * 0.66, soak * (1.0 - 0.6 * mat_f));
+  out_r = mix(out_r, 0.52, soak * smoothstep(0.4, 1.0, sat));
+  if (film > 0.0) {
+    float under = smoothstep(-0.0004, 0.0004, film - h) * up;
+    out_r = mix(out_r, 0.04, under);
+    h = mix(h, max(film, h), under);
+  }
+  return h;
+}
+
+shader node_angelo_earth_texture(
+    int use_mapping = 0,
+    matrix mapping = matrix(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+    int earth_type = 0,
+    point Vector = P,
+    normal NormalIn = N,
+    float Scale = 1.0,
+    float Depth = 0.0,
+    float Loose = 0.0,
+    float Saturation = 0.15,
+    float WaterFilm = 0.0,
+    float Wear = 0.0,
+    float Cover = 0.25,
+    float MinFootprint = 0.00025,
+    output color Color = color(0.1),
+    output normal NormalOut = N,
+    output float Roughness = 0.9,
+    output float Height = 0.0)
+{
+  point co = Vector;
+  if (use_mapping) {
+    co = transform(mapping, co);
+  }
+  float sc = max(fabs(Scale), 1e-4);
+  point p_yup = angelo_earth_to_yup(vector(co) * sc);
+  vector n_yup = normalize(vector(angelo_earth_to_yup(vector(NormalIn))));
+  color c0 = color(0.1);
+  float r0 = 0.9;
+  float h0 = angelo_earth_eval(earth_type, p_yup, n_yup, max(Depth, 0.0), max(Loose, 0.0),
+                               clamp(Saturation, 0.0, 1.0), max(WaterFilm, 0.0),
+                               clamp(Wear, 0.0, 1.0), clamp(Cover, 0.0, 1.0), c0, r0);
+  float e = max(MinFootprint, 0.0003);
+  vector t = (fabs(n_yup[0]) < 0.8) ? vector(1.0, 0.0, 0.0) : vector(0.0, 1.0, 0.0);
+  vector tu = normalize(t - n_yup * dot(t, n_yup));
+  vector tv = cross(n_yup, tu);
+  color cd = color(0.0);
+  float rd = 0.0;
+  float hu = (angelo_earth_eval(earth_type, p_yup + tu * e, n_yup, max(Depth, 0.0), max(Loose, 0.0),
+                                clamp(Saturation, 0.0, 1.0), max(WaterFilm, 0.0),
+                                clamp(Wear, 0.0, 1.0), clamp(Cover, 0.0, 1.0), cd, rd) - h0) / e;
+  float hv = (angelo_earth_eval(earth_type, p_yup + tv * e, n_yup, max(Depth, 0.0), max(Loose, 0.0),
+                                clamp(Saturation, 0.0, 1.0), max(WaterFilm, 0.0),
+                                clamp(Wear, 0.0, 1.0), clamp(Cover, 0.0, 1.0), cd, rd) - h0) / e;
+
+  Color = clamp(c0, color(0.003), color(0.92));
+  NormalOut = angelo_earth_to_zup(normalize(n_yup - tu * hu - tv * hv));
+  Roughness = clamp(r0, 0.04, 1.0);
+  Height = h0;
+}

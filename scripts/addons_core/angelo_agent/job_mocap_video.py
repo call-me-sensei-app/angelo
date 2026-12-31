@@ -383,6 +383,32 @@ def apply_video_clips_to_scene_steps(
             if "gaze" in npz_d:
                 gaze = np.asarray(npz_d["gaze"], dtype=np.float32)
 
+        # Single-pass facial smoothing: skip if worker already applied smoothing at capture rate!
+        worker_fs = entry.get("face_smoothing_applied") if isinstance(entry.get("face_smoothing_applied"), dict) else None
+        face_smooth_telemetry = dict(worker_fs) if worker_fs else None
+        req_f_sm = str(a.get("face_smoothing") or "ADAPTIVE").upper()
+        req_f_st = float(a.get("face_smoothing_strength", 1.0))
+        if include_face and face_w is not None and len(face_w) >= 3 and worker_fs is None:
+            if req_f_sm != "NONE" and req_f_st > 1e-6:
+                from .studios.mocap_studio.solve.face_smooth import stabilize_gaze_rad, stabilize_openxr68
+                face_w, fs_stats = stabilize_openxr68(
+                    face_w, fps=clip.fps, preset=req_f_sm, strength=req_f_st, confidence=face_conf,
+                )
+                if gaze is not None and len(gaze) == len(face_w):
+                    gaze = stabilize_gaze_rad(
+                        gaze, fps=clip.fps, preset=req_f_sm, strength=req_f_st, confidence=face_conf,
+                    )
+                face_smooth_telemetry = {
+                    "preset": str(fs_stats.get("preset", req_f_sm)),
+                    "strength": req_f_st,
+                    "applied": True,
+                    "jitter_before": float(fs_stats.get("jitter_before", 0.0)),
+                    "jitter_after": float(fs_stats.get("jitter_after", 0.0)),
+                    "jitter_reduction_pct": float(fs_stats.get("jitter_reduction_pct", 0.0)),
+                    "blink_peaks_total": int(fs_stats.get("blink_peaks_total", 0)),
+                    "blink_peaks_preserved": int(fs_stats.get("blink_peaks_preserved", 0)),
+                }
+
         # Speech-gated convex audio+visual mouth fusion BEFORE keying preview or target
         audio_fused = False
         if include_face and face_w is not None and decoded_audio is not None:
@@ -468,11 +494,14 @@ def apply_video_clips_to_scene_steps(
                         if step not in finish_steps:
                             continue
                         if step == "CLEAN":
+                            # Finish CLEAN is strictly body-only: facial data was either already smoothed once
+                            # at capture rate (never double-smooth!) or explicitly disabled (never touch existing face!).
+                            cl_args = {"mode": "FIX", "preserve_raw_action": False, "include_face": False}
                             r_c = apply_mocap_studio_ops(
                                 context,
                                 {"kind": "mocap_studio_ops", "target": target_arm.name,
                                  "parameters": {"operation": "CLEAN", "target": target_arm.name,
-                                                "args": {"mode": "FIX", "preserve_raw_action": False}}},
+                                                "args": cl_args}},
                             )
                             if r_c.get("ok"):
                                 finish_ran.append("CLEAN")
@@ -552,6 +581,7 @@ def apply_video_clips_to_scene_steps(
             "shapes_written": int(face_res["keys_written"]),
             "face_standard": face_res["standard"],
             "gaze_mode": face_res["gaze_mode"],
+            **({"face_smoothing": face_smooth_telemetry} if face_smooth_telemetry else {}),
             "audio_fused": audio_fused,
             "observed": entry.get("observed") or {},
             "finish_ran": finish_ran,
@@ -692,6 +722,8 @@ class VideoMocapRunner(Runner):
                 max_actors=int(self.args.get("max_actors", 2)),
                 include_hands=bool(self.args.get("include_hands", True)),
                 include_face=bool(self.args.get("include_face", True)),
+                face_smoothing=str(self.args.get("face_smoothing") or "ADAPTIVE").upper(),
+                face_smoothing_strength=float(self.args.get("face_smoothing_strength", 1.0)),
                 actor_height_m=self.args.get("actor_height_m"),
                 root_motion=str(self.args.get("root_motion") or "KEEP"),
                 max_frames=min(motion_clip.MAX_FRAMES, max(2, int(self.args.get("max_frames") or motion_clip.MAX_FRAMES))),

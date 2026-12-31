@@ -9,10 +9,10 @@ so in-place mutations from agent code cannot alter validation (``test_native_dia
 
 import math
 
-from . import hair_sculpt_math as hmath, read_only
+from . import hair_sculpt_math as hmath, learn_lessons_spec as lspec, read_only
 
 TOOL_NAME = "angelo_coach_guide"
-ACTIONS = ("SHOW", "CLEAR", "HAIR_PRESET", "MEASURE_FIT")
+ACTIONS = ("SHOW", "CLEAR", "HAIR_PRESET", "MEASURE_FIT", "LIST_LESSONS", "LIST_CONTROLS")
 HAIR_PRESETS = ("FRONT_BANGS", "SIDE_LOCKS", "BACK_LAYER", "BRAID_PATH")
 ACCENT_COLORS = ("TEAL", "AMBER", "CORAL", "RUNNING", "FOCUS")
 
@@ -20,11 +20,11 @@ LEARN_GUIDE_TOOLS = [
     {
         "name": TOOL_NAME,
         "description": (
-            "Read-only 3D overlay, step HUD & fit check (SHOW|CLEAR|HAIR_PRESET|MEASURE_FIT). "
-            "SHOW: curves[{points,label?}], ribbons[{verts,tris}|{grid}], arrows[{start,end,label?}], "
-            "rings[{center,normal?,radius}], boxes[{center,size}], spheres[{center,radius}], "
-            "points[{location}], highlight_object, steps, current_step, shortcut. "
-            "HAIR_PRESET fits scalp_object. MEASURE_FIT scores object_name/active."
+            "Read-only 3D overlay, card spotlight & fit check "
+            "(SHOW|CLEAR|HAIR_PRESET|MEASURE_FIT|LIST_LESSONS|LIST_CONTROLS). "
+            "SHOW: shapes, highlight_object, highlight_control ('card:action'), "
+            "spotlight_hint, steps, current_step, shortcut. "
+            "HAIR_PRESET fits scalp_object; MEASURE_FIT scores object_name/active."
         ),
         "inputSchema": {
             "type": "object",
@@ -33,6 +33,8 @@ LEARN_GUIDE_TOOLS = [
                 "hair_preset": {"type": "string", "enum": list(HAIR_PRESETS)},
                 "scalp_object": {"type": "string"},
                 "highlight_object": {"type": "string"},
+                "highlight_control": {"type": "string"},
+                "spotlight_hint": {"type": "string"},
                 "object_name": {"type": "string"},
                 "step_label": {"type": "string"},
                 "title": {"type": "string"},
@@ -254,9 +256,9 @@ def validate_learn_guide(name, args):
     action = raw_action.strip().upper()
     out = {"action": action}
 
-    if action == "CLEAR":
+    if action in ("CLEAR", "LIST_LESSONS", "LIST_CONTROLS"):
         if set(args) - {"action"}:
-            raise ValueError("CLEAR takes no extra arguments")
+            raise ValueError(f"{action} takes no extra arguments")
         return out
     if action == "MEASURE_FIT":
         if set(args) - {"action", "object_name"}:
@@ -288,8 +290,8 @@ def validate_learn_guide(name, args):
         out["current_step"] = cs
 
     if action == "HAIR_PRESET":
-        if set(args) & (SHAPE_FIELDS | {"highlight_object"}):
-            raise ValueError("HAIR_PRESET cannot be combined with custom shapes or highlight_object")
+        if set(args) & (SHAPE_FIELDS | {"highlight_object", "highlight_control", "spotlight_hint"}):
+            raise ValueError("HAIR_PRESET cannot be combined with custom shapes or highlight targets")
         raw_preset = args.get("hair_preset")
         if not isinstance(raw_preset, str) or raw_preset.strip().upper() not in HAIR_PRESETS:
             raise ValueError("HAIR_PRESET requires hair_preset: " + ", ".join(HAIR_PRESETS))
@@ -302,6 +304,13 @@ def validate_learn_guide(name, args):
         raise ValueError("hair_preset and scalp_object belong to action HAIR_PRESET")
     if "highlight_object" in args:
         out["highlight_object"] = _text(args["highlight_object"], "highlight_object", LIMITS["object_ref"])
+    if "highlight_control" in args:
+        parsed_ctrl = lspec.parse_control_spotlight(args["highlight_control"])
+        if parsed_ctrl is None:
+            raise ValueError("highlight_control cannot be empty")
+        out["highlight_control"] = parsed_ctrl["spec"]
+    if "spotlight_hint" in args:
+        out["spotlight_hint"] = _text(args["spotlight_hint"], "spotlight_hint", LIMITS["hint"], allow_empty=True)
     has_shape = False
     for key, fn in (("curves", _validate_curves), ("ribbons", _validate_ribbons), ("arrows", _validate_arrows),
                     ("rings", _validate_rings), ("boxes", _validate_boxes), ("spheres", _validate_spheres),
@@ -310,9 +319,9 @@ def validate_learn_guide(name, args):
             parsed = fn(args[key])
             out[key] = parsed
             has_shape = has_shape or bool(parsed)
-    has_hud = any(bool(out.get(k)) for k in ("title", "hint", "step_label", "highlight_object", "steps", "shortcut"))
+    has_hud = any(bool(out.get(k)) for k in ("title", "hint", "step_label", "highlight_object", "highlight_control", "steps", "shortcut"))
     if not (has_shape or has_hud):
-        raise ValueError("SHOW requires at least one shape, highlight_object, or HUD text field")
+        raise ValueError("SHOW requires at least one shape, highlight_object, highlight_control, or HUD text field")
     return out
 
 

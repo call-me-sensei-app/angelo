@@ -129,14 +129,16 @@ def _draw():
     if _tool["view"] is None:
         from .card_view import View
         _tool["view"] = View()
+    from . import ui_tokens
     view, scale = _tool["view"], bpy.context.preferences.system.ui_scale
-    if tool.start is not None and tool.end is not None:
-        (ax, ay), (bx, by) = tool.start, tool.end
-        x, y, w, h = min(ax, bx), min(ay, by), abs(bx - ax), abs(by - ay)
-        view.shape(x, y, w, h, kit.TEAL_SOFT, 0)
-        for x1, y1, x2, y2 in ((x, y, x + w, y), (x + w, y, x + w, y + h), (x + w, y + h, x, y + h), (x, y + h, x, y)):
-            view.stroke(x1, y1, x2, y2, kit.TEAL, 1.6 * scale)
-    _draw_hint(view, region, scale, iface_(tool.message), iface_(CANCEL_HINT))
+    with ui_tokens.themed():
+        if tool.start is not None and tool.end is not None:
+            (ax, ay), (bx, by) = tool.start, tool.end
+            x, y, w, h = min(ax, bx), min(ay, by), abs(bx - ax), abs(by - ay)
+            view.shape(x, y, w, h, kit.TEAL_SOFT, 0)
+            for x1, y1, x2, y2 in ((x, y, x + w, y), (x + w, y, x + w, y + h), (x + w, y + h, x, y + h), (x, y + h, x, y)):
+                view.stroke(x1, y1, x2, y2, kit.TEAL, 1.6 * scale)
+        _draw_hint(view, region, scale, iface_(tool.message), iface_(CANCEL_HINT))
 
 
 def _draw_hint(view, region, scale, message, cancel):

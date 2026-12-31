@@ -40,6 +40,10 @@ KEPT_PARTLY = n_("Publishing its output failed partway: the files named as left 
 LEFT_PARTLY = n_("Publishing its output failed partway: the files named as left published couldn't be moved back "
                  "and stay there.")
 FILE_CLOSED = n_("The document was closed or reloaded, which stops Angelo's jobs. Nothing was published.")
+_WRITE_REFUSAL_PREFIX = "Angelo writes only where it made something"  # i18n: fixed C guard prefix (bpy_angelo_guard)
+_CHOOSE_PROJECT_FOLDER_HINT = (
+    "Choose this folder with Preferences > AI Providers > Project folder > Choose Project Folder… "
+    "to let Angelo write there.")  # i18n: English detail inside a failed job start reason
 # ETA only once it means something: some progress after a few seconds.
 ETA_MIN_PROGRESS, ETA_MIN_SECONDS = 0.02, 3.0
 
@@ -67,6 +71,20 @@ def _angelo_started():
     from .edit_tool_hold import _window_manager
     from .input_policy import angelo_started
     return angelo_started(_window_manager())
+
+
+def _confined_start_failure(error):
+    """Preserve the guard's refusal reason when startup hits confinement, and guide write refusals to Project folder."""
+    from . import script_confinement
+    is_confined = isinstance(error, script_confinement.ScriptConfined) or type(error).__name__ == "ScriptConfined"
+    is_read_only = isinstance(error, PermissionError) and getattr(error, "refusal_code", None) == "READ_ONLY"
+    if not (is_confined or is_read_only):
+        return None
+    reason = " ".join(str(error).split()) or ("Angelo couldn't start the job (%s)" % type(error).__name__)
+    if is_read_only or _WRITE_REFUSAL_PREFIX in reason:
+        sep = " " if reason.endswith((".", "!", "?")) else ". "
+        reason = "%s%s%s" % (reason, sep, _CHOOSE_PROJECT_FOLDER_HINT)
+    return {"error": reason, "error_code": "READ_ONLY", "partial_changes_possible": True}
 
 
 class JobManager:
@@ -237,6 +255,8 @@ class JobManager:
                 failure = error_result(error, scene_changed=False)
                 if getattr(error, "template", None):   # Worded from a template: the card shows it translated.
                     failure["refusal"] = {"template": error.template, "fields": dict(getattr(error, "fields", {}))}
+            elif (confined := _confined_start_failure(error)) is not None:
+                failure = confined
             else:
                 failure = {"error": "Angelo couldn't start the job (%s)" % type(error).__name__,
                            "error_code": "UNKNOWN", "partial_changes_possible": True}

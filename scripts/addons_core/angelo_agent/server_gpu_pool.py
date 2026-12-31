@@ -49,6 +49,7 @@ _GPU_TOOL_OPS = {
     "angelo_bake_maps": "bake_maps",
     "angelo_render_frame": "session_tool",
     "angelo_render_preview": "session_tool",
+    "angelo_job_start": "session_tool",
 }
 _GPU_VIEW_SHADINGS = frozenset({"RENDERED", "MATERIAL", "LIT"})
 _GPU_STATE_MUTATING_OPS = frozenset({"blockout_render", "bake_maps"})
@@ -81,6 +82,7 @@ def configure_shader_cache_env(env, cache_dir):
         "__GL_SHADER_DISK_CACHE_PATH": root / "gl",
         "MESA_SHADER_CACHE_DIR": root / "mesa",
         "ANGELO_METAL_BINARY_ARCHIVE_DIR": root / "metal",
+        "ANGELO_GPU_CACHE_DIR": root / "headless_gpu",
         "ANGELO_CACHE_DIR": root,
     }
     applied = {}
@@ -320,9 +322,11 @@ class GpuRenderPool:
 
             mapped_op = _GPU_TOOL_OPS.get(str(tool_name), "session_tool")
             if mapped_op == "session_tool":
+                sp = {"tool": str(tool_name), "arguments": clean_args, "from_agent": bool(from_agent),
+                      **({"max_still_seconds": max(30.0, float(eff_timeout) - 60.0)} if str(tool_name) == "angelo_job_start" else {})}
                 ans = replica.worker.call(
                     "session_tool",
-                    payload={"tool": str(tool_name), "arguments": clean_args, "from_agent": bool(from_agent)},
+                    payload=sp,
                     job_id=f"{sid}-gpu",
                     job_dir=str(job_dir),
                     timeout=eff_timeout,

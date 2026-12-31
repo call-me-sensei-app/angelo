@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from . import card_fold, card_keep_clear as keep, card_kit as kit, studio_command_palette as pal
 from .light_mixer_spec import TINT_PRESET_RGB
+from .studios.cine_camera import card_section as cine_sec
 from .ui_kit_field import FieldState
 from .ui_text import iface_, is_rtl, join, language, n_
 
@@ -82,6 +83,11 @@ CHIP_NO_GROUPS = n_("No Light Groups")
 CHIP_SOLO = n_("Solo: {group}")
 CHIP_GOBO = n_("Gobo: {pattern}")
 CHIP_CYCLES_ONLY = n_("Compositor Light Groups render in Cycles")
+CHIP_CAM_ACTIVE = n_("Cam: {name}")
+CHIP_CAM_NONE = n_("No Active Camera")
+CHIP_CAM_RIG = n_("Rig: {support}")
+CHIP_CAM_LENS = n_("Lens: {lens}")
+CHIP_CAM_CRITIC = n_("Critic: {status}")
 NO_GROUPS_HINT = n_("Click Setup Light Groups to split scene lights into interactive post-render mixer channels.")
 SETUP_BTN = n_("Setup Light Groups")
 PUSH_BTN = n_("Push to Scene Lights")
@@ -196,6 +202,17 @@ class Snapshot:
     vfx_shadow_catchers: int = 0
     vfx_has_lookdev_rig: bool = False
     vfx_plate_name: str = ""
+    active_camera: str = ""
+    active_camera_focal_mm: float = 0.0
+    cine_rig_support: str = ""
+    cine_lens_kit: str = ""
+    cine_proxy_exists: bool = False
+    cine_audit_status: str = ""
+    cine_audit_faults: int = 0
+    cine_audit_looks: int = 0
+    cine_audit_summary: str = ""
+    cine_audit_frames: tuple = ()
+    cine_audit_worst_frame: int = 0
 
 
 class LightMixerCard(kit.BaseCard):
@@ -211,7 +228,7 @@ class LightMixerCard(kit.BaseCard):
         "look_film_apply", "look_film_remove", "look_add_kit", "look_turntable", "look_probe",
         "vfx_ingest_plate", "vfx_shadow_pro", "vfx_match_grain", "vfx_light_wrap", "vfx_set_overscan", "vfx_clear_overscan",
         "vfx_gen_stmaps", "vfx_verify_stmap", "vfx_spawn_lookdev", "vfx_remove_lookdev", "vfx_build_wedge", "vfx_unclip_hdri",
-    })
+    }) | cine_sec.CINE_CARD_ACTIONS
 
     def __init__(self, source):
         self.source = source
@@ -221,6 +238,7 @@ class LightMixerCard(kit.BaseCard):
         self.cam_iso = "100"
         self.cam_kelvin = "5600"
         self.cam_rig_type = "TURNTABLE"
+        cine_sec.init_cine_state(self)
         self.vfx_overscan = "10.0"
         self.vfx_k1 = "-0.06"
         self.backplate_field = FieldState()
@@ -245,8 +263,10 @@ class LightMixerCard(kit.BaseCard):
 
     def select_target_tab(self, target_tab):
         tok = str(target_tab or "").strip().upper()
-        if tok in ("CAMERA", "MATCH", "CAMERA_STUDIO"):
+        if tok in ("CAMERA", "MATCH", "CAMERA_STUDIO", "CINE_CAMERA", "WEIGHTED_CAMERA"):
             self.active_tab = "CAMERA"
+            if tok in ("CINE_CAMERA", "WEIGHTED_CAMERA"):
+                self.cine_open = True
         elif tok in ("VCAM", "PHONE_VCAM", "VIRTUAL_CAMERA"):
             self.active_tab = "VCAM"
         elif tok in ("TRACK", "MATCHMOVE", "VFX_MATCHMOVE"):
@@ -260,6 +280,34 @@ class LightMixerCard(kit.BaseCard):
         self.open_choice = None
         self._version += 1
 
+    def reveal_control(self, action, value=None):
+        """Unfold card and select the tab/disclosure owning ``action`` for Coach spotlighting."""
+        if self.fold.folded:
+            self.fold.folded = False
+            SESSION["collapsed"] = False
+        act = str(action or "")
+        if act in cine_sec.CINE_CARD_ACTIONS or act.startswith("cine_"):
+            self.active_tab = "CAMERA"
+            self.cine_open = True
+        elif act.startswith("cam_"):
+            self.active_tab = "CAMERA"
+        elif act.startswith("vcam_"):
+            self.active_tab = "VCAM"
+        elif act.startswith("mm_"):
+            self.active_tab = "TRACK"
+        elif act.startswith("look_"):
+            self.active_tab = "LOOK"
+        elif act.startswith("vfx_"):
+            self.active_tab = "VFX"
+        elif act in ("apply_gobo", "clear_gobo"):
+            self.active_tab = "MIXER"
+            self.gobo_open = True
+        else:
+            self.active_tab = "MIXER"
+        self.open_choice = None
+        self._version += 1
+        return True
+
     def drag(self, x, top):
         SESSION["anchor"] = (x, self.region_h - top)
 
@@ -272,7 +320,11 @@ class LightMixerCard(kit.BaseCard):
         return (
             state.channels, state.active_light, state.active_gobo, state.render_engine, state.keep_clear,
             state.vfx_overscan_pct, state.vfx_shadow_catchers, state.vfx_has_lookdev_rig, state.vfx_plate_name,
+            state.active_camera, state.active_camera_focal_mm, state.cine_rig_support, state.cine_lens_kit,
+            state.cine_proxy_exists, state.cine_audit_status, state.cine_audit_faults, state.cine_audit_looks,
+            state.cine_audit_summary, state.cine_audit_frames, state.cine_audit_worst_frame,
             self.active_tab, self.cam_fstop, self.cam_shutter, self.cam_iso, self.cam_kelvin, self.cam_rig_type,
+            cine_sec.cine_version_tuple(self),
             self.vfx_overscan, self.vfx_k1,
             self.backplate_field.text, self.backplate_field.editing,
             self.gobo_pattern, self.gobo_scale, self.gobo_softness, self.gobo_rotation, self.gobo_contrast,
@@ -314,6 +366,23 @@ class LightMixerCard(kit.BaseCard):
         )
 
     def _build_chips(self, b, state):
+        if self.active_tab == "CAMERA":
+            chips = [
+                (CHIP_DONE, iface_(CHIP_CAM_ACTIVE, name=state.active_camera))
+                if state.active_camera else (CHIP_PREVIEW, iface_(CHIP_CAM_NONE)),
+            ]
+            if state.cine_rig_support:
+                chips.append((CHIP_DONE, iface_(CHIP_CAM_RIG, support=state.cine_rig_support)))
+            if state.cine_lens_kit:
+                lens_lbl = f"{state.cine_lens_kit} ({state.active_camera_focal_mm:.0f}mm)" if state.active_camera_focal_mm > 0 else state.cine_lens_kit
+                chips.append((CHIP_PREVIEW, iface_(CHIP_CAM_LENS, lens=lens_lbl)))
+            elif state.active_camera_focal_mm > 0:
+                chips.append((CHIP_PREVIEW, iface_(CHIP_CAM_LENS, lens=f"{state.active_camera_focal_mm:.0f}mm")))
+            if state.cine_audit_status:
+                c_kind = CHIP_DONE if state.cine_audit_status == "PASS" else CHIP_WARN
+                chips.append((c_kind, iface_(CHIP_CAM_CRITIC, status=state.cine_audit_status)))
+            b.chips(chips)
+            return
         chips = [
             (CHIP_DONE, iface_(CHIP_GROUPS, count=len(state.channels)))
             if state.channels else (CHIP_PREVIEW, iface_(CHIP_NO_GROUPS)),
@@ -328,15 +397,15 @@ class LightMixerCard(kit.BaseCard):
         b.chips(chips)
 
     def _build_channel_strip(self, b, ch):
-        row_top = b.y
+        row_top, b.y = b.y, b.y + (24.0 - 12.0 * 1.3) / 2 * b.s   # The title centred on the 24 px Solo/Mute pills.
         ev_badge = iface_(EV_BADGE, ev=f"{ch.ev:+.2f}")
         header_room = max(80.0 * b.s, b.inner - 150.0 * b.s)
         raw_title = f"{ch.group}  ·  {ev_badge}"
         elide_fn = getattr(b.view, "elide", None)
         title_txt = elide_fn(raw_title, header_room, 12.0 * b.s) if callable(elide_fn) else raw_title
-        b.paragraph(title_txt, 12.0, kit.TEXT if not ch.muted else kit.MUTED, x=b.pad, width=header_room, leading=1.3)
-        text_bottom = b.y
-        b.y = row_top
+        b.paragraph(title_txt, 12.0, kit.MUTED if ch.muted else kit.TEXT, x=b.pad, width=header_room, leading=1.3,
+                    role="text")   # Not a section title: level with the Solo/Mute pills sharing its row.
+        text_bottom, b.y = b.y, row_top
         b.buttons([
             ("toggle_solo", ch.group, iface_(SOLO_BTN), "selected" if ch.solo else "secondary", True),
             ("toggle_mute", ch.group, iface_(MUTE_BTN), "destructive" if ch.muted else "secondary", True),
@@ -360,7 +429,7 @@ class LightMixerCard(kit.BaseCard):
             (f"{ch.group}|CUSTOM", iface_(TINT_CUSTOM), custom_swatch),
         ]
         b.segmented("set_tint", tint_segs, f"{ch.group}|{ch.tint_preset}", width=b.inner)
-        b.gap(6)
+        b.gap(20)   # A channel break, clearly wider than the spacing inside a channel strip.
 
     def _build(self, view, scale, region_w, ui, state, folded=False):
         b = kit.Builder(view, scale, min(WIDTH * scale, region_w - 40 * scale), ui, padding=16)
@@ -534,6 +603,7 @@ class LightMixerCard(kit.BaseCard):
                 ("cam_rig_remove", None, iface_(CAM_RIG_REM_BTN), "secondary", True),
                 ("done", None, iface_(DONE), "secondary", True),
             ], align="left", height=28)
+            cine_sec.build_cine_camera_section(self, b, kit, state)
             b.collapse_button("collapse", False)
             b.close_button("done")
             return b
@@ -559,7 +629,7 @@ class LightMixerCard(kit.BaseCard):
                     ("page_prev", None, iface_(PAGE_PREV_BTN), "secondary", page > 0),
                     ("page_next", None, iface_(PAGE_NEXT_BTN), "secondary", page + 1 < pages),
                 ], align="left", height=26)
-                b.paragraph(iface_(PAGE_STATUS, page=page + 1, pages=pages), 11.5, kit.MUTED, leading=1.2)
+                b.caption(iface_(PAGE_STATUS, page=page + 1, pages=pages), 11.5)
 
         b.gap(4)
         b.rule()
@@ -666,6 +736,8 @@ class LightMixerCard(kit.BaseCard):
             self.cam_kelvin, self.open_choice = value, None
         elif action == "cam_rig_type":
             self.cam_rig_type, self.open_choice = value, None
+        elif cine_sec.handle_cine_ui_action(self, action, value):
+            pass
         elif action == "gobo_contrast":
             self.gobo_contrast, self.open_choice = value, None
         elif action in self.scene_actions:
@@ -684,6 +756,7 @@ class LightMixerCard(kit.BaseCard):
                     "cam_iso": float(self.cam_iso),
                     "cam_kelvin": float(self.cam_kelvin),
                     "cam_rig_type": self.cam_rig_type,
+                    **cine_sec.cine_options(self),
                     "vfx_overscan": float(self.vfx_overscan),
                     "vfx_k1": float(self.vfx_k1),
                     "backplate_path": self.backplate_field.text.strip(),
@@ -691,6 +764,7 @@ class LightMixerCard(kit.BaseCard):
                 host,
             )
             if ok:
+                cine_sec.post_cine_scene_action(self, action)
                 self.status = (kind, title, body) if title else None
                 self.error = ""
             else:

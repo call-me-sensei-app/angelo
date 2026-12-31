@@ -66,14 +66,20 @@ def _floor_rotation(rotation, rest):
     return Quaternion((0, 0, 1), yaw) @ rest
 
 
-def _targets(track, rest, flags, reach, fps, short):
+def _targets(track, rest, flags, reach, fps, short, preserve_elevation=False):
     """One rigid anchor per uninterrupted contact. Ease corrections only in swing intervals."""
     points = [m.translation.copy() for m, _ in track]
     turns = [m.to_quaternion() for m, _ in track]
     count = len(points)
     level = rest.translation.z
+    runs = list(motion_checks._runs(flags))
+    multi_elev = bool(preserve_elevation)
+    if not multi_elev and len(runs) >= 2:
+        run_zs = [sum(p.z for p in points[a:b]) / max(1, b - a) for a, b in runs]
+        if (max(run_zs) - min(run_zs)) > 0.08:
+            multi_elev = True
     locks = {}
-    for start, stop in motion_checks._runs(flags):
+    for start, stop in runs:
         if start == 0 and stop == count and (points[0] - points[-1]).length > reach * .015:
             # The two authored anchors disagree with a continuous plant. Don't drag one to the other.
             continue
@@ -83,7 +89,8 @@ def _targets(track, rest, flags, reach, fps, short):
         else:
             i = (start + stop - 1) // 2
             place = sum(points[start:stop], Vector()) / (stop - start)
-            place.z = level
+            if not multi_elev:
+                place.z = level
             facing = _floor_rotation(turns[i], rest.to_quaternion())
         for j in range(start, stop):
             locks[j] = (place, facing)
@@ -123,8 +130,9 @@ def _targets(track, rest, flags, reach, fps, short):
             p, _ = result[j]
             u = (j - a) / (b - a)
             lift = min(reach * .10, distance * .2) * (4. * u * (1. - u)) ** 2
-            p.z = max(p.z, level + lift)
-    return result
+            floor_ref = min(pa.z, pb.z) if multi_elev else level
+            p.z = max(p.z, floor_ref + lift)
+    return result, multi_elev
 
 
 def _curves(control, prop, values, original, inside, defaults, first):
@@ -136,7 +144,7 @@ def _curves(control, prop, values, original, inside, defaults, first):
         inside[key] = (control.name, list(enumerate(series[1:-1], first + 1)), series[0], series[-1])
 
 
-def _solve(rig, roles, legs, rows, world, contacts, fps, first):
+def _solve(rig, roles, legs, rows, world, contacts, fps, first, preserve_elevation=False):
     rests = [world @ rig.data.bones[leg["end"]].matrix_local for leg in legs]
     reach = [sum((world.to_3x3() @ (rig.data.bones[leg[b]].head_local - rig.data.bones[leg[a]].head_local)).length
                  for a, b in (("upper", "lower"), ("lower", "end"))) for leg in legs]
@@ -153,7 +161,8 @@ def _solve(rig, roles, legs, rows, world, contacts, fps, first):
     inside, defaults, spans, plants = {}, {}, [], {}
     for side, limb, track, rest, length, mask in zip(_SIDES, legs, tracks, rests, reach, flags):
         control = rig.pose.bones[limb["effector"]]
-        goals = _targets(track, rest, mask, length, fps, contacts is None)
+        goals, is_multi_elev = _targets(track, rest, mask, length, fps, contacts is None,
+                                        preserve_elevation=preserve_elevation)
         toe = roles.get(side + "Toes")
         sole = []
         if toe:
@@ -162,7 +171,7 @@ def _solve(rig, roles, legs, rows, world, contacts, fps, first):
                 sole.append((rest.inverted() @ point, point.z))
         rotations, locations = [], []
         for j, ((matrix, inverse), (p, q)) in enumerate(zip(track, goals)):
-            if 0 < j < len(rows) - 1:
+            if 0 < j < len(rows) - 1 and not is_multi_elev:
                 p.z = max(p.z, rest.translation.z)
                 for offset, z in sole:
                     p.z = max(p.z, z - (q @ (offset * matrix.to_scale())).z)
@@ -224,7 +233,7 @@ def _plant_handles(scene, rig, plants):
     return handles
 
 
-def plant_steps(rig, roles, frames, contacts, fps, shifts=None):
+def plant_steps(rig, roles, frames, contacts, fps, shifts=None, preserve_elevation=False):
     """Correct only this open interval on a staged action. Yield between dependency graph reads."""
     from .job_motion_between import _replace_inside_steps
     controls = _leg_controls(rig, roles)
@@ -254,7 +263,8 @@ def plant_steps(rig, roles, frames, contacts, fps, shifts=None):
                 row[leg["upper"]] = world @ rig.pose.bones[leg["upper"]].head
             rows.append(row)
             yield
-        inside, defaults, plants = _solve(rig, roles, legs, rows, reference, contacts, fps, frames[0])
+        inside, defaults, plants = _solve(rig, roles, legs, rows, reference, contacts, fps, frames[0],
+                                          preserve_elevation=preserve_elevation)
         if inside:
             handles = yield from _plant_handles(scene, rig, plants)
             yield from _replace_inside_steps(rig, inside, frames[0], frames[-1], defaults, fade=False,

@@ -14,6 +14,7 @@ BSDF_SOCKETS = {
     "specular_ior_level": ("Specular IOR Level", "float", "data"),
     "specular_tint": ("Specular Tint", "color4", "linear"),
     "specular_anisotropy": ("Anisotropic", "float", "data"),
+    "specular_anisotropy_rotation": ("Anisotropic Rotation", "float", "data"),
     "coat_weight": ("Coat Weight", "float", "data"),
     "coat_roughness": ("Coat Roughness", "float", "data"),
     "coat_ior": ("Coat IOR", "float", "data"),
@@ -36,6 +37,9 @@ GRAPH_SOCKETS = (
     ("base_color", "Base Color", "color3"),
     ("roughness", "Roughness", "float"),
     ("metallic", "Metallic", "float"),
+    ("specular_anisotropy", "Anisotropic", "float"),
+    ("specular_anisotropy_rotation", "Anisotropic Rotation", "float"),
+    ("tangent", "Tangent", "vector3"),
     ("coat_weight", "Coat Weight", "float"),
     ("coat_roughness", "Coat Roughness", "float"),
     ("sheen_weight", "Sheen Weight", "float"),
@@ -49,7 +53,7 @@ COMPILED_NODE_TYPES = frozenset({
     "TEX_IMAGE", "TEX_NOISE", "TEX_VORONOI", "TEX_WAVE", "TEX_CHECKER",
     "TEX_COORD", "UVMAP", "NEW_GEOMETRY", "VALUE", "RGB",
     "MATH", "VECT_MATH", "MAP_RANGE", "CLAMP", "MIX", "MIX_RGB", "VALTORGB",
-    "INVERT", "HUE_SAT", "BRIGHTCONTRAST", "GAMMA",
+    "INVERT", "HUE_SAT", "BRIGHTCONTRAST", "GAMMA", "RGBTOBW",
     "SEPXYZ", "COMBXYZ", "SEPARATE_COLOR", "COMBINE_COLOR", "SEPRGB", "COMBRGB",
     "MAPPING", "NORMAL_MAP", "BUMP", "FRESNEL", "LAYER_WEIGHT", "REROUTE",
 })
@@ -58,9 +62,36 @@ BAKE_ONLY_NODE_TYPES = frozenset({
     "AMBIENT_OCCLUSION", "BEVEL", "SCRIPT", "TEX_POINTDENSITY", "TEX_IES", "TEX_SKY",
     "TEX_BRICK", "TEX_MAGIC", "TEX_MUSGRAVE", "TEX_GABOR", "CURVE_RGB", "CURVE_VEC",
     "CURVE_FLOAT", "WIREFRAME", "WAVELENGTH", "BLACKBODY", "OBJECT_INFO",
+    "TEX_ANGELO_SOLID", "TEX_ANGELO_EARTH", "TEX_ANGELO_SNOW", "TEX_ANGELO_CLOTH",
+    "TEX_ANGELO_SCRATCHES",
 })
 
 VIEW_DEPENDENT_NODE_TYPES = frozenset({"FRESNEL", "LAYER_WEIGHT", "LIGHT_PATH", "CAMERA"})
+
+LIGHT_DEPENDENT_NODE_TYPES = frozenset({
+    "SHADERTORGB",
+    "LIGHT_EVALUATION",
+    "LIGHT_INFO",
+    "SHADOW_RAYCAST",
+    "LIGHT_ACCUMULATION",
+    "BSDF_TOON",
+})
+
+NPR_SHADER_NODE_TYPES = frozenset({
+    "BSDF_DIFFUSE",
+    "BSDF_GLOSSY",
+    "BSDF_TOON",
+    "BSDF_PRINCIPLED",
+    "EMISSION",
+    "ADD_SHADER",
+    "MIX_SHADER",
+})
+
+OPAQUE_GROUP_PREFIXES = (
+    "Angelo_POM",
+    "Angelo_Weathering_Shader",
+    "AngeloNPRStylized",
+)
 
 
 def clean_float(val, default=0.0):

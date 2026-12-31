@@ -10,8 +10,122 @@ from pathlib import Path
 import threading
 
 
+def validate_preview_diagnostics(clean_p, *, aliases=None, consumed=None):
+    """Validate ``post.preview`` against canonical ``angelo_view`` rules before commit (checking $aliases)."""
+    from . import view_spec
+    from .post_review_guide import _snap_view_resolution
+
+    shading = clean_p.get("shading") or "SOLID"
+    views = list(clean_p.get("views") or ["ISO"])
+    if "against" in clean_p and ("reference" in clean_p or "compare" in clean_p):
+        raise ValueError("post.preview: use either reference/compare or against, not both")
+    if "compare" in clean_p and "reference" not in clean_p and not any(isinstance(v, dict) and "reference" in v for v in views):
+        raise ValueError("post.preview.compare requires post.preview.reference (or views[].reference)")
+
+    ph_base = "scn:" + "0" * 32 + ":"
+    is_al = lambda s: isinstance(s, str) and len(s) <= 33 and s.startswith("$") and s[1:].replace("_", "").isalnum()
+    raw_targets = list(clean_p.get("targets") or ())
+    seen_al, sub_targets = {}, []
+    for t in raw_targets:
+        if is_al(t):
+            if consumed is not None and t in consumed:
+                from .program_temporaries import USED_UP
+                raise ValueError("post.preview: " + (USED_UP % repr(t)))
+            if aliases is not None and t not in aliases:
+                raise ValueError(
+                    f"post.preview: references unknown alias {t!r}; only aliases created earlier in this program can be targeted"
+                )
+            sub_targets.append(seen_al.setdefault(t, f"{ph_base}{len(seen_al) + 1}"))
+        else:
+            sub_targets.append(t)
+    test_views = []
+    fake_ref = "00000000-0000-4000-8000-000000000001"
+    has_ref = "reference" in clean_p
+    for v in views:
+        if isinstance(v, dict):
+            vd = dict(v)
+            if has_ref and "reference" not in vd:
+                vd["reference"] = fake_ref
+            if "compare" in clean_p and "compare" not in vd:
+                vd["compare"] = clean_p["compare"]
+            test_views.append(vd)
+        elif has_ref and "compare" in clean_p and isinstance(v, str) and v in view_spec.AXES:
+            test_views.append({"axis": v, "reference": fake_ref, "compare": clean_p["compare"]})
+        else:
+            test_views.append(v)
+
+    probe = {"views": test_views, "shading": shading}
+    if sub_targets:
+        probe["targets"] = sub_targets
+    if "resolution" in clean_p:
+        probe["resolution"] = _snap_view_resolution(clean_p["resolution"])
+    for key in ("sheet", "isolate", "against", "crop", "annotate"):
+        if key in clean_p:
+            probe[key] = clean_p[key]
+    checked = view_spec.validate_view(view_spec.TOOL_NAME, probe)
+    for key in ("against", "crop", "annotate"):
+        if key in checked:
+            clean_p[key] = checked[key]
+
+
+def build_preview_views(prev, ref_is_attached_id):
+    """Normalize ``post.preview.views`` items, attaching reference/compare onto free or axis cameras."""
+    from . import view_spec
+    out = []
+    for item in list(prev.get("views") or ["ISO"]):
+        if isinstance(item, dict):
+            vdict = dict(item)
+            if "compare" in prev and "compare" not in vdict:
+                vdict["compare"] = prev["compare"]
+            if ref_is_attached_id and "reference" not in vdict:
+                vdict["reference"] = prev["reference"]
+            out.append(vdict)
+        elif ref_is_attached_id and isinstance(item, str) and item in view_spec.AXES and "compare" in prev:
+            out.append({"axis": item, "reference": prev["reference"], "compare": prev["compare"]})
+        else:
+            out.append(item)
+    return out
+
+
+def merge_small_preview_meta(small_ref, captured_views):
+    """Keep diagnostic telemetry and original registered ``view_id`` when ``attach='small'`` writes a thumbnail."""
+    if not isinstance(small_ref, dict) or not captured_views or not isinstance(captured_views[0], dict):
+        return small_ref
+    orig = captured_views[0]
+    merged = dict(small_ref)
+    if orig.get("view_id"):
+        merged["thumbnail_id"] = small_ref.get("id")
+        merged["view_id"] = orig["view_id"]
+    for key in ("shading", "tiles", "diff", "hotspots", "silhouette", "silhouette_diff", "against",
+                "hotspot_crop", "sheet", "grid", "layout", "reference_guide"):
+        if key in orig:
+            merged[key] = orig[key]
+    return merged
+
+
+_PREVIEW_VIEW_FIELDS = (
+    "id", "view_id", "thumbnail_id", "name", "view", "framing", "shading", "reference_guide",
+    "diff", "hotspots", "silhouette", "silhouette_diff", "against", "hotspot_crop", "sheet", "grid", "tiles",
+)
+_PREVIEW_TILE_FIELDS = (
+    "index", "label", "view", "source_size", "diff", "hotspots",
+    "silhouette", "silhouette_diff", "against", "hotspot_crop",
+)
+
+
+def _compact_view_rows(views, receipt_rows_fn):
+    pviews, _ = receipt_rows_fn(views, _PREVIEW_VIEW_FIELDS)
+    for pv in pviews:
+        if isinstance(pv.get("tiles"), list):
+            pv["tiles"] = [
+                {tk: t[tk] for tk in _PREVIEW_TILE_FIELDS if tk in t}
+                for t in pv["tiles"] if isinstance(t, dict)
+            ]
+    return pviews
+
+
 def compact_v320_fields(receipt, result, receipt_rows_fn):
-    """Preserve compact v3.2.0 fields (``dry_run``, ``rolled_back``, ``post``, ``auto_qa``, ``file_rollback``)."""
+    """Preserve compact v3.2.0+ fields (``dry_run``, ``rolled_back``, ``post``, ``post_views``, ``auto_qa``, ``file_rollback``)."""
     if result.get("dry_run"):
         receipt["dry_run"] = True
     if result.get("rolled_back"):
@@ -25,7 +139,7 @@ def compact_v320_fields(receipt, result, receipt_rows_fn):
             prev = post["preview"]
             prev_keep = {k: prev[k] for k in ("attach", "attached", "attached_size", "path", "reference") if k in prev}
             if isinstance(prev.get("views"), list):
-                pviews, _ = receipt_rows_fn(prev["views"], ("id", "view_id", "name", "reference_guide"))
+                pviews = _compact_view_rows(prev["views"], receipt_rows_fn)
                 if pviews:
                     prev_keep["views"] = pviews
             post_keep["preview"] = prev_keep
@@ -40,6 +154,23 @@ def compact_v320_fields(receipt, result, receipt_rows_fn):
             if post.get("failed_step"):
                 post_keep["failed_step"] = post["failed_step"]
         receipt["post"] = post_keep
+    post_views = result.get("post_views")
+    if isinstance(post_views, list):
+        kept_pv = []
+        for entry in post_views[:4]:
+            if not isinstance(entry, dict):
+                continue
+            item = {k: entry[k] for k in ("index", "success", "shading", "targets", "error_code") if k in entry}
+            if entry.get("error"):
+                item["error"] = str(entry["error"])[:300]
+            if isinstance(entry.get("views"), list):
+                pviews = _compact_view_rows(entry["views"], receipt_rows_fn)
+                if pviews:
+                    item["views"] = pviews
+            if item:
+                kept_pv.append(item)
+        if kept_pv:
+            receipt["post_views"] = kept_pv
     auto_qa = result.get("auto_qa")
     if isinstance(auto_qa, dict):
         qa_keep = {k: auto_qa[k] for k in ("ok", "passed", "failed", "baseline_diff", "summary") if k in auto_qa}
@@ -258,6 +389,9 @@ def budget_post_preview_call(args, view_tool, budget_view_fn, scopes):
         vargs["target"] = prev["target"]
     elif prev.get("targets") is not None:
         vargs["targets"] = list(prev["targets"])
+    for fkey in ("sheet", "isolate", "against"):
+        if fkey in prev:
+            vargs[fkey] = prev[fkey]
     return {"tool": view_tool, "arguments": budget_view_fn(vargs, scopes)}
 
 

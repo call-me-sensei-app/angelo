@@ -80,13 +80,16 @@ class DirectTools:
 
     def direct(self, identity, name, arguments, params):
         """Run one direct Angelo tool or ``angelo_part_*`` lifecycle tool."""
+        from . import headless_mcp_contract as _hmc
+        active_mode = getattr(self, "_active_mode", lambda: "compact")()
+        is_direct = (active_mode == "headless" and name in _hmc.HEADLESS_TOOL_SET) or name in _mcp_tools.DIRECT_NAMES
         call_args = dict(arguments) if isinstance(arguments, dict) else {}
-        part = call_args.pop("part", None) if name in _mcp_tools.DIRECT_NAMES else None
+        part = call_args.pop("part", None) if is_direct else None
 
         # If a --background file session is open (or recently expired without explicit close/reopen) and no GUI part
         # was named, route directly to it — never silently falling through an expired background session to the GUI.
         background = self._get_background() if hasattr(self, "_get_background") else getattr(self, "_background_session", None)
-        if part is not None and getattr(self, "_active_mode", lambda: "compact")() == "headless":
+        if part is not None and active_mode == "headless":
             return _direct_result({
                 "code": "not_available",
                 "message": "Parallel part= routing requires Angelo's desktop host and is unavailable in --mode headless.",
@@ -97,7 +100,7 @@ class DirectTools:
                 "message": ("Parallel part= targets Angelo's desktop window, not the active background file session. "
                             "Omit part= to act on the open background file, or call angelo_close_file first."),
             })
-        if background is not None and part is None and name in _mcp_tools.DIRECT_NAMES:
+        if background is not None and part is None and is_direct:
             defer = getattr(self, "_defer_transport_delivery", None)
             if callable(defer) and defer():
                 # Synchronize ONLY background worker calls (never angelo_stop) with any preceding
@@ -111,13 +114,13 @@ class DirectTools:
                     self._register_delivery_hook(identity, hooks[0])
                 return _direct_result(envelope, tool=name, arguments=call_args)
             return _direct_result(self.background_call(name, call_args), tool=name, arguments=call_args)
-        if part is None and name in _mcp_tools.DIRECT_NAMES and getattr(self, "_background_expired", False):
+        if part is None and is_direct and getattr(self, "_background_expired", False):
             return _direct_result({
                 "code": "no_file",
                 "message": ("The background file session ended (idle timeout or disconnected); call angelo_open_file "
                             "to open a file again, or call angelo_close_file to switch back to Angelo's open window."),
             })
-        if part is None and getattr(self, "_active_mode", lambda: "compact")() == "headless":
+        if part is None and active_mode == "headless":
             return _direct_result({
                 "code": "no_file",
                 "message": ("No background .blend session is open in --mode headless; call angelo_open_file first "

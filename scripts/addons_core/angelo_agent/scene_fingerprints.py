@@ -337,8 +337,9 @@ class ObjectFingerprinter:
                 fields["curve_data"] = self.curve_data(obj, work, unsupported)
             if obj.type == "GREASEPENCIL":  # Layers, frames and drawings: its complete exact RNA, as for curves.
                 fields["grease_pencil_data"] = self.curve_data(obj, work, unsupported)
-            if obj.type == "CURVES":  # Hair curves: points, curves and attributes, its complete exact RNA.
-                fields["curves_data"] = self.curve_data(obj, work, unsupported)
+            if obj.type == "CURVES":  # Hair curves: bounded exact BLAKE2b-256 over offsets, attributes, surface & shape keys.
+                from .studios.anyhair.curves_fingerprint import fingerprint_hair_curves
+                fields["curves_data"] = fingerprint_hair_curves(obj, work, unsupported, self.shape_keys, self.resource)
             if obj.type == "POINTCLOUD":  # Native PointCloud / 3DGS splat clouds: bounded exact attribute SHA-256.
                 fields["pointcloud_data"] = self.pointcloud_data(obj, work, unsupported)
             camera_light = self.metadata.camera_light(obj, work)

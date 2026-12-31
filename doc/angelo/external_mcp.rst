@@ -26,6 +26,13 @@ VS Code or any other MCP client) can work with Angelo in **three ways** over the
   Angelo's own built-in agent (``angelo_send``, ``angelo_status``, ``angelo_read``, ``angelo_stop``, ``angelo_settings``,
   ``angelo_new_chat``) and observe the scene, viewport, views, window layout, state, usage, and attached
   ``context_folders`` (which carry forward read-only across document switches).
+* **Mode-aware lazy tool discovery & ``angelo_call_tool``** (4.0.0, ``mcp_tool_routing``): in ``compact`` (23 tools),
+  ``deferred`` (25 tools), ``headless`` (12 tools), and unified ``angelo-server`` MCP (12 tools), ``tools/list`` stays
+  compact for fast first-call latency while ``angelo_action_catalog_search(scope="TOOL")`` lists every tool callable in
+  the active mode (excluding ``NEVER_FOR_APPS`` and desktop-only tools in headless mode, with actionable headless
+  redirect hints) and annotates unlisted tools with ``call_via: "angelo_call_tool"``. Calling ``angelo_call_tool``
+  forwards through the exact same validation, confinement, approval, Undo, and ``_meta.progressToken`` pipeline (never
+  proxying raw ``angelo_execute_python``).
 * **Headless file mode** (``angelo_open_file``): ``mode="background"`` (2.4.0, macOS/Linux/Windows, works even while
   Angelo's GUI is open) opens a lightweight ``--background`` worker for direct windowless tools on a safe working copy
   (or explicit ``output`` / ``in_place``); ``mode="hidden"`` (default, macOS/Windows) launches a hidden Angelo window

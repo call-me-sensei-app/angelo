@@ -31,7 +31,7 @@ from .scene_stores import CursorStore, ObservationStore
 
 MAX_OBJECTS = 20000
 MAX_ELEMENTS = 2000000
-MAX_PACKED_BYTES = 256000000  # Bytes copied by single C calls per read pass.
+MAX_PACKED_BYTES = 288000000  # Bytes copied by single C calls per read pass.
 MAX_METADATA_ITEMS = 32000
 MAX_READ_SECONDS = 2.0
 MAX_PAYLOAD_BYTES = 128000

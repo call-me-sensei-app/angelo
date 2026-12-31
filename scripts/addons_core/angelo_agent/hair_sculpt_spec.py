@@ -40,7 +40,15 @@ CUSTOM_PROFILE_PRESETS = (
 )
 PANEL_PRESETS = ('FRONT_BANGS', 'SIDE_LOCKS', 'BACK_SHELL', 'CROWN_CAP', 'LAYER_SHELL', 'FREE_RIBBON')
 PANEL_SIDES = ('BOTH', 'LEFT', 'RIGHT')
-HIGHLIGHT_PRESET_NAMES = ('SOFT_RING', 'CRISP_COMB', 'DOUBLE_HALO', 'SILKY_GLOW')
+PANEL_OPERATIONS = (
+    'CREATE', 'SHAPE_POINTS', 'PAINT_STRAND', 'ERASE_STRAND',
+    'COMPILE_LOCKS', 'SKETCH_PLAN', 'MIGRATE_SUBASSEMBLY', 'HEAD_PROXY', 'INSPECT',
+)
+PANEL_STRAND_TIERS = ('TRUNK', 'BRANCH', 'TWIG')
+PANEL_SKETCH_PRESETS = ('ANIME_BOB', 'LONG_STRAIGHT', 'TWIN_TAILS', 'SHORT_LAYERED')
+PANEL_SUBASSEMBLY_PRESETS = ('FLUFFY_TAIL', 'TWIN_TAILS', 'ANIME_BANGS', 'SIDE_BRAID_ACCENT', 'AHOGE_CREST')
+PANEL_HEAD_PROXY_SHAPES = ('ANIME_HEAD', 'REALISTIC_HEAD', 'CHIBI_HEAD')
+HIGHLIGHT_PRESET_NAMES = ('SOFT_RING', 'CRISP_COMB', 'DOUBLE_HALO', 'SILKY_GLOW', 'TOUMEIKAN_POM')
 PROJECTION_MODES = ('UV', 'HEAD_DOME')
 HAIR_CONSTRUCTION_METHODS = ('HYBRID_SHEETS', 'SCULPTED_SHEETS', 'LAYERED_CLUMPS')
 
@@ -133,6 +141,12 @@ HIGHLIGHT_PRESETS = read_only.frozen({
         'highlight_strength': 0.65, 'band_height': 0.32, 'band_width': 0.20,
         'comb_breakup': 0.12, 'comb_frequency': 8.0, 'view_tilt': 0.32, 'secondary_strength': 0.30,
     },
+    'TOUMEIKAN_POM': {
+        'highlight_strength': 0.82, 'band_height': 0.30, 'band_width': 0.18,
+        'comb_breakup': 0.28, 'comb_frequency': 12.0, 'view_tilt': 0.28, 'secondary_strength': 0.38,
+        'parallax_depth': 0.065, 'parallax_layers': 3, 'skin_bleed_strength': 0.38,
+        'backlit_strength': 0.45, 'ridge_safe_rim': True, 'shadow_softness': 0.14,
+    },
 })
 
 
@@ -142,8 +156,12 @@ def highlight_preset_params(preset):
 
 
 STYLIZED_HAIR_PANEL_SCHEMA = obj({
+    'operation': enum(PANEL_OPERATIONS, 'CREATE'),
     'preset': enum(PANEL_PRESETS, 'FRONT_BANGS'),
     'head_object': NULLABLE_POINTER,
+    'panel_object': NULLABLE_POINTER,
+    'panel_objects': array(POINTER, 0, 16, []),
+    'island': integer(0, 1, 0),
     'side': enum(PANEL_SIDES, 'BOTH'),
     'clearance_mm': number(0.5, 80.0, 6.0),
     'width': number(0.02, 2.0, 0.22),
@@ -151,7 +169,31 @@ STYLIZED_HAIR_PANEL_SCHEMA = obj({
     'arch': number(-1.0, 1.5, 0.22),
     'segments_u': integer(2, 32, 8),
     'segments_v': integer(2, 32, 10),
-    'name': text(64, default='StylizedHairPanel'),
+    'vertex_index': nullable(integer(0, 4096)),
+    'anchor_xyz': nullable(vector()),
+    'delta': vector([0, -0.012, -0.005]),
+    'soft_radius_m': number(0.005, 0.5, 0.055),
+    'mirror_x': boolean(False),
+    'points_uv': array(array(number(0.0, 1.0), 2, 2), 0, 128, []),
+    'outline_fill': boolean(False),
+    'fill_seed_uv': nullable(array(number(0.0, 1.0), 2, 2)),
+    'width_u': number(0.01, 0.45, 0.11),
+    'radius_u': number(0.005, 0.45, 0.06),
+    'tier': enum(PANEL_STRAND_TIERS, 'TRUNK'),
+    'parent_id': nullable(text(64)),
+    'strand_id': nullable(text(64)),
+    'profile': enum(HAIR_PROFILES, 'DIAMOND'),
+    'thickness': number(0.002, 0.25, 0.014),
+    'sketch_preset': enum(PANEL_SKETCH_PRESETS, 'ANIME_BOB'),
+    'strokes_world': array(array(vector(), 2, 64), 0, 32, []),
+    'clear_sketch': boolean(False),
+    'subassembly_preset': enum(PANEL_SUBASSEMBLY_PRESETS, 'FLUFFY_TAIL'),
+    'source_blend': nullable(text(512)),
+    'auto_refit': boolean(True),
+    'proxy_shape': enum(PANEL_HEAD_PROXY_SHAPES, 'ANIME_HEAD'),
+    'scale_factor': number(0.4, 2.5, 1.0),
+    'z_offset_m': number(-0.3, 0.3, 0.0),
+    'name': nullable(text(64)),
     'alias': ALIAS,
     'location': vector([0, 0, 0]),
     'rotation': ANGLES,
@@ -242,17 +284,26 @@ STYLIZED_HAIR_HIGHLIGHT_SCHEMA = obj({
     'head_center': nullable(vector()),
     'dome_height': number(0.05, 2.0, 0.24),
     'strand_crevice_strength': number(0.0, 1.0, 0.0),
+    'parallax_depth': nullable(number(0.0, 0.25)),
+    'parallax_layers': integer(1, 6, 3),
+    'skin_bleed_strength': nullable(number(0.0, 1.0)),
+    'skin_bleed_color': NULLABLE_RGBA,
+    'backlit_strength': nullable(number(0.0, 2.0)),
+    'ridge_safe_rim': boolean(True),
+    'shadow_softness': nullable(number(0.0, 0.5)),
     'material_name': text(64, default='StylizedHairHighlight'),
     'slot_index': nullable(integer(-1, 31)),
 })
 
 STYLIZED_HAIR_SPEC_SCHEMA = obj({
-    'head_object': POINTER,
+    'head_object': nullable(POINTER),
     'anatomy_colliders': array(POINTER, 0, 16, []),
-    'cameras': array(POINTER, 1, 8, []),
-    'camera_views': array(text(16), 1, 8, []),
+    'cameras': array(POINTER, 0, 8, []),
+    'camera_views': array(text(16), 0, 8, []),
     'construction_method': nullable(enum(HAIR_CONSTRUCTION_METHODS)),
-    'spec_json': text(262144),
+    'spec_json': nullable(text(262144)),
+    'target_root': nullable(POINTER),
+    'patch_ops': nullable(text(131072)),
     'base_dir': nullable(text(512)),
     'persist_datablock': boolean(True),
     'name': text(64, default='StylizedHairSpec'),
@@ -299,9 +350,13 @@ HAIR_NOTES = {
         "from the bottom. Writes a separate UV atlas and packed image over the original shader."
     ),
     'stylized_hair_panel': (
-        "stylized_hair_panel: builds a curved 3D Drawing Panel guide shell (FRONT_BANGS, SIDE_LOCKS, BACK_SHELL, "
-        "CROWN_CAP, LAYER_SHELL, FREE_RIBBON) anchored to optional head_object with clearance_mm (up to 80mm for "
-        "concentric multi-layer hair shells) so curves snap cleanly in 3D depth."
+        "stylized_hair_panel: full Drawing Panel workflow (operation CREATE|SHAPE_POINTS|PAINT_STRAND|ERASE_STRAND|"
+        "COMPILE_LOCKS|SKETCH_PLAN|MIGRATE_SUBASSEMBLY|HEAD_PROXY|INSPECT). Default CREATE builds a curved 3D "
+        "Drawing Panel (FRONT_BANGS, SIDE_LOCKS, BACK_SHELL, CROWN_CAP, LAYER_SHELL, FREE_RIBBON); SHAPE_POINTS "
+        "pulls panel vertices with soft_radius_m falloff + mirror_x; PAINT_STRAND paints/outline-fills Lock-ID "
+        "strands (TRUNK/BRANCH/TWIG) in panel UV space; COMPILE_LOCKS compiles painted strands into clean quad locks; "
+        "SKETCH_PLAN adds 3D reference strokes; MIGRATE_SUBASSEMBLY imports & refits reusable hair/tail cards or "
+        ".blend parts; HEAD_PROXY spawns an aligned head proxy with patch-overlap match score."
     ),
     'stylized_hair_wall': (
         "stylized_hair_wall: lofts 2+ curves/guide_points (or 1 spine with single_spine_width/split_end_v/custom_profile/"
@@ -316,8 +371,9 @@ HAIR_NOTES = {
     ),
     'stylized_hair_highlight': (
         "stylized_hair_highlight: builds an EEVEE Next & Cycles anime hair highlight material (root-tip ombre, optional "
-        "strand_crevice_strength depth, UV or continuous HEAD_DOME angel-ring band, comb breakup, view_tilt) synced to "
-        "Solid display; preserves outline ink slot."
+        "strand_crevice_strength depth, UV or continuous HEAD_DOME angel-ring band, comb breakup, view_tilt; plus "
+        "TOUMEIKAN_POM preset with layered parallax_depth hair luster, front-bang skin_bleed_strength, backlit_strength, "
+        "and ridge_safe_rim reading angelo_smooth_normal) synced to Solid display; preserves outline ink slot."
     ),
     'stylized_hair_spec': (
         "stylized_hair_spec: declarative Spec-Only multi-layer hair builder supporting 3 selectable construction_method "
@@ -339,8 +395,14 @@ HAIR_NOTES = {
 
 HAIR_ERGONOMIC_ENUMS = {
     'stylized_hair_panel': {
+        'operation': frozenset(PANEL_OPERATIONS),
         'preset': frozenset(PANEL_PRESETS),
         'side': frozenset(PANEL_SIDES),
+        'tier': frozenset(PANEL_STRAND_TIERS),
+        'profile': frozenset(HAIR_PROFILES),
+        'sketch_preset': frozenset(PANEL_SKETCH_PRESETS),
+        'subassembly_preset': frozenset(PANEL_SUBASSEMBLY_PRESETS),
+        'proxy_shape': frozenset(PANEL_HEAD_PROXY_SHAPES),
     },
     'stylized_hair_wall': {
         'profile': frozenset(HAIR_PROFILES),
@@ -359,142 +421,16 @@ HAIR_ERGONOMIC_ENUMS = {
 }
 
 HAIR_RGBA_FIELDS = {
-    'stylized_hair_highlight': ('hair_color', 'tip_color', 'shadow_color', 'highlight_color'),
+    'stylized_hair_highlight': ('hair_color', 'tip_color', 'shadow_color', 'highlight_color', 'skin_bleed_color'),
 }
 
-
-def canonical_stylized_hair_wall(result, _raw):
-    params = result['parameters']
-    curves = params['curves']
-    guides = params['guide_points']
-    total = len(curves) + len(guides)
-    if params['profile_points'] and len(params['profile_points']) < 3:
-        raise ValueError('stylized_hair_wall profile_points requires at least 3 2D points')
-    if params['profile_mid_points'] and len(params['profile_mid_points']) < 3:
-        raise ValueError('stylized_hair_wall profile_mid_points requires at least 3 2D points')
-    if params['profile_tip_points'] and len(params['profile_tip_points']) < 3:
-        raise ValueError('stylized_hair_wall profile_tip_points requires at least 3 2D points')
-    single_ok = (
-        not params['cyclic_u'] and (
-            float(params['single_spine_width']) > 1e-6
-            or float(params['split_end_v']) > 1e-4
-            or abs(float(params['curl_turns'])) > 1e-4
-            or float(params['noise_amplitude']) > 1e-5
-            or params['custom_profile'] is not None
-            or len(params['profile_points']) >= 3
-        )
-    )
-    min_curves = 1 if single_ok else 2
-    if total < min_curves:
-        raise ValueError(
-            'stylized_hair_wall requires at least 2 total curves/guide_points (or 1 with single_spine_width > 0)'
-        )
-    if total > MAX_CURVES_PER_WALL:
-        raise ValueError(f'stylized_hair_wall supports at most {MAX_CURVES_PER_WALL} curves/guide_points')
-    if params['cyclic_u'] and total < 3:
-        raise ValueError('stylized_hair_wall with cyclic_u=true requires at least 3 curves')
-    if params['unpose_to_rest'] and (params['armature'] is None or params['scalp_object'] is None):
-        raise ValueError('stylized_hair_wall unpose_to_rest requires both armature and scalp_object')
-
-
-def canonical_stylized_hair_braid(result, _raw):
-    params = result['parameters']
-    if params['curve'] is not None and params['guide_points'] is not None:
-        raise ValueError('stylized_hair_braid accepts either curve or guide_points, not both')
-
-
-def canonical_stylized_hair_spec(result, _raw):
-    import json
-    from . import hair_sculpt_spec_runner as hrunner
-    from .refusal_codes import RefusalError
-
-    params = result['parameters']
-    if len(params['cameras']) != len(params['camera_views']):
-        raise ValueError('stylized_hair_spec cameras and camera_views must have equal length')
-    if len(set(params['camera_views'])) != len(params['camera_views']):
-        raise ValueError('stylized_hair_spec camera_views must be unique')
-    try:
-        parsed = json.loads(params['spec_json'])
-    except (ValueError, TypeError) as err:
-        raise ValueError(f'stylized_hair_spec spec_json is invalid JSON: {err}') from None
-    if not isinstance(parsed, dict):
-        raise ValueError('stylized_hair_spec spec_json must decode to a JSON object')
-    # Inject placeholder head/cameras from the typed handles for pure-Python structural & anti-slab validation!
-    probe = dict(parsed)
-    probe.setdefault('head_object', 'head')
-    probe['cameras'] = {vk: vk for vk in params['camera_views']}
-    if params.get('construction_method') is not None:
-        probe['construction_method'] = params['construction_method']
-    try:
-        hrunner.validate_hair_spec(probe)
-    except RefusalError as err:
-        raise ValueError(str(err)) from None
-
-
-def hair_spec_rules():
-    return {
-        'stylized_hair_texture': lambda result, raw: validate_edit(result['parameters']),
-        'stylized_hair_wall': canonical_stylized_hair_wall,
-        'stylized_hair_braid': canonical_stylized_hair_braid,
-        'stylized_hair_spec': canonical_stylized_hair_spec,
-    }
-
-
-def hair_references(kind, params):
-    if kind == 'stylized_hair_panel':
-        return [params['head_object']] if params['head_object'] is not None else []
-    if kind == 'stylized_hair_wall':
-        refs = list(params['curves'])
-        if params['scalp_object'] is not None:
-            refs.append(params['scalp_object'])
-        if params['armature'] is not None:
-            refs.append(params['armature'])
-        refs.extend(params['collision_objects'])
-        return refs
-    if kind == 'stylized_hair_braid':
-        refs = []
-        if params['curve'] is not None:
-            refs.append(params['curve'])
-        if params['scalp_object'] is not None:
-            refs.append(params['scalp_object'])
-        refs.extend(params['collision_objects'])
-        return refs
-    if kind == 'stylized_hair_spec':
-        return [params['head_object'], *params['anatomy_colliders'], *params['cameras']]
-    return []
-
-
-def hair_work_counts(kind, params, base_counts):
-    v, e, f = base_counts
-    if kind == 'stylized_hair_spec':
-        import json
-        try:
-            parsed = json.loads(params['spec_json'])
-            n_locks = sum(len(lay.get('locks', ())) for lay in parsed.get('layers', ()))
-        except Exception:
-            n_locks = 12
-        n_locks = max(1, min(n_locks, 160))
-        return n_locks * 110 + 480, n_locks * 220 + 960, n_locks * 110 + 480
-    if kind == 'stylized_hair_panel':
-        mult = 2 if (params['preset'] == 'SIDE_LOCKS' and params['side'] == 'BOTH') else 1
-        su, sv = int(params['segments_u']), int(params['segments_v'])
-        faces = su * sv * mult
-        verts = (su + 1) * (sv + 1) * mult
-        return verts, faces * 2 + (su + sv) * mult, faces
-    if kind == 'stylized_hair_wall':
-        n_u = max(4, len(params['curves']) + len(params['guide_points']))
-        n_v = int(params['samples_v'])
-        if float(params['extrude_thickness']) > 0.0:
-            faces = 2 * n_u * (n_v - 1) + 2 * (n_v - 1) + 2 * n_u
-            verts = 2 * (n_u + 1) * n_v
-            return verts, faces * 2, faces
-        faces = max(1, n_u - 1) * (n_v - 1)
-        return n_u * n_v, faces * 2 + n_u + n_v, faces
-    if kind == 'stylized_hair_braid':
-        links = int(params['link_count']) * (2 if int(params['strands']) == 2 else 1)
-        ring = 4 if params['profile'] in ('DIAMOND', 'FLAT_RIBBON') else 6
-        caps = 1 if ring == 4 else 2
-        faces = links * (ring * 6 + 2 * caps)
-        verts = links * ring * 7
-        return verts, faces * 2, faces
-    return v, e, f
+from .hair_sculpt_spec_rules import (  # noqa: E402, F401
+    canonical_stylized_hair_braid,
+    canonical_stylized_hair_panel,
+    canonical_stylized_hair_spec,
+    canonical_stylized_hair_wall,
+    hair_references,
+    hair_spec_rules,
+    hair_work_counts,
+    hair_written_extra,
+)

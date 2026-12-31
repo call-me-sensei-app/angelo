@@ -86,6 +86,10 @@ def execute_pattern_graph_op(
     panel_id=None, seam_id=None, fabric_preset=None, behavior=None, fabric_overrides=None,
     clear_overrides=False, simulate=False, sim_frames=36, substeps=4, iterations=6,
     thicken_collision_only=False, snapshot_mode="LIST", snapshot_name=None, detail="STANDARD",
+    max_ease_pct=35.0, max_gap_m=0.45,
+    suggestion_handle=None, expected_revision=None, verts_a=(), verts_b=(), seam_pairs=(),
+    reversed_b=False, seam_kind="STITCH", allowance_mode=None, allowance_width_mm=None,
+    allowance_side="BOTH", seam_fold_deg=None, fold_direction="OUTWARD", fold_stiffness_mult=10.0,
     collection=None, link_to_collection=True, track_id=None, view_layer=None,
 ):
     """Execute one Pattern Graph operation cleanly on Blender scene objects."""
@@ -130,6 +134,26 @@ def execute_pattern_graph_op(
         summary["snapshots"] = manage_pattern_snapshots(garment_obj, "LIST")["snapshots"]
         return garment_obj, summary
 
+    if op == "SUGGEST_SEAMS":
+        from .studios.tailor.ops import run_suggest_seams
+        return garment_obj, run_suggest_seams(garment_obj, max_ease_pct=max_ease_pct, max_gap_m=max_gap_m)
+
+    if op == "TAILOR_INSPECT":
+        from .studios.tailor.seam_service import inspect_tailor_state
+        dg = getattr(view_layer, "depsgraph", None) if view_layer is not None else None
+        return garment_obj, inspect_tailor_state(garment_obj, depsgraph=dg)
+
+    if op == "APPLY_SEAM":
+        from .studios.tailor.seam_service import apply_seam_canonical
+        return garment_obj, apply_seam_canonical(
+            garment_obj, seam_pairs=seam_pairs, verts_a=verts_a, verts_b=verts_b,
+            reversed_b=reversed_b, suggestion_handle=suggestion_handle,
+            expected_revision=expected_revision, seam_id=seam_id, seam_kind=seam_kind,
+            allowance_mode=allowance_mode, allowance_width_mm=allowance_width_mm,
+            allowance_side=allowance_side, seam_fold_deg=seam_fold_deg,
+            fold_direction=fold_direction, fold_stiffness_mult=fold_stiffness_mult,
+        )
+
     if op == "SNAPSHOT":
         res = manage_pattern_snapshots(
             garment_obj, snapshot_mode, snapshot_name, scene=scene, body_obj=body_obj, track_id=track_id,
@@ -145,6 +169,10 @@ def execute_pattern_graph_op(
         if w_res is not None:
             sim_res["weights_written"] = w_res
         return garment_obj, sim_res
+
+    if op == "REMOVE_SEAM" and (PATTERN_GRAPH_PROP not in garment_obj.data):
+        from .studios.tailor.seam_service import remove_seam_canonical
+        return garment_obj, remove_seam_canonical(garment_obj, seam_id=seam_id, seam_pairs=seam_pairs)
 
     graph = read_garment_graph(garment_obj, allow_fallback=False)
     if op == "EDIT_PANEL":
@@ -172,6 +200,14 @@ def execute_pattern_graph_op(
         if len(graph["panels"]) == before:
             raise ValueError("Panel %r not found in pattern graph (valid: %s)" % (panel_id, [p["id"] for p in graph["panels"]]))
         graph["seams"] = [s for s in graph["seams"] if s.get("panel_a") != panel_id and s.get("panel_b") != panel_id]
+        if isinstance(graph.get("tailor_mesh_seams"), list):
+            graph["tailor_mesh_seams"] = [
+                ts for ts in graph["tailor_mesh_seams"]
+                if not (isinstance(ts, dict) and any(
+                    isinstance(a, dict) and (str(a.get("pa") or "") == str(panel_id) or str(a.get("pb") or "") == str(panel_id))
+                    for a in (ts.get("pair_anchors") or ())
+                ))
+            ]
     elif op == "ADD_SEAM":
         for s in seams:
             if len(graph["seams"]) >= 64:
@@ -194,7 +230,11 @@ def execute_pattern_graph_op(
     elif op == "REMOVE_SEAM":
         idx = next((i for i, s in enumerate(graph["seams"]) if str(s.get("id") or f"seam_{i}") == seam_id), None)
         if idx is None:
-            raise ValueError("Seam %r not found in pattern graph" % (seam_id,))
+            from .studios.tailor.seam_service import remove_seam_canonical
+            rm_res = remove_seam_canonical(garment_obj, seam_id=seam_id, seam_pairs=seam_pairs)
+            if rm_res.get("seam_removed") or rm_res.get("removed_pairs", 0) > 0:
+                return garment_obj, rm_res
+            raise ValueError("Seam %r not found in pattern graph or Tailor seams" % (seam_id,))
         graph["seams"].pop(idx)
     elif op == "SET_PANEL_FABRIC":
         pfabs = read_panel_fabrics(garment_obj.data)
@@ -261,7 +301,7 @@ def apply_garment_pattern_graph(context, operation):
     """Staged v3.0.0 scene kernel for ``garment_pattern_graph``."""
     params = operation["parameters"]
     op = params["operation"]
-    is_readonly = (op == "INSPECT") or (op == "SNAPSHOT" and params["snapshot_mode"] == "LIST")
+    is_readonly = (op in ("INSPECT", "SUGGEST_SEAMS", "TAILOR_INSPECT")) or (op == "SNAPSHOT" and params["snapshot_mode"] == "LIST")
     garment_obj = context.resolve(params["garment_object"]) if params.get("garment_object") is not None else None
     body_obj = context.resolve(params["body_object"]) if params.get("body_object") is not None else None
     arm_obj = context.resolve(params["armature"]) if params.get("armature") is not None else None
@@ -286,6 +326,14 @@ def apply_garment_pattern_graph(context, operation):
             simulate=params["simulate"], sim_frames=params["sim_frames"], substeps=params["substeps"],
             iterations=params["iterations"], thicken_collision_only=params["thicken_collision_only"],
             snapshot_mode=params["snapshot_mode"], snapshot_name=params["snapshot_name"], detail=params["detail"],
+            max_ease_pct=params.get("max_ease_pct", 35.0), max_gap_m=params.get("max_gap_m", 0.45),
+            suggestion_handle=params.get("suggestion_handle"), expected_revision=params.get("expected_revision"),
+            verts_a=params.get("verts_a") or (), verts_b=params.get("verts_b") or (),
+            seam_pairs=params.get("seam_pairs") or (), reversed_b=bool(params.get("reversed_b", False)),
+            seam_kind=params.get("seam_kind", "STITCH"), allowance_mode=params.get("allowance_mode"),
+            allowance_width_mm=params.get("allowance_width_mm"), allowance_side=params.get("allowance_side", "BOTH"),
+            seam_fold_deg=params.get("seam_fold_deg"), fold_direction=params.get("fold_direction", "OUTWARD"),
+            fold_stiffness_mult=params.get("fold_stiffness_mult", 10.0),
             collection=None, link_to_collection=False, track_id=context.track_id, view_layer=context.view_layer,
         )
     except (ValueError, OverflowError, RuntimeError) as err:

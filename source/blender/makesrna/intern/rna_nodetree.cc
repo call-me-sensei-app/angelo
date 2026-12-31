@@ -5820,6 +5820,184 @@ static void def_sh_tex_gabor(BlenderRNA *brna, StructRNA *srna)
   RNA_def_property_update(prop, 0, "rna_ShaderNode_socket_update");
 }
 
+static void def_sh_tex_angelo_solid(BlenderRNA *brna, StructRNA *srna)
+{
+  static const EnumPropertyItem prop_solid_matters[] = {
+      {0, "PINE", 0, "Pine", "3D pine timber with growth rings and knots"},
+      {1, "OAK", 0, "Oak", "Varnished 3D oak with medullary rays and open pores"},
+      {2, "MAPLE", 0, "Maple", "Varnished 3D hard maple"},
+      {3, "PAINTED_WOOD", 0, "Painted Wood", "Brushed paint over timber with edge chipping"},
+      {4, "FIBRE_CEMENT", 0, "Fibre Cement", "Embossed fibre-cement siding"},
+      {5, "OSB", 0, "OSB", "Oriented strand board flakes through thickness"},
+      {6, "DRYWALL", 0, "Drywall", "Gypsum core with front paint and back paper"},
+      {7, "BRICK", 0, "Brick", "Kiln-fired clay brick with bloom and fractured core"},
+      {8, "MORTAR", 0, "Mortar", "Sandy lime/cement mortar"},
+      {9, "CONCRETE", 0, "Concrete", "Poured concrete with form marks and aggregate core"},
+      {10, "SHINGLE", 0, "Shingle", "Mineral-granule asphalt roof shingle"},
+      {11, "TILE", 0, "Tile", "Glazed ceramic tile with terracotta bisque"},
+      {12, "BATT", 0, "Batt Insulation", "Fibreglass batt insulation"},
+      {13, "CARPET", 0, "Carpet", "Cut-pile woven carpet with backing"},
+      {14, "LINEN", 0, "Linen Solid", "Plain-weave linen"},
+      {15, "LEATHER", 0, "Leather Solid", "Full-grain embossed leather with suede interior"},
+      {16, "GRANITE", 0, "Granite", "Feldspar/quartz/mica crystalline granite"},
+      {17, "QUARTZ", 0, "Quartz", "Engineered veined quartz slab"},
+      {18, "PORCELAIN", 0, "Porcelain", "Glazed vitrified porcelain"},
+      {19, "BRUSHED_STEEL", 0, "Brushed Steel", "Anisotropic brushed stainless steel"},
+      {20, "CHROME", 0, "Chrome", "Mirror electroplated chrome"},
+      {21, "ALUMINIUM", 0, "Aluminium", "Mill-finished brushed aluminium"},
+      {22, "MILL_STEEL", 0, "Mill Steel", "Hot-rolled mill-scale steel with edge rust"},
+      {23, "FELT", 0, "Roofing Felt", "Bitumen roofing felt"},
+      {24, "HOUSEWRAP", 0, "Housewrap", "Spunbond weather barrier membrane"},
+      {25, "STONE", 0, "Stone", "Bedded sedimentary masonry stone"},
+      {26, "FLOORBOARD", 0, "Floorboard", "Aged pine floorboard with nail heads and cupping"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  static const EnumPropertyItem prop_face_modes[] = {
+      {0, "FINISHED", 0, "Finished", "Exterior finished surface"},
+      {1, "SAWN", 0, "Sawn", "Cleanly sawn interior cross-section"},
+      {2, "BROKEN", 0, "Broken", "Rough fractured interior cross-section"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  RNA_def_struct_sdna_from(srna, "NodeTexAngeloSolid", "storage");
+  def_sh_tex(brna, srna);
+
+  PropertyRNA *prop = RNA_def_property(srna, "matter", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_sdna(prop, nullptr, "matter");
+  RNA_def_property_enum_items(prop, prop_solid_matters);
+  RNA_def_property_ui_text(prop, "Material", "Infinite-resolution 3D solid material family");
+  RNA_def_property_update(prop, 0, "rna_Node_update");
+
+  prop = RNA_def_property(srna, "face_mode", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_sdna(prop, nullptr, "face_mode");
+  RNA_def_property_enum_items(prop, prop_face_modes);
+  RNA_def_property_ui_text(prop, "Face Mode", "Finished exterior, sawn cut, or rough fractured face");
+  RNA_def_property_update(prop, 0, "rna_Node_update");
+}
+
+static void def_sh_tex_angelo_earth(BlenderRNA *brna, StructRNA *srna)
+{
+  static const EnumPropertyItem prop_earth_types[] = {
+      {0, "FOREST", 0, "Forest", "Rich humus forest soil with moss and stones"},
+      {1, "LOAM", 0, "Loam", "Balanced agricultural loam soil"},
+      {2, "GARDEN", 0, "Garden", "Deep dark cultivated topsoil"},
+      {3, "CLAY", 0, "Clay", "Cracking terracotta clay soil"},
+      {4, "SANDY", 0, "Sandy", "Fine light sandy soil"},
+      {5, "CHALK", 0, "Chalk", "Pale chalky soil with abundant chalk stones"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  RNA_def_struct_sdna_from(srna, "NodeTexAngeloEarth", "storage");
+  def_sh_tex(brna, srna);
+
+  PropertyRNA *prop = RNA_def_property(srna, "earth_type", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_sdna(prop, nullptr, "earth_type");
+  RNA_def_property_enum_items(prop, prop_earth_types);
+  RNA_def_property_ui_text(prop, "Soil Type", "Infinite-resolution 3D soil profile");
+  RNA_def_property_update(prop, 0, "rna_Node_update");
+}
+
+static void def_sh_tex_angelo_snow(BlenderRNA *brna, StructRNA *srna)
+{
+  static const EnumPropertyItem prop_snow_presets[] = {
+      {0, "CUSTOM", 0, "Custom", "Use Density, Grain Size, Wind, Groomed, Broken and Wetness sockets"},
+      {1, "POWDER", 0, "Fresh Powder", "Low-density fresh sparkling powder snow"},
+      {2, "PACKED", 0, "Packed Snow", "Settled compacted winter snowpack"},
+      {3, "WINDBLOWN", 0, "Windblown Sastrugi", "Wind-carved sastrugi snow crust"},
+      {4, "GROOMED", 0, "Groomed Corduroy", "Ski-groomed ribbed corduroy snow"},
+      {5, "BROKEN", 0, "Broken Clumps", "Disturbed lumpy snow and plowed berms"},
+      {6, "SLUSH", 0, "Wet Slush", "Saturated low-albedo wet snow slush"},
+      {7, "GLACIAL_ICE", 0, "Glacial Ice", "High-density blue glacial ice with internal veils"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  RNA_def_struct_sdna_from(srna, "NodeTexAngeloSnow", "storage");
+  def_sh_tex(brna, srna);
+
+  PropertyRNA *prop = RNA_def_property(srna, "snow_preset", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_sdna(prop, nullptr, "snow_preset");
+  RNA_def_property_enum_items(prop, prop_snow_presets);
+  RNA_def_property_ui_text(prop, "Snow Preset", "Physical snow or glacial ice optical preset");
+  RNA_def_property_update(prop, 0, "rna_Node_update");
+}
+
+static void def_sh_tex_angelo_cloth(BlenderRNA *brna, StructRNA *srna)
+{
+  static const EnumPropertyItem prop_cloth_families[] = {
+      {0, "WOVEN_KNIT", 0, "Woven / Knit", "28 Matsynth woven, knitted, felted, piled & netted textiles"},
+      {1, "PILE", 0, "Pile / Velvet", "5 Matsynth directional velvet/plush/carpet/silk pile models"},
+      {2, "HIDE", 0, "Hide / Leather", "4 Matsynth leather & vinyl grain models"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  static const EnumPropertyItem prop_cloth_presets[] = {
+      {0, "GOAT_HAIR", 0, "Goat Hair / Silk Velvet / Seat Leather", "Preset index 0"},
+      {1, "SADU", 0, "Sadu / Mohair Plush / Old Leather", "Preset index 1"},
+      {2, "KILIM", 0, "Kilim / Velour Pile / Vinyl", "Preset index 2"},
+      {3, "LINEN", 0, "Linen / Carpet Pile / Smooth Calf", "Preset index 3"},
+      {4, "CANVAS", 0, "Canvas / Silk Thread Pile", "Preset index 4"},
+      {5, "WOOL_TWILL", 0, "Wool Twill", "Preset index 5"},
+      {6, "FELT", 0, "Felt", "Preset index 6"},
+      {7, "SATEEN", 0, "Sateen", "Preset index 7"},
+      {8, "SEAT_CLOTH", 0, "Seat Cloth", "Preset index 8"},
+      {9, "JERSEY", 0, "Jersey Knit", "Preset index 9"},
+      {10, "WOOL_KNIT", 0, "Wool Knit", "Preset index 10"},
+      {11, "RIB_KNIT", 0, "Rib Knit", "Preset index 11"},
+      {12, "CABLE_KNIT", 0, "Cable Knit", "Preset index 12"},
+      {13, "FAIR_ISLE", 0, "Fair Isle Knit", "Preset index 13"},
+      {14, "LOOSE_KNIT", 0, "Loose Mohair Knit", "Preset index 14"},
+      {15, "HEMP", 0, "Hemp", "Preset index 15"},
+      {16, "SILK", 0, "Dupion Silk", "Preset index 16"},
+      {17, "SILK_SATIN", 0, "Silk Satin", "Preset index 17"},
+      {18, "RECYCLED_SILK", 0, "Recycled Silk", "Preset index 18"},
+      {19, "RAYON", 0, "Rayon", "Preset index 19"},
+      {20, "DENIM", 0, "Denim", "Preset index 20"},
+      {21, "RIPPED_DENIM", 0, "Ripped Denim", "Preset index 21"},
+      {22, "CORDUROY", 0, "Corduroy", "Preset index 22"},
+      {23, "VELVET", 0, "Velvet", "Preset index 23"},
+      {24, "VELOUR", 0, "Velour", "Preset index 24"},
+      {25, "FISHNET", 0, "Fishnet", "Preset index 25"},
+      {26, "ASSUIT", 0, "Assuit Silver Net", "Preset index 26"},
+      {27, "ASSUIT_CLUB", 0, "Assuit Club", "Preset index 27"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  RNA_def_struct_sdna_from(srna, "NodeTexAngeloCloth", "storage");
+  def_sh_tex(brna, srna);
+
+  PropertyRNA *prop = RNA_def_property(srna, "cloth_family", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_sdna(prop, nullptr, "cloth_family");
+  RNA_def_property_enum_items(prop, prop_cloth_families);
+  RNA_def_property_ui_text(prop, "Family", "Cloth, pile, or leather/hide shader family");
+  RNA_def_property_update(prop, 0, "rna_Node_update");
+
+  prop = RNA_def_property(srna, "cloth_preset", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_sdna(prop, nullptr, "cloth_preset");
+  RNA_def_property_enum_items(prop, prop_cloth_presets);
+  RNA_def_property_ui_text(prop, "Preset", "Fabric, knit, pile, or hide preset");
+  RNA_def_property_update(prop, 0, "rna_Node_update");
+}
+
+static void def_sh_tex_angelo_scratches(BlenderRNA *brna, StructRNA *srna)
+{
+  static const EnumPropertyItem prop_scratch_patterns[] = {
+      {0, "FINE_WIPE", 0, "Fine Wipe", "Sparse fine gently curved hairlines"},
+      {1, "BRUSHED_FINISH", 0, "Brushed Finish", "Dense aligned directional micro-grooves"},
+      {2, "RANDOM_HANDLING", 0, "Random Handling", "Multi-scale mixed-orientation micro-scratches"},
+      {3, "CIRCULAR_POLISH", 0, "Circular Polish", "Partial circular wiping arcs and polish swirls"},
+      {4, "TURNED_METAL", 0, "Turned Metal", "Coherent concentric lathe grooves with smooth pole falloff"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  RNA_def_struct_sdna_from(srna, "NodeTexAngeloScratches", "storage");
+  def_sh_tex(brna, srna);
+
+  PropertyRNA *prop = RNA_def_property(srna, "pattern", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_sdna(prop, nullptr, "pattern");
+  RNA_def_property_enum_items(prop, prop_scratch_patterns);
+  RNA_def_property_ui_text(prop, "Pattern", "Procedural anisotropic scratch finishing pattern");
+  RNA_def_property_update(prop, 0, "rna_Node_update");
+}
+
 static void def_sh_tex_image(BlenderRNA *brna, StructRNA *srna)
 {
   static const EnumPropertyItem prop_projection_items[] = {
@@ -11042,6 +11220,11 @@ static void rna_def_nodes(BlenderRNA *brna)
   define("ShaderNode", "ShaderNodeSqueeze");
   define("ShaderNode", "ShaderNodeSubsurfaceScattering", def_sh_subsurface);
   define("ShaderNode", "ShaderNodeTangent", def_sh_tangent);
+  define("ShaderNode", "ShaderNodeTexAngeloCloth", def_sh_tex_angelo_cloth);
+  define("ShaderNode", "ShaderNodeTexAngeloEarth", def_sh_tex_angelo_earth);
+  define("ShaderNode", "ShaderNodeTexAngeloScratches", def_sh_tex_angelo_scratches);
+  define("ShaderNode", "ShaderNodeTexAngeloSnow", def_sh_tex_angelo_snow);
+  define("ShaderNode", "ShaderNodeTexAngeloSolid", def_sh_tex_angelo_solid);
   define("ShaderNode", "ShaderNodeTexBrick", def_sh_tex_brick);
   define("ShaderNode", "ShaderNodeTexChecker", def_sh_tex_checker);
   define("ShaderNode", "ShaderNodeTexCoord", def_sh_tex_coord);

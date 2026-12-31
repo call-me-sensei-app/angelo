@@ -403,8 +403,6 @@ class ANGELO_OT_pbr_brush_paint(bpy.types.Operator):
         return {"RUNNING_MODAL"}
 
     def modal(self, context, event):
-        if input_policy.quit_shortcut(event, context.window_manager):
-            return {"PASS_THROUGH"}
         if event.type == "WINDOW_DEACTIVATE":
             if self._painting:
                 self._finish_stroke(context, commit=True)
@@ -413,6 +411,8 @@ class ANGELO_OT_pbr_brush_paint(bpy.types.Operator):
             if self._painting and float(self._brush_cfg.get("buildup", 0.0)) > 0.0 and self._last_screen is not None:
                 self._m_carry = self._d_carry = 0.0
                 self._step_pointer(context, event, override_xy=self._last_screen)
+            return {"PASS_THROUGH"}
+        if input_policy.overlay_passes(event, context.window_manager):
             return {"PASS_THROUGH"}
         if self._radial_mode is not None:
             return self._handle_radial_event(context, event)

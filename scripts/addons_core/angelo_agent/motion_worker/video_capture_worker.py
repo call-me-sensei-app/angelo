@@ -8,7 +8,7 @@ Started by ``motion_engine`` as ``python -I -s video_capture_worker.py`` with of
 and pinned model asset paths.
 
 Protocol: one JSON object per line on stdout (redirected away from library noise via ``_own_stdout``).
-Ops: ``ping``, ``load``, ``video_capture``, ``photo_face``, ``video_face``, ``quit``.
+Ops: ``ping``, ``load``, ``video_capture``, ``photo_pose``, ``photo_face``, ``video_face``, ``quit``.
 """
 
 from __future__ import annotations
@@ -490,8 +490,23 @@ class VideoCaptureWorker:
             tongue_status = "unavailable"
             tongue_pct = 0.0
 
+            face_smooth_mode = str(request.get("face_smoothing") or "ADAPTIVE").upper()
+            face_smooth_strength = float(request.get("face_smoothing_strength", 1.0))
+            face_smooth_meta: dict[str, Any] = {
+                "preset": "NONE",
+                "strength": 0.0,
+                "applied": False,
+                "jitter_before": 0.0,
+                "jitter_after": 0.0,
+                "jitter_reduction_pct": 0.0,
+                "blink_peaks_total": 0,
+                "blink_peaks_preserved": 0,
+            }
             if glr is not None and glr_uv is not None and np.any(np.isfinite(glr_uv[:, 0, 0])):
-                fres = glr.rig.solve_sequence(glr_uv, glr_sig, img_w=width, img_h=height, calibrate=True)
+                fres = glr.rig.solve_sequence(
+                    glr_uv, glr_sig, img_w=width, img_h=height, calibrate=True,
+                    fps=fps, smoothing=face_smooth_mode, smoothing_strength=face_smooth_strength,
+                )
                 face_w68 = fres["oxr68"]
                 face_c = fres["face_conf"]
                 gaze_arr = fres["gaze"]
@@ -499,6 +514,31 @@ class VideoCaptureWorker:
                 head_rot_v = fres["head_rot_valid"]
                 tongue_status = fres["tongue_status"]
                 tongue_pct = fres["tongue_observed_pct"]
+                face_smooth_meta = {
+                    "preset": str(fres.get("smoothing", face_smooth_mode)),
+                    "strength": face_smooth_strength if str(fres.get("smoothing", "NONE")) != "NONE" else 0.0,
+                    "applied": bool(str(fres.get("smoothing", "NONE")) != "NONE"),
+                    "jitter_before": float(fres.get("face_jitter_before", 0.0)),
+                    "jitter_after": float(fres.get("face_jitter_after", 0.0)),
+                    "jitter_reduction_pct": float(fres.get("face_jitter_reduction_pct", 0.0)),
+                    "blink_peaks_total": int(fres.get("face_blink_peaks_total", 0)),
+                    "blink_peaks_preserved": int(fres.get("face_blink_peaks_preserved", 0)),
+                }
+            elif face_smooth_mode != "NONE" and face_smooth_strength > 1e-6 and len(face_w68) >= 3 and np.any(face_c > 0.0):
+                from angelo_agent.studios.mocap_studio.solve.face_smooth import stabilize_openxr68
+                face_w68, fstats = stabilize_openxr68(
+                    face_w68, fps=fps, preset=face_smooth_mode, strength=face_smooth_strength, confidence=face_c,
+                )
+                face_smooth_meta = {
+                    "preset": str(fstats.get("preset", face_smooth_mode)),
+                    "strength": face_smooth_strength,
+                    "applied": True,
+                    "jitter_before": float(fstats.get("jitter_before", 0.0)),
+                    "jitter_after": float(fstats.get("jitter_after", 0.0)),
+                    "jitter_reduction_pct": float(fstats.get("jitter_reduction_pct", 0.0)),
+                    "blink_peaks_total": int(fstats.get("blink_peaks_total", 0)),
+                    "blink_peaks_preserved": int(fstats.get("blink_peaks_preserved", 0)),
+                }
 
             header, arrays, meta = build_rigid_motion_clip(
                 pw,
@@ -529,6 +569,7 @@ class VideoCaptureWorker:
             actors_meta.append({
                 "actor_id": f"actor_{tid}",
                 "clip": actor_stem,
+                "face_smoothing_applied": face_smooth_meta,
                 **meta,
             })
 
@@ -549,61 +590,292 @@ class VideoCaptureWorker:
             "seconds": round(time.perf_counter() - t0, 3),
         }
 
-    def photo_face(self, request: dict) -> dict:
+    def _detect_photo_glr(self, glr: _GLRRunner, fp: str, pdet: Any = None, orig_index: int = 0) -> dict:
         import cv2
 
-        glr = self._ensure_glr()
-        if glr is None:
-            return {"ok": False, "op": "photo_face", "error": "pack_missing", "detail": "GLR-Small or gnm_openxr_head.npz missing"}
-        fp = str(request.get("filepath") or "")
         p_img = Path(fp) if fp else None
         if p_img is None or p_img.is_symlink() or not p_img.is_file():
-            return {"ok": False, "op": "photo_face", "error": "bad_image", "detail": "Photo file not found"}
+            return {"ok": False, "orig_index": int(orig_index), "error": "bad_image", "detail": f"Photo file not found: {fp}"}
         if p_img.stat().st_size > 64 * 1024 * 1024:
-            return {"ok": False, "op": "photo_face", "error": "bad_image", "detail": "Photo exceeds 64 MB safety cap"}
-        # Unicode-safe Windows/macOS/Linux image read (cv2.imread fails on non-ASCII Windows paths)
+            return {"ok": False, "orig_index": int(orig_index), "error": "bad_image", "detail": "Photo exceeds 64 MB safety cap"}
         buf = np.fromfile(fp, dtype=np.uint8)
         bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR) if buf.size > 0 else None
         if bgr is None:
-            return {"ok": False, "op": "photo_face", "error": "bad_image", "detail": "Could not read photo"}
+            return {"ok": False, "orig_index": int(orig_index), "error": "bad_image", "detail": f"Could not read photo: {fp}"}
+        h0, w0 = bgr.shape[:2]
+        if w0 < 16 or h0 < 16:
+            return {"ok": False, "orig_index": int(orig_index), "error": "bad_image", "detail": f"Photo too small ({w0}x{h0}): {fp}"}
+        # Downsample huge inputs (> 4096px max edge or > 16M px) to bound memory safely
+        if w0 * h0 > 4096 * 4096 or max(w0, h0) > 4096:
+            scale = min(2048.0 / max(w0, h0), math.sqrt((4096.0 * 4096.0) / float(w0 * h0)))
+            nw, nh = max(64, int(round(w0 * scale))), max(64, int(round(h0 * scale)))
+            bgr = cv2.resize(bgr, (nw, nh), interpolation=cv2.INTER_AREA)
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
         h, w = rgb.shape[:2]
-        # Prefer PoseLandmarker head box when pose model is installed (helps full-body portraits), else central box
         init_box = np.array([[0.15 * w, 0.1 * h], [0.85 * w, 0.9 * h]], dtype=np.float64)
+        if pdet is not None:
+            try:
+                import mediapipe as mp
+                pres = pdet.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb))
+                if pres.pose_landmarks and len(pres.pose_landmarks[0]) >= 11:
+                    head_xy = np.array([(lm.x * w, lm.y * h) for lm in pres.pose_landmarks[0][:11]], dtype=np.float64)
+                    if np.all(np.isfinite(head_xy[:5])):
+                        init_box = head_xy
+            except Exception:
+                pass
+        uv, sig = glr.detect_two_pass(rgb, init_box)
+        return {"ok": True, "orig_index": int(orig_index), "filepath": fp, "obs_uv": uv, "obs_sigma": sig, "img_w": int(w), "img_h": int(h)}
+
+    def photo_pose(self, request: dict) -> dict:
+        """Lift a single still image (.png/.jpg/.webp) into rigid-FK 3D body + 42-joint hand pose clip(s)."""
+        import cv2
+        import mediapipe as mp
+        from angelo_agent.studios.mocap_studio.solve.mono_pose import build_rigid_motion_clip
+
+        filepath = str(request.get("filepath") or "")
+        out_stem = str(request.get("out") or "")
+        max_actors = max(1, min(6, int(request.get("max_actors", 2))))
+        include_hands = bool(request.get("include_hands", True))
+        actor_height_m = request.get("actor_height_m")
+
         pose_path = _verify_asset_file(self.pose_model, self.pose_sha)
+        if not pose_path:
+            return {"ok": False, "op": "photo_pose", "error": "pack_missing", "detail": "pose_landmarker_heavy.task missing"}
+        p_img_path = Path(filepath) if filepath else None
+        if p_img_path is None or p_img_path.is_symlink() or not p_img_path.is_file():
+            return {"ok": False, "op": "photo_pose", "error": "bad_image", "detail": f"Image file not found: {filepath}"}
+        bgr = cv2.imread(str(p_img_path), cv2.IMREAD_COLOR)
+        if bgr is None or bgr.size == 0:
+            return {"ok": False, "op": "photo_pose", "error": "bad_image", "detail": f"Unable to decode image: {filepath}"}
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        height, width = int(rgb.shape[0]), int(rgb.shape[1])
+
+        BaseOptions = mp.tasks.BaseOptions
+        Vision = mp.tasks.vision
+        hand_det = None
+        try:
+            pose_opts = Vision.PoseLandmarkerOptions(
+                base_options=BaseOptions(model_asset_path=pose_path),
+                running_mode=Vision.RunningMode.IMAGE,
+                num_poses=max_actors,
+            )
+            hand_path = _verify_asset_file(self.hand_model, self.hand_sha) if include_hands else ""
+            if include_hands and hand_path:
+                hand_det = Vision.HandLandmarker.create_from_options(
+                    Vision.HandLandmarkerOptions(
+                        base_options=BaseOptions(model_asset_path=hand_path),
+                        running_mode=Vision.RunningMode.IMAGE,
+                        num_hands=2,
+                    )
+                )
+            mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+            with Vision.PoseLandmarker.create_from_options(pose_opts) as pose_det:
+                res = pose_det.detect(mp_img)
+            n_found = min(len(res.pose_landmarks or ()), len(res.pose_world_landmarks or ()))
+            if n_found == 0:
+                return {"ok": False, "op": "photo_pose", "error": "no_person", "detail": "No human subject detected in photo"}
+
+            out_dir = os.path.dirname(out_stem)
+            if out_dir:
+                os.makedirs(out_dir, exist_ok=True)
+            actors_meta = []
+            for pi in range(min(n_found, max_actors)):
+                ilms = res.pose_landmarks[pi]
+                wlms = res.pose_world_landmarks[pi]
+                if len(ilms) < 33 or len(wlms) < 33:
+                    continue
+                p_img = np.array([(lm.x, lm.y, lm.z) for lm in ilms[:33]], dtype=np.float64)
+                p_wld = np.array([(lm.x, lm.y, lm.z) for lm in wlms[:33]], dtype=np.float64)
+                vis = np.array([float(getattr(lm, "visibility", 1.0)) for lm in ilms[:33]], dtype=np.float64)
+                lh_single = self._detect_hand_on_wrist(hand_det, rgb, p_img, "L") if hand_det is not None else None
+                rh_single = self._detect_hand_on_wrist(hand_det, rgb, p_img, "R") if hand_det is not None else None
+
+                # Duplicate single frame to T=2 so rigid FK clip loader reads an exact static pose cleanly
+                pw = np.stack([p_wld, p_wld], axis=0)
+                pi_arr = np.stack([p_img, p_img], axis=0)
+                vis_arr = np.stack([vis, vis], axis=0)
+                lh = np.stack([lh_single, lh_single], axis=0) if lh_single is not None else None
+                rh = np.stack([rh_single, rh_single], axis=0) if rh_single is not None else None
+                lh_v = np.array([True, True], dtype=bool) if lh_single is not None else None
+                rh_v = np.array([True, True], dtype=bool) if rh_single is not None else None
+
+                header, arrays, meta = build_rigid_motion_clip(
+                    pw,
+                    pose_img_33=pi_arr,
+                    vis_33=vis_arr,
+                    left_hand_21=lh,
+                    left_hand_valid=lh_v,
+                    right_hand_21=rh,
+                    right_hand_valid=rh_v,
+                    fps=30.0,
+                    width=width,
+                    height=height,
+                    actor_height_m=actor_height_m,
+                    root_motion="IN_PLACE",
+                    source_label="Angelo Photo-to-Pose (MediaPipe Tasks)",
+                )
+                clip_base = f"{out_stem}_actor{pi + 1}"
+                np.savez_compressed(f"{clip_base}.npz", **arrays)
+                Path(f"{clip_base}.json").write_text(json.dumps(header), encoding="utf-8")
+                obs = meta.get("observed") or {}
+                actors_meta.append({
+                    "actor_id": f"A{pi + 1}",
+                    "clip_stem": clip_base,
+                    "hands_detected": {"left": lh_single is not None, "right": rh_single is not None},
+                    "body_observed_pct": float(obs.get("body_pct", 100.0)),
+                })
+            if not actors_meta:
+                return {"ok": False, "op": "photo_pose", "error": "no_person", "detail": "No valid 33-landmark pose found in photo"}
+            return {
+                "ok": True,
+                "op": "photo_pose",
+                "id": request.get("id"),
+                "width": width,
+                "height": height,
+                "actors": actors_meta,
+            }
+        finally:
+            if hand_det is not None:
+                hand_det.close()
+
+    def photo_face(self, request: dict) -> dict:
+        glr = self._ensure_glr()
+        if glr is None:
+            return {"ok": False, "op": "photo_face", "error": "pack_missing", "detail": "GLR-Small or gnm_openxr_head.npz missing"}
+
+        raw_list = request.get("filepaths")
+        filepaths: list[str] = []
+        if isinstance(raw_list, list) and raw_list:
+            filepaths = [str(p).strip() for p in raw_list[:5] if str(p or "").strip()]
+        else:
+            fp_single = str(request.get("filepath") or "").strip()
+            if fp_single:
+                filepaths = [fp_single]
+        if not filepaths:
+            return {"ok": False, "op": "photo_face", "error": "bad_image", "detail": "Photo file not found"}
+
+        pose_path = _verify_asset_file(self.pose_model, self.pose_sha)
+        pdet = None
         if pose_path:
             try:
                 import mediapipe as mp
                 Vision = mp.tasks.vision
-                with Vision.PoseLandmarker.create_from_options(
+                pdet = Vision.PoseLandmarker.create_from_options(
                     Vision.PoseLandmarkerOptions(
                         base_options=mp.tasks.BaseOptions(model_asset_path=pose_path),
                         running_mode=Vision.RunningMode.IMAGE,
                         num_poses=1,
                     )
-                ) as pdet:
-                    pres = pdet.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb))
-                    if pres.pose_landmarks and len(pres.pose_landmarks[0]) >= 11:
-                        head_xy = np.array([(lm.x * w, lm.y * h) for lm in pres.pose_landmarks[0][:11]], dtype=np.float64)
-                        if np.all(np.isfinite(head_xy[:5])):
-                            init_box = head_xy
+                )
             except Exception:
-                pass
-        uv, sig = glr.detect_two_pass(rgb, init_box)
-        f_init = math.hypot(w, h) / (2.0 * math.tan(math.radians(30.0)))
-        beta, f_cal = glr.rig.calibrate_identity_and_focal(uv[None, ...], sig[None, ...], img_w=w, img_h=h, focal_init=f_init, n_rounds=3)
-        st = glr.rig.solve_frame(uv, sig, beta=beta, focal_px=f_cal, cx=0.5 * w, cy=0.5 * h, n_iters=10)
+                pdet = None
+        detected: list[dict] = []
+        skipped_indices: list[int] = []
+        try:
+            for idx, fp in enumerate(filepaths):
+                det = self._detect_photo_glr(glr, fp, pdet=pdet, orig_index=idx)
+                if not det.get("ok"):
+                    if idx == 0:
+                        return {"ok": False, "op": "photo_face", "error": det.get("error", "bad_image"), "detail": det.get("detail", "Could not read photo")}
+                    skipped_indices.append(idx)
+                    continue
+                detected.append(det)
+        finally:
+            if pdet is not None:
+                try:
+                    pdet.close()
+                except Exception:
+                    pass
+
+        if len(detected) == 1:
+            d0 = detected[0]
+            w, h = d0["img_w"], d0["img_h"]
+            f_init = math.hypot(w, h) / (2.0 * math.tan(math.radians(30.0)))
+            beta, f_cal = glr.rig.calibrate_identity_and_focal(
+                d0["obs_uv"][None, ...], d0["obs_sigma"][None, ...], img_w=w, img_h=h, focal_init=f_init, n_rounds=3,
+            )
+            st = glr.rig.solve_frame(
+                d0["obs_uv"], d0["obs_sigma"], beta=beta, focal_px=f_cal, cx=0.5 * w, cy=0.5 * h, n_iters=10,
+            )
+            cal_valid = bool(np.any(np.abs(beta) > 1e-6) and math.isfinite(float(st["reproj_px"])) and float(st["reproj_px"]) < max(35.0, 0.04 * math.hypot(w, h)))
+            R_cam_neutral = np.diag((1.0, -1.0, -1.0))
+            R_rel = R_cam_neutral.T @ st["R_gnm"]
+            yaw_deg = round(math.degrees(math.atan2(float(R_rel[0, 2]), float(R_rel[2, 2]))), 2)
+            view_out = [{
+                "index": int(d0.get("orig_index", 0)),
+                "filepath": d0["filepath"],
+                "accepted": bool(cal_valid),
+                "R_gnm": [[round(float(c), 6) for c in row] for row in st["R_gnm"].tolist()],
+                "tvec": [round(float(c), 6) for c in st["tvec"].tolist()],
+                "focal_px": round(float(f_cal), 2),
+                "cx": round(0.5 * float(w), 2),
+                "cy": round(0.5 * float(h), 2),
+                "width": int(w),
+                "height": int(h),
+                "yaw_deg": yaw_deg,
+                "reproj_px": round(float(st["reproj_px"]), 2),
+            }]
+            return {
+                "ok": True,
+                "op": "photo_face",
+                "id": request.get("id"),
+                "calibration_valid": bool(cal_valid),
+                "oxr68": [round(float(v), 5) for v in st["oxr68"].tolist()],
+                "beta": [round(float(v), 5) for v in beta.tolist()],
+                "gaze": [round(float(v), 5) for v in st["gaze"].tolist()],
+                "lip_gap_mm": round(st["lip_gap_m"] * 1000.0, 2),
+                "tongue_accepted": bool(st["tongue_accepted"]),
+                "reproj_px": round(st["reproj_px"], 2),
+                "focal_px": round(f_cal, 2),
+                "R_gnm": view_out[0]["R_gnm"],
+                "tvec": view_out[0]["tvec"],
+                "width": int(w),
+                "height": int(h),
+                "views": view_out,
+                "accepted_views": 1 if cal_valid else 0,
+                "rejected_views": sorted(set(skipped_indices + ([] if cal_valid else [0]))),
+            }
+
+        mv = glr.rig.calibrate_multiview_photos(detected, n_beta_active=48, n_rounds=4)
+        beta = mv["beta"]
+        v0 = mv["views"][0]
+        views_json = []
+        for idx, vw in enumerate(mv["views"]):
+            views_json.append({
+                "index": int(vw["index"]),
+                "filepath": detected[idx]["filepath"],
+                "accepted": bool(vw["accepted"]),
+                "R_gnm": [[round(float(c), 6) for c in row] for row in vw["R_gnm"].tolist()],
+                "tvec": [round(float(c), 6) for c in vw["tvec"].tolist()],
+                "focal_px": round(float(vw["focal_px"]), 2),
+                "cx": round(float(vw["cx"]), 2),
+                "cy": round(float(vw["cy"]), 2),
+                "width": int(vw["width"]),
+                "height": int(vw["height"]),
+                "yaw_deg": float(vw["yaw_deg"]),
+                "reproj_px": float(vw["reproj_px"]),
+            })
+        all_rejected = sorted(set(skipped_indices) | set(int(i) for i in mv["rejected_indices"]))
+        cal_valid = bool(int(mv["accepted_count"]) >= 1 and np.any(np.abs(beta) > 1e-6))
         return {
             "ok": True,
             "op": "photo_face",
             "id": request.get("id"),
-            "oxr68": [round(float(v), 5) for v in st["oxr68"].tolist()],
+            "calibration_valid": bool(cal_valid),
+            "oxr68": [round(float(v), 5) for v in v0["oxr68"].tolist()],
             "beta": [round(float(v), 5) for v in beta.tolist()],
-            "gaze": [round(float(v), 5) for v in st["gaze"].tolist()],
-            "lip_gap_mm": round(st["lip_gap_m"] * 1000.0, 2),
-            "tongue_accepted": bool(st["tongue_accepted"]),
-            "reproj_px": round(st["reproj_px"], 2),
-            "focal_px": round(f_cal, 2),
+            "gaze": [round(float(v), 5) for v in v0["gaze"].tolist()],
+            "lip_gap_mm": round(v0["lip_gap_m"] * 1000.0, 2),
+            "tongue_accepted": bool(v0["tongue_accepted"]),
+            "reproj_px": float(v0["reproj_px"]),
+            "focal_px": float(v0["focal_px"]),
+            "R_gnm": views_json[0]["R_gnm"],
+            "tvec": views_json[0]["tvec"],
+            "width": int(v0["width"]),
+            "height": int(v0["height"]),
+            "views": views_json,
+            "accepted_views": int(mv["accepted_count"]),
+            "rejected_views": all_rejected,
         }
 
     def video_face(self, request: dict) -> dict:
@@ -649,7 +921,12 @@ class VideoCaptureWorker:
             cap.release()
         if not uvs:
             return {"ok": False, "op": "video_face", "error": "too_short", "detail": "No readable frames"}
-        fres = glr.rig.solve_sequence(np.stack(uvs, axis=0), np.stack(sigs, axis=0), img_w=w, img_h=h, calibrate=True)
+        face_smooth_mode = str(request.get("face_smoothing") or "ADAPTIVE").upper()
+        face_smooth_strength = float(request.get("face_smoothing_strength", 1.0))
+        fres = glr.rig.solve_sequence(
+            np.stack(uvs, axis=0), np.stack(sigs, axis=0), img_w=w, img_h=h, calibrate=True,
+            fps=fps, smoothing=face_smooth_mode, smoothing_strength=face_smooth_strength,
+        )
         return {
             "ok": True,
             "op": "video_face",
@@ -658,9 +935,18 @@ class VideoCaptureWorker:
             "frames": len(uvs),
             "oxr68": np.round(fres["oxr68"], 4).tolist(),
             "gaze": np.round(fres["gaze"], 4).tolist(),
+            "head_rot_bl": np.round(fres["head_rot_bl"], 5).tolist() if np.any(fres.get("head_rot_valid", False)) else None,
+            "head_rot_valid": [bool(x) for x in fres.get("head_rot_valid", [])],
             "face_conf": np.round(fres["face_conf"], 3).tolist(),
             "tongue_status": fres["tongue_status"],
             "tongue_observed_pct": fres["tongue_observed_pct"],
+            "smoothing": fres.get("smoothing", face_smooth_mode),
+            "face_jitter_before": fres.get("face_jitter_before", 0.0),
+            "face_jitter_after": fres.get("face_jitter_after", 0.0),
+            "face_jitter_reduction_pct": fres.get("face_jitter_reduction_pct", 0.0),
+            "face_blink_peaks_total": int(fres.get("face_blink_peaks_total", 0)),
+            "face_blink_peaks_preserved": int(fres.get("face_blink_peaks_preserved", 0)),
+            "face_max_blink_peak_drift_frames": int(fres.get("face_max_blink_peak_drift_frames", 0)),
         }
 
 
@@ -676,6 +962,7 @@ def main():
         "ping": worker.ping,
         "load": worker.load,
         "video_capture": worker.video_capture,
+        "photo_pose": worker.photo_pose,
         "photo_face": worker.photo_face,
         "video_face": worker.video_face,
     }

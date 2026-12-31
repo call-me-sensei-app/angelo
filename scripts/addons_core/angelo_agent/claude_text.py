@@ -92,8 +92,10 @@ Prefer verified read-backs over extra inspection turns; capture checkpoints, not
 
 VIEW_GUIDANCE = """
 Use angelo_view for visual judgment (silhouettes, proportions, toon/material look): targets=observed handles (none=visible scene),
-views=axis names, FIT, SCENE_CAMERA, prior view_id (REUSE camera), or free camera. SOLID/WIREFRAME show form; MATERIAL is
-EEVEE Material Preview with a built-in HDRI, not scene lighting; LIT is that with the scene's lights and world, fast, any view.
+views=axis names (incl. 45-deg), FIT, SCENE_CAMERA, prior view_id (REUSE camera), or free/axis+reference camera. SOLID/WIREFRAME/MATCAP/CURVATURE
+show form; SILHOUETTE draws a pure B&W geometric mask; sheet=true packs 2-12 angles into 1 contact sheet; isolate=true hides non-targets;
+against=<view_id> returns before/after diff heatmaps (or silhouette IoU) & crop="HOTSPOT" zooms top defects; compare="HEATMAP" diffs references.
+MATERIAL is EEVEE Material Preview with a built-in HDRI, not scene lighting; LIT is that with the scene's lights and world, fast, any view.
 RENDERED renders SCENE_CAMERA as F12 does (engine, lights, world, volumes; 32 samples, seconds to two minutes) before lighting/final judgment:
 report what you saw; on a heavy scene iterate with LIT and render at checkpoints. Read-only; capture checkpoints only & report any uncertainty.
 """

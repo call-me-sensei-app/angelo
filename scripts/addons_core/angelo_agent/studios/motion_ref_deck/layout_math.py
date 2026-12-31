@@ -11,6 +11,7 @@ GRID_DIMS = {
 
 HEADER_H = 30.0
 FOOTER_H = 26.0
+SCRUB_H = 12.0
 CELL_PAD = 4.0
 
 
@@ -32,17 +33,26 @@ def deck_pixel_rect(overlay_rect_norm, region_w, region_h, scale=1.0):
     return (x, y, w, h)
 
 
+def scrub_bar_rect(deck_rect, scale=1.0):
+    """Return ``(x, y, w, h)`` of the selected-cell A-B scrub strip directly above the footer."""
+    dx, dy, dw, _dh = deck_rect
+    ftr = FOOTER_H * scale
+    pad = CELL_PAD * scale
+    return (dx + pad, dy + ftr + 1.0, max(16.0, dw - 2.0 * pad), SCRUB_H * scale)
+
+
 def compute_grid_cells(deck_rect, grid_mode, scale=1.0):
     """Return list of cell rectangles ``(cx, cy, cw, ch)`` in top-to-bottom, left-to-right order."""
     dx, dy, dw, dh = deck_rect
     hdr = HEADER_H * scale
     ftr = FOOTER_H * scale
+    scr = SCRUB_H * scale
     pad = CELL_PAD * scale
     cols, rows = grid_dims(grid_mode)
     inner_x = dx + pad
-    inner_y = dy + ftr + pad
+    inner_y = dy + ftr + scr + pad
     inner_w = max(16.0, dw - 2.0 * pad)
-    inner_h = max(16.0, dh - hdr - ftr - 2.0 * pad)
+    inner_h = max(16.0, dh - hdr - ftr - scr - 2.0 * pad)
     cell_w = max(8.0, (inner_w - pad * (cols - 1)) / cols)
     cell_h = max(8.0, (inner_h - pad * (rows - 1)) / rows)
     cells = []
@@ -123,6 +133,11 @@ def hit_test_deck(mx, my, deck_rect, cells, scale=1.0, *, rtl=False):
     if my <= dy + ftr:
         t = (mx - dx) / max(dw, 1.0)
         return ("FOOTER", (1.0 - t) if rtl else t)
+    srect = scrub_bar_rect(deck_rect, scale=scale)
+    if point_in_rect(mx, my, srect):
+        sx, _sy, sw, _sh = srect
+        t = max(0.0, min(1.0, (mx - sx) / max(sw, 1.0)))
+        return ("SCRUB", (1.0 - t) if rtl else t)
     for idx, cell in enumerate(cells):
         if point_in_rect(mx, my, cell):
             return ("CELL", idx)

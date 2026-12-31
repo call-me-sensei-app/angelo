@@ -14,7 +14,7 @@ from . import (
     motion_seam,
     rig_pose_write,
 )
-from .animator_leg_antipop_rig import _location_blocker_reason
+from .animator_leg_antipop_rig import _fk_chain_bones, _location_blocker_reason
 from .motion_layers import nla_suppresses_action
 from .refusal_codes import RefusalError
 
@@ -104,47 +104,44 @@ def _ensure_action_and_safe_slot(armature, live_name, *, staged_context=None):
 
 
 def _writable_paths_for_solve(armature, rig_info, mode):
-    """Return all RNA data_paths that the planned solve may modify."""
+    """Return all RNA data_paths that the planned solve may modify (legs, arms, IK/FK, switchable)."""
     paths = set()
-    if mode == "SOFT_IK_EFFECTOR":
-        for leg in rig_info["selected_legs"]:
-            if leg["mode"] in ("ANGELO_IK", "EXTERNAL_IK") and leg.get("effector"):
-                paths.add(armature.pose.bones[leg["effector"]].path_from_id("location"))
-            else:
-                for bn in (leg["upper"], leg["lower"], leg["end"]):
-                    if bn in armature.pose.bones:
-                        pb = armature.pose.bones[bn]
-                        rpath = rig_pose_write.ROTATION_PATH.get(pb.rotation_mode, "rotation_euler")
-                        paths.add(pb.path_from_id(rpath))
-                        if not pb.bone.use_connect:
-                            paths.add(pb.path_from_id("location"))
-    else:
-        if rig_info["pelvis_ctrl"]:
-            paths.add(armature.pose.bones[rig_info["pelvis_ctrl"]].path_from_id("location"))
-        for leg in rig_info["legs"]:
-            if leg["mode"] == "FK":
-                for bn in (leg["upper"], leg["lower"], leg["end"]):
-                    if bn in armature.pose.bones:
-                        pb = armature.pose.bones[bn]
-                        rpath = rig_pose_write.ROTATION_PATH.get(pb.rotation_mode, "rotation_euler")
-                        paths.add(pb.path_from_id(rpath))
-                        if not pb.bone.use_connect:
-                            paths.add(pb.path_from_id("location"))
+    has_sel_leg = any(lb.get("kind", "LEG") == "LEG" for lb in rig_info["selected_legs"])
+    if mode != "SOFT_IK_EFFECTOR" and has_sel_leg and rig_info["pelvis_ctrl"]:
+        paths.add(armature.pose.bones[rig_info["pelvis_ctrl"]].path_from_id("location"))
+
+    for leg in rig_info["legs"]:
+        is_arm = leg.get("kind", "LEG") == "ARM"
+        is_switchable = leg.get("angelo_limb") is not None or leg.get("ik_con_name") is not None
+        uses_eff = (mode == "SOFT_IK_EFFECTOR" or is_arm) and leg["selected"]
+        if uses_eff and leg.get("effector") and leg["effector"] in armature.pose.bones:
+            paths.add(armature.pose.bones[leg["effector"]].path_from_id("location"))
+        if (leg["mode"] == "FK" or is_switchable) and (leg["selected"] or (not is_arm and mode != "SOFT_IK_EFFECTOR")):
+            fk_u, fk_l, fk_e = _fk_chain_bones(leg)
+            fk_bones = (fk_u, fk_l) if leg.get("end_is_lower_tail") else (fk_u, fk_l, fk_e)
+            for bn in fk_bones:
+                if bn in armature.pose.bones:
+                    pb = armature.pose.bones[bn]
+                    rpath = rig_pose_write.ROTATION_PATH.get(pb.rotation_mode, "rotation_euler")
+                    paths.add(pb.path_from_id(rpath))
+                    if not pb.bone.use_connect:
+                        paths.add(pb.path_from_id("location"))
     return paths
 
 
-def _all_antipop_writable_paths(armature, rig_info, *, selected_only=False):
-    """Return RNA data_paths Soft Leg Anti-Pop can write on this rig (scoped to selected legs when requested)."""
+def _all_antipop_writable_paths(armature, rig_info, *, selected_only=False, include_pelvis=True):
+    """Return RNA data_paths Soft Leg Anti-Pop can write on this rig (scoped to selected limbs when requested)."""
     paths = set()
     pctrl = rig_info.get("pelvis_ctrl")
-    if pctrl and pctrl in armature.pose.bones:
+    if include_pelvis and pctrl and pctrl in armature.pose.bones:
         paths.add(armature.pose.bones[pctrl].path_from_id("location"))
     leg_list = (rig_info.get("selected_legs") if selected_only else rig_info.get("legs")) or ()
     for leg in leg_list:
         eff = leg.get("effector")
         if eff and eff in armature.pose.bones:
             paths.add(armature.pose.bones[eff].path_from_id("location"))
-        for bn in (leg.get("upper"), leg.get("lower"), leg.get("end")):
+        fk_u, fk_l, fk_e = _fk_chain_bones(leg)
+        for bn in (fk_u, fk_l, fk_e):
             if bn and bn in armature.pose.bones:
                 pb = armature.pose.bones[bn]
                 rpath = rig_pose_write.ROTATION_PATH.get(pb.rotation_mode, "rotation_euler")
@@ -152,6 +149,119 @@ def _all_antipop_writable_paths(armature, rig_info, *, selected_only=False):
                 if not pb.bone.use_connect:
                     paths.add(pb.path_from_id("location"))
     return paths
+
+
+def _preflight_actual_writes(
+    armature,
+    rig_info,
+    *,
+    write_pelvis=False,
+    effectors_to_write=None,
+    fk_legs_active=None,
+    staged_context=None,
+    target_ref=None,
+    output_mode="BASE",
+    layer_name="",
+    owner_tag=leg_math.ANTIPOP_OWNER_TAG,
+):
+    """Post-sample writability guard checking the exact bones/paths that will be written before creating an Action."""
+    own_ik = set(ik_controls.own_constraints(armature, tips=True))
+    actual_paths = set()
+
+    if write_pelvis and rig_info.get("pelvis_ctrl"):
+        pctrl = rig_info["pelvis_ctrl"]
+        blocker = _location_blocker_reason(armature, pctrl, ignore_constraints=own_ik)
+        if blocker:
+            raise RefusalError(f"Pelvis bone cannot be written: {blocker}", code="VALIDATION")
+        actual_paths.add(armature.pose.bones[pctrl].path_from_id("location"))
+
+    for side, (eff_name, _locs, _mask) in (effectors_to_write or {}).items():
+        if not eff_name or eff_name not in armature.pose.bones:
+            raise RefusalError(f"{side} IK limb has no writable effector ({eff_name!r})", code="VALIDATION")
+        blocker = _location_blocker_reason(armature, eff_name)
+        if blocker:
+            raise RefusalError(f"{side} effector cannot be moved: {blocker}", code="VALIDATION")
+        actual_paths.add(armature.pose.bones[eff_name].path_from_id("location"))
+
+    for leg in (fk_legs_active or ()):
+        if leg.get("fk_constrained"):
+            fk_u, fk_l, _ = _fk_chain_bones(leg)
+            raise RefusalError(
+                f"{leg['side']} FK limb bones ({fk_u}/{fk_l}) are constrained or rotation-locked; "
+                "cannot write FK anti-pop spans on this limb",
+                code="UNSUPPORTED",
+            )
+        fk_u, fk_l, fk_e = _fk_chain_bones(leg)
+        fk_bones = (fk_u, fk_l) if leg.get("end_is_lower_tail") else (fk_u, fk_l, fk_e)
+        for bn in fk_bones:
+            if bn not in armature.pose.bones:
+                raise RefusalError(f"{leg['side']} FK control bone {bn!r} not found", code="VALIDATION")
+            pb = armature.pose.bones[bn]
+            if any(pb.lock_rotation):
+                raise RefusalError(f"{leg['side']} FK bone {bn!r} has locked rotation channels", code="VALIDATION")
+            rpath = rig_pose_write.ROTATION_PATH.get(pb.rotation_mode, "rotation_euler")
+            actual_paths.add(pb.path_from_id(rpath))
+            if not pb.bone.use_connect:
+                if any(pb.lock_location):
+                    raise RefusalError(f"{leg['side']} FK bone {bn!r} has locked location channels", code="VALIDATION")
+                actual_paths.add(pb.path_from_id("location"))
+
+    anim = getattr(armature, "animation_data", None)
+    if anim is None or not actual_paths:
+        return actual_paths
+
+    driven = sorted(d.data_path for d in getattr(anim, "drivers", ()) if d.data_path in actual_paths)
+    if driven:
+        raise RefusalError(
+            f"Channel {driven[0][:80]} is driven by a Driver, which would override Anti-Pop keyframes",
+            code="UNSUPPORTED",
+        )
+    if anim.action is None:
+        return actual_paths
+
+    live_name = _live_name(armature, staged_context, target_ref)
+    cand_slot = _safe_target_slot(armature, live_name, staged_context=staged_context)
+    omode = str(output_mode or "BASE").upper()
+    if omode == "OFFSET_LAYER":
+        target_layer = str(layer_name or "").strip() or leg_math.DEFAULT_ANTIPOP_LAYER
+        aol.preflight_offset_layer(anim.action, cand_slot, armature, target_layer, owner_tag, actual_paths)
+        return actual_paths
+
+    layers = list(getattr(anim.action, "layers", ()))
+    for lyr in layers[1:]:
+        if not anim_channels.layer_plays(lyr, False):
+            continue
+        lbag = anim_channels.layer_bag(lyr, cand_slot) if cand_slot is not None else None
+        if lbag is not None:
+            for c in lbag.fcurves:
+                if c.data_path in actual_paths and anim_channels.curve_plays(c, armature):
+                    raise RefusalError(
+                        f"Playing Action Layer {lyr.name!r} above Base animates {c.data_path!r}; "
+                        "use output_mode='OFFSET_LAYER' or mute upper layers first",
+                        code="VALIDATION",
+                    )
+    bag = anim_channels.absolute_channelbag(armature, ensure=False, slot=cand_slot)
+    if bag is not None:
+        for curve in bag.fcurves:
+            if curve.data_path not in actual_paths:
+                continue
+            if curve.lock:
+                raise RefusalError(f"F-Curve {curve.data_path[:80]}[{curve.array_index}] is locked; unlock it first", code="VALIDATION")
+            if curve.mute:
+                raise RefusalError(f"F-Curve {curve.data_path[:80]}[{curve.array_index}] is muted; unmute it first", code="VALIDATION")
+            if any(not m.mute for m in curve.modifiers):
+                raise RefusalError(
+                    f"F-Curve {curve.data_path[:80]}[{curve.array_index}] has an active F-Curve modifier; "
+                    "disable or bake the modifier before running Soft Leg Anti-Pop",
+                    code="UNSUPPORTED",
+                )
+            if len(curve.sampled_points):
+                raise RefusalError(
+                    f"F-Curve {curve.data_path[:80]}[{curve.array_index}] is baked to samples; "
+                    "convert Samples to Keys first",
+                    code="UNSUPPORTED",
+                )
+    return actual_paths
 
 
 def _preflight_write(
@@ -179,21 +289,21 @@ def _preflight_write(
                 "or locked rotations; switch to IK or key through the control rig's FK controls",
                 code="UNSUPPORTED",
             )
-    if mode == "SOFT_IK_EFFECTOR":
-        for leg in rig_info["selected_legs"]:
-            if leg["mode"] in ("ANGELO_IK", "EXTERNAL_IK"):
-                eff = leg.get("effector")
-                if not eff or eff not in armature.pose.bones:
-                    raise RefusalError(
-                        f"{leg['side']} IK leg has no writable foot effector for SOFT_IK_EFFECTOR mode",
-                        code="VALIDATION",
-                    )
-                blocker = _location_blocker_reason(armature, eff)
-                if blocker:
-                    raise RefusalError(
-                        f"{leg['side']} foot effector cannot be moved in SOFT_IK_EFFECTOR mode: {blocker}",
-                        code="VALIDATION",
-                    )
+    for leg in rig_info["selected_legs"]:
+        is_arm = leg.get("kind", "LEG") == "ARM"
+        if (mode == "SOFT_IK_EFFECTOR" or is_arm) and leg["mode"] in ("ANGELO_IK", "EXTERNAL_IK"):
+            eff = leg.get("effector")
+            if not eff or eff not in armature.pose.bones:
+                raise RefusalError(
+                    f"{leg['side']} IK limb has no writable effector for effector softening",
+                    code="VALIDATION",
+                )
+            blocker = _location_blocker_reason(armature, eff)
+            if blocker:
+                raise RefusalError(
+                    f"{leg['side']} effector cannot be moved in SOFT_IK_EFFECTOR mode: {blocker}",
+                    code="VALIDATION",
+                )
 
     anim = armature.animation_data
     if anim is None:
@@ -394,7 +504,8 @@ def _restore_curve(curve, snap):
 
 
 def _write_channel_spans(
-    bag, group_name, data_path, axis, span_series_list, static_val, *, preserve_exterior_constant=False, journal=None,
+    bag, group_name, data_path, axis, span_series_list, static_val, *,
+    preserve_exterior_constant=False, journal=None, interpolation="BEZIER",
 ):
     """Write ``[(frames_slice, values_slice), ...]`` onto one F-Curve with full exterior protection."""
     curve = bag.fcurves.find(data_path, index=axis)
@@ -415,6 +526,7 @@ def _write_channel_spans(
         if getattr(curve, "is_empty", False) and preserve_exterior_constant:
             curve.extrapolation = "CONSTANT"
 
+    use_linear = str(interpolation or "BEZIER").upper() == "LINEAR"
     for fr_slice, val_slice in span_series_list:
         if not fr_slice:
             continue
@@ -446,6 +558,13 @@ def _write_channel_spans(
                 sf1 = guard_f
             if has_before or has_after:
                 exterior = motion_seam.Exterior(curve, sf0, sf1)
+                if not preserve_exterior_constant:
+                    if not has_before:
+                        exterior.tails = [t for t in exterior.tails if t[1] != -1]
+                        exterior.samples = [s for s in exterior.samples if s[2] != -1]
+                    if not has_after:
+                        exterior.tails = [t for t in exterior.tails if t[1] != 1]
+                        exterior.samples = [s for s in exterior.samples if s[2] != 1]
             pts, xs, order = motion_seam._curve_times(curve)
             lo_i = int(next((i for i, x in enumerate(xs) if float(x) > sf0 + 1e-4), len(xs)))
             hi_i = int(next((i for i, x in enumerate(xs) if float(x) >= sf1 - 1e-4), len(xs)))
@@ -459,13 +578,19 @@ def _write_channel_spans(
             kps.add(len(frs))
             kps.foreach_set("co", [item for fr, val in zip(frs, vals) for item in (fr, val)])
             for kp in kps:
-                kp.interpolation = "BEZIER"
-                kp.handle_left_type = kp.handle_right_type = "AUTO_CLAMPED"
+                if use_linear:
+                    kp.interpolation = "LINEAR"
+                else:
+                    kp.interpolation = "BEZIER"
+                    kp.handle_left_type = kp.handle_right_type = "AUTO_CLAMPED"
         else:
             for fr, val in zip(frs, vals):
                 kp = kps.insert(fr, val, options={"FAST"})
-                kp.interpolation = "BEZIER"
-                kp.handle_left_type = kp.handle_right_type = "AUTO_CLAMPED"
+                if use_linear:
+                    kp.interpolation = "LINEAR"
+                else:
+                    kp.interpolation = "BEZIER"
+                    kp.handle_left_type = kp.handle_right_type = "AUTO_CLAMPED"
         curve.update()
         if exterior is not None:
             exterior.restore()

@@ -77,7 +77,8 @@ def carry(result, store, *, prefer_jpeg=False, jpeg_quality=_JPEG_DEFAULT_QUALIT
         path = reference["path"]
         raw = None
         mime = "image/png"
-        if prefer_jpeg and os.path.getsize(path) > _JPEG_MIN_SOURCE_BYTES:
+        lossless_only = str(reference.get("shading") or "").upper() in ("SILHOUETTE", "DEPTH")
+        if prefer_jpeg and not lossless_only and os.path.getsize(path) > _JPEG_MIN_SOURCE_BYTES:
             jpg_bytes, _w, _h = encode_jpeg_bytes(path, max_side=_JPEG_MAX_VIEW_SIDE, quality=jpeg_quality)
             if jpg_bytes is not None and len(jpg_bytes) < os.path.getsize(path):
                 raw, mime = jpg_bytes, "image/jpeg"

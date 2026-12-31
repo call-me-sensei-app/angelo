@@ -1,0 +1,129 @@
+/* SPDX-FileCopyrightText: 2026 Andreas Xirtus (xirtus/Matsynth)
+ * SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+ *
+ * SPDX-License-Identifier: MPL-2.0 */
+
+#include "stdcycles.h"
+
+point angelo_snow_to_yup(vector v)
+{
+  return point(v[0], v[2], -v[1]);
+}
+
+normal angelo_snow_to_zup(vector v)
+{
+  return normalize(normal(v[0], -v[2], v[1]));
+}
+
+shader node_angelo_snow_texture(
+    int use_mapping = 0,
+    matrix mapping = matrix(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+    int snow_preset = 0,
+    point Vector = P,
+    normal NormalIn = N,
+    color UnderColor = color(0.22, 0.19, 0.16),
+    float Scale = 1.0,
+    float Density = 180.0,
+    float GrainSize = 0.00025,
+    float Broken = 0.0,
+    float Groomed = 0.0,
+    float Wind = 0.25,
+    float WindAngle = 0.0,
+    float Wetness = 0.0,
+    float Thickness = 0.35,
+    float GlintScale = 1.0,
+    float MinFootprint = 0.00025,
+    output color Color = color(0.92),
+    output normal NormalOut = N,
+    output float Roughness = 0.55,
+    output float Height = 0.0,
+    output vector SubsurfaceReach = vector(0.05, 0.10, 0.22),
+    output normal GlintNormal = N,
+    output float GlintMask = 0.0,
+    output color GlintColor = color(1.0),
+    output float GlintRoughness = 0.06)
+{
+  point co = Vector;
+  if (use_mapping) {
+    co = transform(mapping, co);
+  }
+  float sc = max(fabs(Scale), 1e-4);
+  point p = angelo_snow_to_yup(vector(co) * sc);
+  vector n_yup = normalize(vector(angelo_snow_to_yup(vector(NormalIn))));
+
+  float rho = clamp(Density, 40.0, 917.0);
+  float grain = max(GrainSize, 2e-5);
+  float brk = clamp(Broken, 0.0, 1.0);
+  float grm = clamp(Groomed, 0.0, 1.0);
+  float wnd = clamp(Wind, 0.0, 1.0);
+  float wet = clamp(Wetness, 0.0, 1.0);
+  if (snow_preset == 1) { rho = 110.0; grain = 0.00018; brk = 0.0; grm = 0.0; wnd = 0.15; wet = 0.0; }
+  else if (snow_preset == 2) { rho = 340.0; grain = 0.00032; brk = 0.0; grm = 0.0; wnd = 0.25; wet = 0.0; }
+  else if (snow_preset == 3) { rho = 310.0; grain = 0.00028; brk = 0.0; grm = 0.0; wnd = 0.90; wet = 0.0; }
+  else if (snow_preset == 4) { rho = 420.0; grain = 0.00035; brk = 0.0; grm = 0.95; wnd = 0.0; wet = 0.0; }
+  else if (snow_preset == 5) { rho = 320.0; grain = 0.00040; brk = 0.85; grm = 0.0; wnd = 0.15; wet = 0.05; }
+  else if (snow_preset == 6) { rho = 520.0; grain = 0.00065; brk = 0.35; grm = 0.0; wnd = 0.0; wet = 0.85; }
+  else if (snow_preset == 7) { rho = 900.0; grain = 0.00080; brk = 0.0; grm = 0.0; wnd = 0.0; wet = 0.20; }
+
+  /* Two-stream radiative optics (Matsynth snow.wgsl). */
+  color swallows = color(0.158, 0.0472, 0.0043);
+  float full = clamp(rho / 917.0, 0.01, 1.0);
+  float icy = smoothstep(780.0, 880.0, rho);
+  float grainy = 1.5 * full / grain;
+  float bubbly = 1.5 * max(1.0 - full, 2e-4) / grain;
+  float turns = 0.14 * exp(log(grainy) * (1.0 - icy) + log(bubbly) * icy);
+  color eats = swallows * full * mix(1.6, 1.0, icy);
+  color deep = color(exp(-4.0 * sqrt(eats[0] / (3.0 * turns))),
+                     exp(-4.0 * sqrt(eats[1] / (3.0 * turns))),
+                     exp(-4.0 * sqrt(eats[2] / (3.0 * turns))));
+  vector reach = vector(1.0 / sqrt(3.0 * eats[0] * (eats[0] + turns)),
+                        1.0 / sqrt(3.0 * eats[1] * (eats[1] + turns)),
+                        1.0 / sqrt(3.0 * eats[2] * (eats[2] + turns)));
+
+  float sn = sin(WindAngle);
+  float cs = cos(WindAngle);
+  float along = p[0] * sn + p[2] * cs;
+  float across = p[0] * cs - p[2] * sn;
+  float h = 0.0018 * noise("perlin", p * 48.0) +
+            0.008 * wnd * noise("perlin", point(along * 0.6, p[1], across * 2.2)) +
+            0.010 * grm * sin(across * 62.831853) +
+            0.012 * brk * noise("perlin", p * 18.0);
+  float e = max(MinFootprint, 0.0003);
+  vector t = (fabs(n_yup[0]) < 0.8) ? vector(1.0, 0.0, 0.0) : vector(0.0, 1.0, 0.0);
+  vector tu = normalize(t - n_yup * dot(t, n_yup));
+  vector tv = cross(n_yup, tu);
+  float dh_u = (noise("perlin", (p + tu * e) * 48.0) - noise("perlin", p * 48.0)) * 0.0018 / e;
+  float dh_v = (noise("perlin", (p + tv * e) * 48.0) - noise("perlin", p * 48.0)) * 0.0018 / e;
+  vector n_pert = normalize(n_yup - tu * dh_u - tv * dh_v);
+
+  color pass = color(exp(-2.0 * max(Thickness, 0.0) / max(reach[0], 1e-4)),
+                     exp(-2.0 * max(Thickness, 0.0) / max(reach[1], 1e-4)),
+                     exp(-2.0 * max(Thickness, 0.0) / max(reach[2], 1e-4)));
+  color c = mix(deep, UnderColor, pass) * mix(1.0, 0.84, wet);
+  float r = mix(mix(0.45, 0.88, smoothstep(70.0, 420.0, rho)), 0.08, icy);
+  r = mix(r, min(r, 0.14), wet * 0.85);
+
+  /* Rest-space multi-facet chromatic crystal glints. */
+  float cell = max(0.0015 / max(GlintScale, 0.05), 0.0003);
+  point q = p / cell;
+  point cell_id = floor(q);
+  color rnd = cellnoise(cell_id);
+  color rnd2 = cellnoise(cell_id + point(17.0, 31.0, 47.0));
+  float cos_th = mix(0.68, 1.0, rnd[0]);
+  float sin_th = sqrt(max(1.0 - cos_th * cos_th, 0.0));
+  float phi = 6.2831853 * rnd[1];
+  vector facet = normalize(n_pert * cos_th + (tu * cos(phi) + tv * sin(phi)) * sin_th);
+  float share = mix(0.12, 1.0, smoothstep(300.0, 70.0, rho)) * (1.0 - 0.8 * wet) * (1.0 - icy);
+  float near_c = smoothstep(0.46, 0.14, length((q - cell_id) - vector(0.3 + 0.4 * rnd2[0], 0.3 + 0.4 * rnd2[1], 0.3 + 0.4 * rnd2[2])));
+  float active_c = smoothstep(0.35, 0.92, rnd[2]);
+
+  Color = clamp(c, color(0.003), color(0.985));
+  NormalOut = angelo_snow_to_zup(n_pert);
+  Roughness = clamp(r, 0.03, 1.0);
+  Height = h;
+  SubsurfaceReach = reach;
+  GlintNormal = angelo_snow_to_zup(facet);
+  GlintMask = clamp(share * near_c * active_c, 0.0, 1.0);
+  GlintColor = color(0.84 + 0.30 * rnd2[0], 0.90 + 0.18 * rnd2[1], 0.96 + 0.14 * rnd2[2]);
+  GlintRoughness = 0.055;
+}

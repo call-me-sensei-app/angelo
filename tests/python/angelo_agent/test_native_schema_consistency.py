@@ -95,6 +95,8 @@ SPELLINGS = {
     "facing_axis": "signed character front facing axis for char_measure (AUTO, -Y, +Y, -X, +X)",
     "keep": "what a MOTION pose holds: the whole body or one hand or foot (body, left_hand...), as its receipt says",
     "role": "humanoid skeletal joint role names (Hips, Spine, LeftHand...) matching puppet_pose_spec.ROLE_ORDER",
+    "gait": "procedural motion gait identifiers (auto, walk, run, sprint), not Blender RNA enums",
+    "side": "procedural gesture lateral side identifiers (left, right), not Blender RNA enums",
     **{name: "the backend's own vocabulary (Media Studio, team library)"
        for name in ("aspect", "background", "quality", "kind", "purposes", "space")}}
 # Colours Blender stores without alpha: Light.color and World.color (and the checks of those settings).

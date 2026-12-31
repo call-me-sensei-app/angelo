@@ -445,7 +445,7 @@ def draw_progress(paint, rect, fraction, label):
     """A labelled progress bar filling ``rect`` (24 px high)."""
     s = paint.s
     paint.shape(rect, kit.SCRIM, 8 * s)
-    paint.shape((rect[0] + 8 * s, rect[1] + 3 * s, (rect[2] - 16 * s) * max(0.02, min(1.0, fraction)), 3 * s), kit.TEAL, 1.5 * s)
+    paint.shape((rect[0] + 8 * s, rect[1] + 3 * s, (rect[2] - 16 * s) * max(0.02, min(1.0, fraction)), 3 * s), kit.PICTURE_ACCENT, 1.5 * s)
     paint.text(label, rect[0] + 8 * s, rect[1] + 9 * s, 10, kit.TIP_TEXT, rect[2] - 16 * s)
 
 
@@ -472,12 +472,15 @@ def draw_ghost(paint, x, y, texture, title, licence=None, bounds=None, covers=()
         fit = min((size - 6 * s) / texture.width, (size - 6 * s) / texture.height)
         w, h = texture.width * fit, texture.height * fit
         paint.picture(texture, box[0] + (size - w) / 2, box[1] + (size - h) / 2, w, h)
-    paint.text(title, box[0], box[1] - 16 * s, 11, kit.TEXT, text_w)
+    label_w = max(size, disclosure_gate.wide([title] + list(rows or ()), lambda part: paint.measure(part, 11), text_w))
+    pad = 6 * s
+    paint.shape((box[0] - pad, box[1] - lowest - 2 * s, min(text_w, label_w) + 2 * pad, lowest), kit.OVERLAY_FILL, 6 * s)
+    paint.text(title, box[0], box[1] - 16 * s, 11, kit.OVERLAY_TEXT, text_w)
     for index, row in enumerate(rows or ()):   # A drop adds it: its licence travels with it, whole.
-        paint.text(row, box[0], box[1] - (30 + 13 * index) * s, 10, kit.MUTED)
+        paint.text(row, box[0], box[1] - (30 + 13 * index) * s, 10, kit.OVERLAY_MUTED)
     del paint.drawn[mark:]
     low = box[1] - lowest   # Its extent: picture, title and licence rows as drawn, clear of every region over the view.
-    drawn_w = max(size, disclosure_gate.wide([title] + list(rows or ()), lambda part: paint.measure(part, 11), text_w))
+    drawn_w = label_w
     whole = rows is not None and disclosure_gate.clear_of((box[0], low, drawn_w, size + lowest), covers) and (
         bounds is None or (bounds[0] <= box[0] and box[0] + text_w <= bounds[2] + 0.5 and box[1] + size <= bounds[3] + 0.5))
     return (box[0], low, drawn_w, box[1] + size - low) if whole else None

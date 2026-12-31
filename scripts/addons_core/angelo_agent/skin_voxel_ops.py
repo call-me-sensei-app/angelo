@@ -311,10 +311,52 @@ def _bake_skin_layers_to_mesh(obj, data):
 
 
 def apply_skin_weight_layer(context, obj, operation):
-    """Manage non-destructive skin weight layers, L/R symmetry mirror, and mesh weight baking."""
-    _mesh(context, obj)
+    """Manage non-destructive skin weight layers, L/R symmetry mirror, baking, and Robust Weight Transfer."""
     p = operation["parameters"]
     op = p["operation"]
+    if op == "TRANSFER":
+        from .cloth_body_eval import find_body_armature
+        from .weight_inpaint_blender import run_weight_transfer_blender
+        from .weight_inpaint_spec import (
+            MAX_INPAINT_SOURCE_VERTS,
+            MAX_INPAINT_VERTS,
+            normalize_transfer_options,
+        )
+
+        _mesh(context, obj, max_vertices=MAX_INPAINT_VERTS)
+        src = _resolve_obj(context, context.scene, p.get("source_object"))
+        if src is None or src.type != "MESH":
+            raise RefusalError("skin_weight_layer TRANSFER: source_object not found or not a mesh", code="VALIDATION")
+        if len(src.data.vertices) > MAX_INPAINT_SOURCE_VERTS:
+            raise RefusalError(f"skin_weight_layer TRANSFER: source exceeds {MAX_INPAINT_SOURCE_VERTS} vertices", code="LIMIT_EXCEEDED")
+        arm = _resolve_obj(context, context.scene, p.get("armature")) if p.get("armature") else find_body_armature(src)
+        if p.get("armature") and (arm is None or arm.type != "ARMATURE"):
+            raise RefusalError("skin_weight_layer TRANSFER: armature must resolve to an ARMATURE object", code="VALIDATION")
+        try:
+            opts = normalize_transfer_options(
+                inpaint_mode=p.get("inpaint_mode", "POINT"),
+                anatomy_guard=p.get("anatomy_guard", "AUTO"),
+                max_distance=p.get("max_distance"),
+                max_normal_angle=p.get("max_normal_angle", 60.0),
+                transfer_mask=p.get("transfer_mask") or "",
+                invert_transfer_mask=p.get("invert_transfer_mask", False),
+                inpaint_mask=p.get("inpaint_mask") or "",
+                invert_inpaint_mask=p.get("invert_inpaint_mask", False),
+                inpaint_threshold=p.get("inpaint_threshold", 0.5),
+                smooth_strength=p.get("smooth_strength", 0.25),
+                max_influences=p.get("max_influences", 4),
+                preserve_rigid_islands=p.get("preserve_rigid_islands", True),
+                bind_armature=p.get("bind_armature", "AUTO"),
+            )
+            res = run_weight_transfer_blender(src, [obj], armature_obj=arm, options=opts)
+        except OverflowError as err:
+            raise RefusalError(f"skin_weight_layer TRANSFER: {err}", code="LIMIT_EXCEEDED") from err
+        except (ValueError, RuntimeError) as err:
+            raise RefusalError(f"skin_weight_layer TRANSFER: {err}", code="VALIDATION") from err
+        # Staged modifier + vertex_groups commit in program_commit.py syncs Armature binding & vertex groups atomically.
+        _update_stage(context)
+        return _readback(obj, operation, weight_transfer=res)
+    _mesh(context, obj)
     data = _load_skin_layers(obj)
 
     if op == "INIT_BASE":

@@ -124,11 +124,12 @@ def display_dirties(space, shading):
     return overlays != space.overlay.show_overlays and bool(getattr(space.overlay, "show_retopology", False))
 
 
-def admit_display(space, shading, controller):
+def admit_display(space, shading, controller, *, force_dirties=False, extra_keys=()):
     """Before a viewport capture draws: refuse in Read-only and Ask, else the ``ViewPython`` to disclose."""
     from .view_capture import display_keys
-    return ViewPython(mode_of(controller)).admit(display_keys(shading), display_dirties(space, shading),
-                                                 "the 3D view's display settings")
+    keys = display_keys(shading) | frozenset(extra_keys) if extra_keys else display_keys(shading)
+    dirties = bool(force_dirties) or display_dirties(space, shading)
+    return ViewPython(mode_of(controller)).admit(keys, dirties, "the 3D view's display settings")
 
 
 @contextmanager

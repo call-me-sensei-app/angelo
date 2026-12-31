@@ -19,7 +19,7 @@ from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2] / "scripts/addons_core"))
-from angelo_agent import card_host_input, ui_kit_status  # noqa: E402
+from angelo_agent import card_host_input, card_kit, ui_kit_status  # noqa: E402
 
 LONG = "Wartet auf Ihre Bestätigung der Änderungen"   # A long German label: wider than a narrow card.
 
@@ -53,15 +53,14 @@ class CapTests(unittest.TestCase):
         self.assertLessEqual(x + w, width - 14 + 0.5, "inside the notice's padding")
 
     def test_the_builders_chips_are_cut_to_the_cards_inner_width(self):
-        from angelo_agent import ui_kit_builder
-        builder = SimpleNamespace(view=View(), s=1.0, pad=16.0, inner=120.0, y=0.0, items=[], hits=[], focus=[])
-        ui_kit_builder.KitBuilder.chips(builder, [("running", LONG), ("done", "Done")])
+        builder = card_kit.Builder(View(), 1.0, 152.0, None, padding=16)
+        self.assertEqual(builder.inner, 120.0)
+        builder.chips([("running", LONG), ("done", "Done")])
+        self.assertEqual(len(builder.items), 2)
         for item in builder.items:
             self.assertLessEqual(item[2] + item[4], builder.pad + builder.inner + 0.5, item)
-        builder.items, builder.y = [], 0.0
-        builder.kit = lambda name, height, params, x=None, width=None: builder.items.append((name, x, width, params))
-        ui_kit_builder.KitBuilder.chip(builder, "running", LONG)
-        self.assertLessEqual(builder.items[0][2], builder.inner + 0.5)
+        builder.chip("running", LONG)
+        self.assertLessEqual(builder.items[2][2] + builder.items[2][4], builder.pad + builder.inner + 0.5)
 
 
 class CoverTests(unittest.TestCase):

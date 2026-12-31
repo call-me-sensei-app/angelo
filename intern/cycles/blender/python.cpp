@@ -52,6 +52,10 @@
 #  include "device/metal/device.h"
 #endif
 
+#ifdef WITH_OPENIMAGEDENOISE
+#  include "integrator/denoiser_oidn_gpu.h"
+#endif
+
 CCL_NAMESPACE_BEGIN
 
 namespace {
@@ -373,6 +377,10 @@ static PyObject *init_func(PyObject * /*self*/, PyObject *args)
 
 static PyObject *exit_func(PyObject * /*self*/, PyObject * /*args*/)
 {
+#ifdef WITH_OPENIMAGEDENOISE
+  OIDNDenoiserGPU::clear_cache();
+#endif
+
 #ifdef WITH_METAL
   device_metal_exit();
 #endif

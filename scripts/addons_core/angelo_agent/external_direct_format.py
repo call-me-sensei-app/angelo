@@ -180,16 +180,46 @@ def _round_compact_floats(value, digits=4, _depth=0):
     return value
 
 
+_PRIORITY_RECEIPT_KEYS = (
+    "jitter_reduction_pct",
+    "blink_peaks_preserved",
+    "blink_peaks_total",
+    "max_blink_peak_drift_frames",
+    "eye_bones_smoothed",
+    "raw_action",
+    "can_revert",
+    "reverted",
+    "already_smoothed",
+    "active_mode",
+    "channels_smoothed",
+)
+_COMPACT_SUBDICT_KEYS = ("face_metrics", "telemetry")
+
+
+def _is_empty_receipt_val(v):
+    if v is None or v is False:
+        return True
+    if isinstance(v, (str, list, dict)) and not v:
+        return True
+    if not isinstance(v, bool) and v == -1:
+        return True
+    return False
+
+
 def _compact_live_receipt_row(row):
     """Shrink verbose committed ``live_receipts.v400_live_ops`` rows while preserving warnings/errors/artifacts."""
     if not isinstance(row, dict) or row.get("ok") is not True or row.get("warnings") or row.get("checks") or row.get("artifacts"):
         return row
     out = {k: row[k] for k in ("kind", "ok", "elapsed_ms") if k in row}
     details = row.get("details")
-    if isinstance(details, dict):
+    measured = row.get("measured")
+    src = details if isinstance(details, dict) else {}
+    if isinstance(measured, dict) and (not src or set(src.keys()) <= {"op", "status"}):
+        src = {**src, **measured}
+    if src:
         mini = {}
-        for k, v in details.items():
-            if v in (None, "", [], {}, -1, False):
+        for k, v in src.items():
+            if _is_empty_receipt_val(v):
                 continue
             if isinstance(v, (str, int, float, bool)):
                 mini[k] = round(v, 4) if isinstance(v, float) else (v[:120] if isinstance(v, str) else v)
@@ -198,6 +228,36 @@ def _compact_live_receipt_row(row):
                 mini[k] = names if names else (v[:8] if all(isinstance(it, (str, int, float)) for it in v[:8]) else f"{len(v)} items")
             if len(mini) >= 8:
                 break
+        # Preserve high-signal telemetry scalars (including exact 0 / 0.0 / False counts) even past the 8-key cap.
+        for pk in _PRIORITY_RECEIPT_KEYS:
+            if pk in src and pk not in mini:
+                pv = src[pk]
+                if isinstance(pv, bool):
+                    mini[pk] = pv
+                elif isinstance(pv, float):
+                    mini[pk] = round(pv, 4)
+                elif isinstance(pv, int):
+                    mini[pk] = pv
+                elif isinstance(pv, str) and pv:
+                    mini[pk] = pv[:120]
+        # Preserve compact nested scalar telemetry dicts such as face_metrics.
+        for sk in _COMPACT_SUBDICT_KEYS:
+            sub = src.get(sk)
+            if isinstance(sub, dict) and sub:
+                csub = {}
+                for mk, mv in sub.items():
+                    if isinstance(mv, bool):
+                        csub[mk] = mv
+                    elif isinstance(mv, float):
+                        csub[mk] = round(mv, 4)
+                    elif isinstance(mv, int):
+                        csub[mk] = mv
+                    elif isinstance(mv, str) and mv:
+                        csub[mk] = mv[:80]
+                    if len(csub) >= 10:
+                        break
+                if csub:
+                    mini[sk] = csub
         if mini:
             out["details"] = mini
     return out

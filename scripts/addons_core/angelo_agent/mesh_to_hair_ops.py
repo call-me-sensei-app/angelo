@@ -12,6 +12,7 @@ Converts any sculpted or AI-generated (e.g. Tripo green-mannequin GLB) hairstyle
 """
 
 import math
+import os
 
 import bpy
 import numpy as np
@@ -78,6 +79,9 @@ def materialize_mesh_to_hair(scene, payload, *, allow_file_export=True, on_alloc
     Calls ``on_alloc(kind, block)`` immediately as datablocks are allocated so rollback journals stay
     complete even if a mid-build exception occurs.
     """
+    if payload.get("anyhair_volumetric"):
+        from .studios.anyhair.pipeline_dispatch import materialize_volumetric_payload
+        return materialize_volumetric_payload(scene, payload, allow_file_export=allow_file_export, on_alloc=on_alloc)
     name = payload["name"]
     output_mode = payload["output_mode"]
     strands = np.asarray(payload["strands"], dtype=np.float64)
@@ -253,6 +257,32 @@ def apply_mesh_to_hair_groom(context, obj, operation):
         abc_path_canon = str(require_write_path(p["export_abc_path"], forbid_symlinks=True))
         if not abc_path_canon.lower().endswith(".abc"):
             raise RefusalError("mesh_to_hair_groom: export_abc_path must end with '.abc'", code="VALIDATION")
+    xgen_path_canon = None
+    if p.get("export_xgen_path") is not None and str(p["export_xgen_path"]).strip():
+        if str(p.get("output_mode") or "CURVES").upper() != "CURVES":
+            raise RefusalError("mesh_to_hair_groom: export_xgen_path requires output_mode='CURVES'", code="VALIDATION")
+        from .studios.anyhair.xgen_io import xgen_bundle_paths
+        xgen_path_canon, _sc_p, _py_p = xgen_bundle_paths(
+            p["export_xgen_path"], include_scalp=True, include_script=True, enforce_path_guard=True,
+        )
+        if not xgen_path_canon.lower().endswith(".abc"):
+            raise RefusalError("mesh_to_hair_groom: export_xgen_path must end with '.abc'", code="VALIDATION")
+    if abc_path_canon and xgen_path_canon and os.path.normcase(abc_path_canon) == os.path.normcase(xgen_path_canon):
+        raise RefusalError("mesh_to_hair_groom: export_abc_path and export_xgen_path must be distinct files", code="VALIDATION")
+
+    scalp_obj = _resolve_obj(context, scene, p.get("scalp_object"))
+    col_obj = _resolve_obj(context, scene, p.get("collision_object"))
+    if scalp_obj is not None and scalp_obj.type != "MESH":
+        raise RefusalError(f"mesh_to_hair_groom: scalp_object {scalp_obj.name!r} must be a MESH", code="VALIDATION")
+    if col_obj is not None and col_obj.type != "MESH":
+        raise RefusalError(f"mesh_to_hair_groom: collision_object {col_obj.name!r} must be a MESH", code="VALIDATION")
+
+    from .studios.anyhair.pipeline_dispatch import run_mesh_to_hair_volumetric, should_use_native_volumetric
+    if should_use_native_volumetric(p):
+        return run_mesh_to_hair_volumetric(
+            context, obj, operation, scalp_obj=scalp_obj, col_obj=col_obj,
+            abc_path_canon=abc_path_canon, xgen_path_canon=xgen_path_canon,
+        )
 
     use_despill_v2 = bool(p.get("despill_v2", True))
     src_verts, src_tris, src_rgb, src_is_srgb, src_lookahead = _extract_world_triangles_and_colors(
@@ -262,19 +292,8 @@ def apply_mesh_to_hair_groom(context, obj, operation):
         key_rgb=p["chroma_key_color"],
         return_lookahead=True,
     )
-
-    scalp_obj = _resolve_obj(context, scene, p.get("scalp_object"))
-    col_obj = _resolve_obj(context, scene, p.get("collision_object"))
-    scalp_v = scalp_t = None
-    col_v = col_t = None
-    if scalp_obj is not None:
-        if scalp_obj.type != "MESH":
-            raise RefusalError(f"mesh_to_hair_groom: scalp_object {scalp_obj.name!r} must be a MESH", code="VALIDATION")
-        scalp_v, scalp_t, _, _ = _extract_world_triangles_and_colors(scalp_obj, sample_colors=False)
-    if col_obj is not None:
-        if col_obj.type != "MESH":
-            raise RefusalError(f"mesh_to_hair_groom: collision_object {col_obj.name!r} must be a MESH", code="VALIDATION")
-        col_v, col_t, _, _ = _extract_world_triangles_and_colors(col_obj, sample_colors=False)
+    scalp_v, scalp_t = (_extract_world_triangles_and_colors(scalp_obj, sample_colors=False)[:2] if scalp_obj is not None else (None, None))
+    col_v, col_t = (_extract_world_triangles_and_colors(col_obj, sample_colors=False)[:2] if col_obj is not None else (None, None))
 
     try:
         res = solve_mesh_to_hair_v2(
@@ -286,9 +305,9 @@ def apply_mesh_to_hair_groom(context, obj, operation):
             chroma_key_mode=p["chroma_key_mode"],
             chroma_key_color=p["chroma_key_color"],
             chroma_key_threshold=float(p["chroma_key_threshold"]),
-            strand_count=int(p["strand_count"]),
-            segments_per_strand=int(p["segments_per_strand"]),
-            macro_lock_count=int(p["macro_lock_count"]),
+            strand_count=int(p["strand_count"] if p.get("strand_count") is not None else 384),
+            segments_per_strand=int(p["segments_per_strand"] if p.get("segments_per_strand") is not None else 12),
+            macro_lock_count=int(p["macro_lock_count"] if p.get("macro_lock_count") is not None else 28),
             clump_strength=float(p["clump_strength"]),
             curl_amplitude=float(p["curl_amplitude"]),
             curl_frequency=float(p["curl_frequency"]),
@@ -403,6 +422,7 @@ def apply_mesh_to_hair_groom(context, obj, operation):
         "reconstructed_scalp_tris": res["reconstructed_scalp_tris"].tolist() if p.get("reconstruct_dermis") else [],
         "export_abc_path": abc_path_canon,
         "export_abc_preset": str(p.get("export_abc_preset") or "ALEMBIC_YUP_CM"),
+        "export_abc_cubic": bool(p.get("export_abc_cubic", False)),
         "export_groups": p.get("export_groups"),
         "ue5_scale": float(p.get("ue5_scale", 1.0)),
         "ue5_offset_cm": list(p.get("ue5_offset_cm", [0.0, 0.0, 0.0])),
@@ -425,7 +445,7 @@ def apply_mesh_to_hair_groom(context, obj, operation):
 
     _update_stage(context)
     eff_strands = len(strands) * (max(1, cmult) if p["output_mode"] != "HAIR_CARDS" else 1)
-    return _readback(obj, operation, mesh_to_hair={
+    rb_m2h = {
         "groom_name": gname,
         "output_mode": p["output_mode"],
         "guide_strands": int(len(strands)),
@@ -447,4 +467,10 @@ def apply_mesh_to_hair_groom(context, obj, operation):
         "despill_info": res["despill_info"],
         "ue5_attributes": bool(p.get("write_ue5_attributes", True)),
         "export_abc_path": abc_path_canon,
-    })
+    }
+    if p["output_mode"] == "HAIR_CARDS":
+        n_s, n_p = int(len(strands)), int(strands.shape[1]) if len(strands) > 0 else 0
+        legacy_cards = min(n_s, max(4, min(n_s, 900))) if (n_s > 0 and n_p >= 2) else 0
+        rb_m2h["card_count"] = int(legacy_cards)
+        rb_m2h["triangle_count"] = int(legacy_cards * max(0, n_p - 1) * 2)
+    return _readback(obj, operation, mesh_to_hair=rb_m2h)

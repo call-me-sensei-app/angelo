@@ -239,20 +239,92 @@ def _thin(frames, values, tolerance):
     return frames[keep], values[keep]
 
 
-def curves(take, scene_rate, start_frame=1.0, smoothing=0.0, strength=None, tolerance=0.002, shapes=None):
+def curves(
+    take,
+    scene_rate,
+    start_frame=1.0,
+    smoothing=0.0,
+    strength=None,
+    tolerance=0.002,
+    shapes=None,
+    smoothing_mode="GAUSSIAN",
+):
     """{shape: (frames, values)} on the scene's whole frames from ``start_frame``; ``smoothing`` in seconds,
-    ``strength`` {shape: gain} (1 by default), ``shapes`` a subset to keep."""
+    ``strength`` {shape: gain} (1 by default), ``shapes`` a subset to keep, ``smoothing_mode`` in
+    ``"GAUSSIAN"`` (uniform zero-phase), ``"ADAPTIVE"`` (blink/mouth-preserving zero-phase), or ``"NONE"``."""
     if scene_rate <= 0.0:
         raise CaptureError(Text(n_("The scene's frame rate must be positive")))
     count = int(math.floor(take.duration * scene_rate + 1e-6)) + 1
     local = np.arange(count, dtype=float)
     sample_times = local / scene_rate
+    mode = str(smoothing_mode or "GAUSSIAN").strip().upper()
+
+    selected = {
+        shape: np.asarray(values, dtype=np.float64)
+        for shape, values in take.values.items()
+        if shapes is None or shape in shapes
+    }
+
+    if mode == "ADAPTIVE" and smoothing > 0.0 and selected:
+        from .studios.mocap_studio.solve.face_smooth import _is_primary_blink, stabilize_face_curves
+
+        # Smooth at native take rate BEFORE downsampling so 60->30 fps decimation never drops a fast blink
+        native_n = len(take.times)
+        if native_n >= 3:
+            dt = np.diff(take.times)
+            pos_dt = dt[dt > 1e-6]
+            src_rate = float(take.rate) if (take.rate and take.rate > 0.0) else (
+                float(1.0 / np.median(pos_dt)) if len(pos_dt) else float(scene_rate)
+            )
+            src_rate = float(np.clip(src_rate, 1.0, 240.0))
+            # Strictly continuous, monotonic mapping from smoothing seconds -> adaptive preset/strength
+            if smoothing <= 0.025:
+                s_val = float(np.clip(smoothing / 0.02, 0.0, 1.0))
+                smoothed_native, _stats = stabilize_face_curves(
+                    selected, fps=src_rate, preset="ADAPTIVE", strength=s_val, clamp_unit=False,
+                )
+            else:
+                # Smoothly blend ADAPTIVE -> STRONG as smoothing increases from 0.025s to 0.06s
+                alpha = float(np.clip((smoothing - 0.025) / 0.035, 0.0, 1.0))
+                a_curves, _ = stabilize_face_curves(
+                    selected, fps=src_rate, preset="ADAPTIVE", strength=1.0, clamp_unit=False,
+                )
+                s_curves, _ = stabilize_face_curves(
+                    selected, fps=src_rate, preset="STRONG", strength=1.0, clamp_unit=False,
+                )
+                smoothed_native = {
+                    k: (1.0 - alpha) * a_curves[k] + alpha * s_curves[k] for k in selected
+                }
+        else:
+            smoothed_native = selected
+
+        resampled = {}
+        half_dt = 0.5 / float(scene_rate)
+        downsampling = bool(native_n >= 3 and len(take.times) > count * 1.2)
+        for shape, vals in smoothed_native.items():
+            rv = np.interp(sample_times, take.times, vals)
+            # Peak-preserving downsampling for primary blink channels so 1-source-frame 60fps blinks stay crisp at 30fps
+            if downsampling and _is_primary_blink(shape) is not None:
+                hi_idx = np.flatnonzero(vals >= 0.35)
+                for idx in hi_idx:
+                    v_src = float(vals[idx])
+                    left_ok = (idx == 0) or (v_src >= float(vals[idx - 1]) - 1e-6)
+                    right_ok = (idx == native_n - 1) or (v_src > float(vals[idx + 1]) - 1e-6)
+                    if left_ok and right_ok:
+                        t_pk = float(take.times[idx])
+                        k_near = int(round(t_pk * scene_rate))
+                        if 0 <= k_near < count and abs(t_pk - sample_times[k_near]) <= half_dt + 1e-6:
+                            if v_src > rv[k_near]:
+                                rv[k_near] = v_src
+            resampled[shape] = rv
+    else:
+        resampled = {shape: np.interp(sample_times, take.times, values) for shape, values in selected.items()}
+        if mode != "NONE" and smoothing > 0.0:
+            for shape, v in resampled.items():
+                resampled[shape] = _smooth(v, smoothing * scene_rate)
+
     out = {}
-    for shape, values in take.values.items():
-        if shapes is not None and shape not in shapes:
-            continue
-        v = np.interp(sample_times, take.times, values)
-        v = _smooth(v, smoothing * scene_rate)
+    for shape, v in resampled.items():
         gain = (strength or {}).get(shape, 1.0)
         v = np.clip(v * gain, 0.0, 1.0)
         out[shape] = _thin(local + start_frame, v, tolerance)

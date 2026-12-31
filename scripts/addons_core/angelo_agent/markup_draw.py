@@ -110,7 +110,7 @@ def _pins(view, doc, radius):
         chat_view.shape(cx - radius, cy - radius, 2 * radius, 2 * radius, mm.REGION, radius)
         label = str(pin["n"])
         size = radius
-        chat_view.text(label, cx - chat_view.measure(label, size) / 2, cy - size * 0.36, size, tk.INK, shaped=False)
+        chat_view.text(label, cx - chat_view.measure(label, size) / 2, cy - size * 0.36, size, tk.DARK["INK"], shaped=False)
 
 
 ERASE_SHOWN = (1.0, 0.0, 1.0, 0.55)   # The brushed areas, see-through so the person sees what they cover.

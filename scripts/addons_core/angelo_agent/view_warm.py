@@ -467,8 +467,14 @@ def view(window, args, references, controller, lit):
             if view_motion._refusal(window, view_policy.mode_of(controller),
                                     view_capture.display_keys("LIT" if lit else "MATERIAL")):
                 return None
-        view_policy.admit_display(view_capture._draw_area(view_capture._view3d_areas(window)).spaces.active,
-                                  "LIT" if lit else "MATERIAL", controller)
+        space = view_capture._draw_area(view_capture._view3d_areas(window)).spaces.active
+        shading_name = "LIT" if lit else "MATERIAL"
+        if args.get("isolate"):
+            from . import view_isolate
+            view_policy.admit_display(space, shading_name, controller,
+                                      force_dirties=True, extra_keys=view_isolate.ISOLATE_KEYS)
+        else:
+            view_policy.admit_display(space, shading_name, controller)
     except Exception:   # noqa: BLE001 - whatever it is, the capture path meets it again and answers it.
         return None
     held = live_target.window_ref(window)

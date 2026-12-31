@@ -334,7 +334,7 @@ class TestCodingAgentFeaturesV400(unittest.TestCase):
 
         # Headless MCP wire budgets strictly respected
         manifest = headless_mcp_contract.build_headless_manifest_standalone()
-        self.assertEqual(len(manifest["tools"]), 11)
+        self.assertEqual(len(manifest["tools"]), 12)
         self.assertLessEqual(
             len(json.dumps(manifest["tools"], separators=(",", ":")).encode("utf-8")),
             headless_mcp_contract.MAX_HEADLESS_CATALOG_BYTES,

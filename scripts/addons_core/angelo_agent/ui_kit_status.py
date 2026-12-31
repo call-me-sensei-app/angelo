@@ -311,7 +311,7 @@ def draw_code_block(view, rect, scale, ui=None, code="", line_numbers=False, lab
                     if line_numbers:
                         number = str(index + 1)
                         nw = ui_kit.measure(view, number, size, mono=True)
-                        ui_kit.text(view, number, rx + pad + gutter - 14 * s - nw, base, size, dim(tk.MUTED, 0.6), view._mono, False)
+                        ui_kit.text(view, number, rx + pad + gutter - 14 * s - nw, base, size, tk.DISABLED_TEXT, view._mono, False)
                     if line:
                         ui_kit.text(view, line, rx + pad + gutter, base, size, tk.TEXT, view._mono, False)
                         clipped = clipped or ui_kit.measure(view, line, size, mono=True) > visible_w

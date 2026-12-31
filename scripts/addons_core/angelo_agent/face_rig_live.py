@@ -281,17 +281,27 @@ def record_stop(scene):
     if take is None:
         _state["scene_uid"] = None
         return None
-    # A quiet stretch holds the face's last frame, as an imported take does (v9 break-it review, N4).
-    take = capture.Take(*capture.hold_pauses(take.times, take.values), take.rate, take.ignored)
-    fps = scene.render.fps / scene.render.fps_base
-    curves = capture.curves(take, fps, _state["start_frame"], SMOOTHING, {shape: 1.0 for shape in take.values})
     from . import face_rig_ops as ops
     try:
+        # A quiet stretch holds the face's last frame, as an imported take does (v9 break-it review, N4).
+        take = capture.Take(*capture.hold_pauses(take.times, take.values), take.rate, take.ignored)
+        fps = scene.render.fps / scene.render.fps_base
+        curves = capture.curves(
+            take, fps, _state["start_frame"], SMOOTHING, {shape: 1.0 for shape in take.values},
+            smoothing_mode="ADAPTIVE",
+        )
         owners = list(_owners())
         for owner, _kind, _paths in owners:   # Each one checked again before the first is written: an owner may
             ops._linked_action(owner)          # have gained a linked or layered Action while recording.
+        plans = [ops._plan_write_curves(owner, paths, curves) for owner, _kind, paths in owners]
+        if not any(writable for writable, _theirs in plans):
+            theirs_all = sorted({shape for _w, shapes in plans for shape in shapes})
+            raise capture.CaptureError(
+                ops.kept_message(theirs_all) if theirs_all
+                else Text(n_("None of the chosen faces has shape keys the recording names"))
+            )
         results = [ops._write_curves(owner, kind, paths, curves, TAKE_TITLE) for owner, kind, paths in owners]
-    except (capture.CaptureError, ReferenceError, RuntimeError) as error:   # Kept, still recording, said (N6).
+    except (capture.CaptureError, ReferenceError, RuntimeError, ValueError) as error:   # Kept, still recording, said (N6).
         live.resume(frames)
         from .display_text import error_message
         raise capture.CaptureError(Text(KEEPS_RECORDING, reason=error_message(error))) from error

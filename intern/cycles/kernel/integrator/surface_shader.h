@@ -444,6 +444,26 @@ const ccl_device_inline ccl_private ShaderClosure *surface_shader_bsdf_bssrdf_pi
 {
   int sampled = 0;
 
+  if (sd->num_closure == 2) {
+    const ccl_private ShaderClosure *sc0 = &sd->closure[0];
+    const ccl_private ShaderClosure *sc1 = &sd->closure[1];
+    if (CLOSURE_IS_BSDF_OR_BSSRDF(sc0->type) && CLOSURE_IS_BSDF_OR_BSSRDF(sc1->type)) {
+      const float w0 = sc0->sample_weight;
+      const float w1 = sc1->sample_weight;
+      const float sum = w0 + w1;
+      const float r = (*rand_bsdf).z * sum;
+      if (r < w0) {
+        (*rand_bsdf).z = r / w0;
+        return sc0;
+      }
+      if (r < sum) {
+        (*rand_bsdf).z = (r - w0) / w1;
+        return sc1;
+      }
+      return sc0;
+    }
+  }
+
   if (sd->num_closure > 1) {
     /* Pick a BSDF or based on sample weights. */
     float sum = 0.0f;

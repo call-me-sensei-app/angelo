@@ -44,8 +44,10 @@ CORE_INSTRUCTIONS = _CORE
 
 VIEW_GUIDANCE = """
 angelo_view returns scene images for visual check (silhouettes, proportions, toon/material look): targets=observed handles
-(none=visible scene); views=axis names, FIT, SCENE_CAMERA, prior view_id (REUSE camera), or free camera. SOLID/WIREFRAME
-show form; MATERIAL is EEVEE Material Preview with a built-in HDRI, not scene lighting; LIT is that with the scene's lights and world,
+(none=visible scene); views=axis names (incl. 45-deg), FIT, SCENE_CAMERA, prior view_id (REUSE camera), or free/axis+reference camera.
+SOLID/WIREFRAME/MATCAP/CURVATURE show form; SILHOUETTE draws a pure B&W mask; sheet=true packs 2-12 views into 1 contact sheet;
+isolate=true hides non-targets; against=<view_id> returns before/after diff heatmaps (or silhouette IoU) & crop="HOTSPOT" zooms top defects.
+MATERIAL is EEVEE Material Preview with a built-in HDRI, not scene lighting; LIT is that with the scene's lights and world,
 fast, any view. RENDERED renders SCENE_CAMERA as F12 does (engine, lights, world, volumes; <=32 samples, seconds to about two minutes);
 read-only. States any uncertainty (never present uncertain view as final).
 """

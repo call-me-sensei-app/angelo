@@ -12,7 +12,7 @@ Defines the 6 deferred staged anime operations:
 """
 
 from .action_schema_types import (
-    ALIAS, ANGLES, SCALE, array, boolean, enum, integer, nullable, number, obj, text, vector,
+    ALIAS, ANGLES, NULLABLE_POINTER, SCALE, array, boolean, enum, integer, nullable, number, obj, text, vector,
 )
 from .action_world_spec import IMAGE_ID
 from .anime_char_spec import (
@@ -38,12 +38,14 @@ from .hair_sculpt_spec import (
     hair_references,
     hair_spec_rules,
     hair_work_counts,
+    hair_written_extra,
 )
 
 RGBA = lambda default: array(number(0, 1), 4, 4, default)  # noqa: E731
 RGB = lambda default: array(number(0, 1), 3, 3, default)  # noqa: E731
 
-ANIME_STYLES = ('NPR_LIGHT', 'EEVEE_CEL', 'CYCLES_TOON')
+ANIME_STYLES = ('NPR_LIGHT', 'EEVEE_CEL', 'CYCLES_TOON', 'TOUMEIKAN')
+NORMAL_MODES = ('DATA_TRANSFER', 'BONE_RADIAL')
 LINEART_SOURCES = ('OBJECT', 'COLLECTION', 'SCENE')
 HAIR_PROFILES = ('DIAMOND', 'CRESCENT', 'FLAT_RIBBON', 'OVAL')
 VIEW_TRANSFORMS = ('Standard', 'AgX')
@@ -63,6 +65,9 @@ ANIME_CEL_SHADER_SCHEMA = obj({
     'rim_strength': number(0, 5, 0.25),
     'rim_threshold': number(0, 1, 0.65),
     'rim_softness': number(0, 0.5, 0.05),
+    'ridge_safe_rim': nullable(boolean(True)),
+    'backlit_color': nullable(array(number(0, 1), 4, 4)),
+    'backlit_strength': nullable(number(0, 2, 0.0)),
     'hair_specular': boolean(False),
     'base_texture': nullable(IMAGE_ID),
     'style': enum(ANIME_STYLES, 'NPR_LIGHT'),
@@ -80,11 +85,16 @@ ANIME_OUTLINE_SCHEMA = obj({
 })
 
 ANIME_FACE_NORMALS_SCHEMA = obj({
+    'mode': enum(NORMAL_MODES, 'DATA_TRANSFER'),
     'vertex_group': nullable(text(64)),
     'center': nullable(vector()),
     'radii': nullable(array(number(0.0001, 1000), 3, 3)),
     'mix_factor': number(0, 1, 1.0),
     'apply': boolean(False),
+    'armature': NULLABLE_POINTER,
+    'bone_name': nullable(text(64)),
+    'origin_offset': vector([0, 0, 0]),
+    'store_smooth_rim': boolean(True),
     'modifier_name': nullable(text(64)),
 })
 
@@ -148,7 +158,7 @@ ANIME_SCENE_OR_OBJECT_KINDS = frozenset({'anime_lineart'})
 ANIME_MUTATIONS = {
     'anime_cel_shader': ('object', 'mesh', 'materials', 'node_groups'),
     'anime_outline': ('object', 'mesh', 'materials', 'modifiers'),
-    'anime_face_normals': ('object', 'mesh', 'modifiers'),
+    'anime_face_normals': ('object', 'mesh', 'modifiers', 'node_groups'),
     'anime_lineart': ('object',),
     'anime_hair_strand': ('object', 'mesh'),
     'anime_lighting': ('scene',),
@@ -159,7 +169,7 @@ ANIME_MUTATIONS = {
 ANIME_CREATES = {
     'anime_cel_shader': ['material', 'node_group'],
     'anime_outline': ['material'],
-    'anime_face_normals': ['object', 'mesh'],
+    'anime_face_normals': ['object', 'mesh', 'node_group'],
     'anime_lineart': ['object', 'material'],
     'anime_hair_strand': ['object', 'mesh'],
     'anime_lighting': ['object', 'light'],
@@ -175,9 +185,10 @@ ANIME_NOTES = {
     'anime_cel_shader': (
         "anime_cel_shader: builds a 2/3-band stylized anime material on a staged mesh. style: NPR_LIGHT "
         "(default; EEVEE Blender 5.3 AngeloNPRStylized node group with per-light LightEvaluation DIFFUSE/GLOSSY, "
-        "LightInfo, ShadowRaycast, warm terminator scatter and LightAccumulation, plus Cycles Toon fallback), "
-        "EEVEE_CEL (legacy EEVEE-only ShaderToRGB->ColorRamp), or CYCLES_TOON (Toon BSDF). "
-        "Optional rim, hair_specular angel-ring, base_texture."
+        "LightInfo, ShadowRaycast, warm terminator scatter, ridge-safe rim, backlit translucency & LightAccumulation, "
+        "plus Cycles Toon fallback), TOUMEIKAN (Translucent Anime Film look: soft shadow transition, cool shadow shift, "
+        "smooth-normal ridge-safe rim, backlit glow, EEVEE+Cycles), EEVEE_CEL (legacy EEVEE-only ShaderToRGB->ColorRamp), "
+        "or CYCLES_TOON (Toon BSDF). Optional rim, ridge_safe_rim, backlit_strength/color, hair_specular, base_texture."
     ),
     'anime_outline': (
         "anime_outline: adds a real-time inverted-hull ink outline (backface-culled shadowless Emission slot "
@@ -185,8 +196,10 @@ ANIME_NOTES = {
         "on stylized hair walls and defaults thickness_clamp=1.0 to prevent sharp-tip spikes."
     ),
     'anime_face_normals': (
-        "anime_face_normals: transfers smooth ellipsoidal normals onto a face mesh/vertex_group to eliminate harsh "
-        "polygon shadow triangles; apply=false keeps a live DATA_TRANSFER + hidden proxy, apply=true bakes custom normals."
+        "anime_face_normals: transfers smooth ellipsoidal normals onto a face or hair mesh to eliminate harsh "
+        "polygon shadow triangles. mode='DATA_TRANSFER' (default) uses a hidden ellipsoid proxy (apply=true bakes "
+        "custom normals); mode='BONE_RADIAL' installs deformation-immune Angelo_BoneRadialNormals_GN driven by the "
+        "posed Head bone (zero hair-physics noise, also stores angelo_smooth_normal for ridge-safe rim lighting)."
     ),
     'anime_lineart': (
         "anime_lineart: creates a Blender 5.3 Grease Pencil v3 object with a LINEART ink modifier (source_type OBJECT "
@@ -235,7 +248,13 @@ def anime_spec_rules():
 
 def anime_references(operation):
     kind, params = operation['kind'], operation['parameters']
-    return anime_char_references(kind, params) + hair_references(kind, params)
+    extra = [params['armature']] if (kind == 'anime_face_normals' and params.get('armature') is not None) else []
+    return extra + anime_char_references(kind, params) + hair_references(kind, params)
+
+
+def anime_written_extra(operation):
+    kind, params = operation['kind'], operation['parameters']
+    return hair_written_extra(kind, params)
 
 
 def anime_read_only_target(operation):

@@ -122,7 +122,9 @@ color, metallic, roughness, normal, emission, alpha, AO, height; maps narrows it
 several targets, high to low with sources, packed per packing (SEPARATE, ORM, GLTF, UNREAL, UNITY); material makes
 a baked material, not assigned. A simulation bake is packed into the file, or with output (a new folder; the file
 must be saved) cached there for the scene to read. Its target may be a fluid domain (smoke, fire, liquid), which
-always needs output.
+always needs output. For high-resolution pouring liquids, surface bubbles, or rising steam plumes, prefer Angelo's
+native Sparse GPU APIC / BFECC actions (fluid_liquid_sim, fluid_whitewater_sim, fluid_vdb_sequence) over writing stock
+Blender Mantaflow Python scripts.
 A job never overwrites: a render or export output whose name is taken gets the next free one (<name>-<job>), and the result names it. A render writes every stereo view and compositor File Output item
 into its output, then a folder; outputs names each file's view, node and slot. To look at one finished picture,
 angelo_view with RENDERED
@@ -190,7 +192,7 @@ WHOLE_SCENE = ";\n".join(_SCENE_FACTS) + ". " if _SCENE_FACTS else ""
 POST_ROLLBACK_GUIDANCE = """
 Both angelo_scene_program and angelo_execute_python accept optional rollback and post fields:
 - rollback: true runs the edit as a dry-run probe and restores scene data (and modified workspace files for scripts) automatically; cannot be combined with post.
-- post: {save: {path}, preview: {path, views, width, height, target, targets, shading, compare, attach}, log: {path, entry}} runs save/preview/log atomically after commit on Blender's main thread. preview.attach ("small"|"full"|"none") controls vision attachment; compare ("PAIR"|"OVERLAY"|"OUTLINE") returns reference_guide metrics (exposure EV, silhouette IoU, crop centroid shift).
+- post: {save: {path}, preview: {out, views, resolution, target, targets, shading, reference, compare, sheet, isolate, against, crop, annotate, attach}, log: {path, entry}} runs save/preview/log atomically after commit on Blender's main thread. preview.attach ("small"|"full"|"none") controls vision attachment; compare ("PAIR"|"OVERLAY"|"OUTLINE"|"HEATMAP") returns reference_guide/diff metrics; sheet=true packs 2-12 views, isolate=true hides non-targets, against=<view_id> returns before/after diffs, and crop="HOTSPOT" zooms top defects.
 - Confined Python enforces strict RNA guardrails ([RNA_LINKED], [RNA_DRIVEN], [RNA_VALUE], [RNA_RANGE], [RNA_TYPO]) and rolls back modified workspace files on script error.
 - Spatial check mesh_clearance accepts optional frames (list of ints or {start, end, step}), contact_mm, near_gap_mm, and fail_on_states for multi-frame BVH4 clearance sweeps.
 """

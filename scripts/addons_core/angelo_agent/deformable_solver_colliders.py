@@ -25,7 +25,12 @@ def _resolve_sim_target_and_colliders(context, target_name="", collider_names=""
         if other not in colliders:
             colliders.append(other)
     if not explicit:
-        colliders.extend(o for o in scope.selected() if o.type == "MESH" and o != obj and o not in colliders)
+        from .studios.yarn_tailoring.spec import SWEEP_OWNER_ID_PROP, YARN_OWNER_ID_PROP
+        colliders.extend(
+            o for o in scope.selected()
+            if o.type == "MESH" and o != obj and o not in colliders
+            and SWEEP_OWNER_ID_PROP not in o and YARN_OWNER_ID_PROP not in o
+        )
     scope.take([obj] + colliders)
     return scope, scene, layer, obj, colliders
 

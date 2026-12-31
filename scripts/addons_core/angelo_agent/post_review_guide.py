@@ -304,15 +304,19 @@ def _decode_image_path_rgba(path):
     return _decode_png_bytes_rgba(p.read_bytes(), name=p.name)
 
 
-def _downscale_rgba(rgba, max_side=SMALL_PREVIEW_MAX_SIDE):
+def _downscale_rgba(rgba, max_side=SMALL_PREVIEW_MAX_SIDE, *, nearest=False):
     import numpy as np
     h, w = rgba.shape[:2]
     if max(h, w) <= max_side:
-        return rgba
+        return np.ascontiguousarray(rgba)
     scale = max_side / float(max(h, w))
     nh, nw = max(1, int(round(h * scale))), max(1, int(round(w * scale)))
+    if nearest:
+        ys = np.clip(np.floor((np.arange(nh) + 0.5) * (h / float(nh))).astype(np.int64), 0, h - 1)
+        xs = np.clip(np.floor((np.arange(nw) + 0.5) * (w / float(nw))).astype(np.int64), 0, w - 1)
+        return np.ascontiguousarray(rgba[ys[:, None], xs[None, :]])
     f = _resize_bilinear(rgba.astype(np.float32), nh, nw)
-    return np.clip(f + 0.5, 0, 255).astype(np.uint8)
+    return np.ascontiguousarray(np.clip(f + 0.5, 0, 255).astype(np.uint8))
 
 
 def _snap_view_resolution(res):
@@ -323,14 +327,24 @@ def _snap_view_resolution(res):
 
 
 def _write_small_observation(references, small_rgba, label="Post preview"):
-    """Encode a downscaled RGBA array as a new private observation PNG in ``references``."""
+    """Atomically encode a downscaled RGBA array as a new private observation PNG in ``references``."""
     if references is None or not callable(getattr(references, "new_observation", None)):
         return None
+    import numpy as np
     from . import owned_paths
     from .view_png import encode_png
-    h, w = int(small_rgba.shape[0]), int(small_rgba.shape[1])
-    png_bytes = encode_png(small_rgba, w, h, bottom_up=False)
-    ref = references.new_observation(label)
+    arr = np.ascontiguousarray(small_rgba)
+    h, w = int(arr.shape[0]), int(arr.shape[1])
+    png_bytes = encode_png(arr, w, h, bottom_up=False)
+    try:
+        ref = references.new_observation(label, data=png_bytes)
+        ref["bytes"] = len(png_bytes)
+        ref["width"] = w
+        ref["height"] = h
+        ref["view_id"] = ref["id"]
+        return ref
+    except TypeError:
+        ref = references.new_observation(label)
     try:
         owned_paths.require_writable(ref["path"])
         with open(ref["path"], "wb") as fh:

@@ -277,6 +277,15 @@ def inpaint_array_harmonic(values, confident, iso_edges, *, max_iters=128, tol=1
     return out, known
 
 
+def _inpaint_weights_exact_or_jacobi(raw_w, confident, iso_edges, tv, tt):
+    """Prefer exact C++17 Eigen harmonic inpainting for nonnegative weights; fallback to Jacobi."""
+    try:
+        from .weight_inpaint_solver import solve_weights_on_isolated_edges
+        return solve_weights_on_isolated_edges(raw_w, confident, iso_edges, tv, tt)
+    except Exception:
+        return inpaint_array_harmonic(raw_w, confident, iso_edges, max_iters=140, tol=1e-4)
+
+
 def _filter_safe_rigid_islands(tv, rigid_islands, weights, t_parts, tgt_digits):
     """Keep only truly rigid small islands (eyeballs/teeth/buttons/earrings); never flatten shoes, gloves, or tongues."""
     if not rigid_islands:
@@ -379,7 +388,7 @@ def transfer_weights_masked(
         tgt_parts=t_parts, donor_parts=d_parts, tgt_digits=tgt_digits, donor_digits=donor_digits, min_ndot=min_ndot,
     )
     iso_edges, blocked = build_part_digit_isolated_edges(tgt_edges, t_parts, digit_ids=tgt_digits, verts=tv, tgt_lm=tgt_lm)
-    inpainted, filled = inpaint_array_harmonic(raw_w, confident, iso_edges, max_iters=128, tol=1e-4)
+    inpainted, filled = _inpaint_weights_exact_or_jacobi(raw_w, confident, iso_edges, tv, tt)
 
     missing = (~filled) | (np.sum(inpainted, axis=1) <= 1e-9)
     fallback_count = int(np.count_nonzero(missing))

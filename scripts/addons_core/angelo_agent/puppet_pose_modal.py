@@ -103,6 +103,8 @@ def _draw_handle_rings_2d(op, region, rv3d):
                 if p2d is None:
                     continue
                 is_act, is_hov = (role == active_role), (role == hover_role)
+                gpu.state.blend_set("ALPHA")
+                sh.bind()
                 gpu.state.line_width_set(2.2 if (is_act or is_hov) else 1.4)
                 sh.uniform_float("color", tk.TEXT if is_hov else _role_color(op, role))
                 batch_for_shader(sh, "LINE_STRIP", {"pos": _ring_2d(p2d.x, p2d.y, (10.5 if is_act else 8.5) * scale)}).draw(sh)
@@ -110,10 +112,18 @@ def _draw_handle_rings_2d(op, region, rv3d):
                     sh.uniform_float("color", tk.FOCUS)
                     batch_for_shader(sh, "LINE_STRIP", {"pos": _ring_2d(p2d.x, p2d.y, 13.5 * scale)}).draw(sh)
                 if is_act or is_hov:
+                    lbl = str(role)
                     blf.size(0, max(10, int(round(11.0 * scale))))
-                    blf.color(0, *tk.TEXT)
-                    blf.position(0, p2d.x + 14.0 * scale, p2d.y - 4.0 * scale, 0)
-                    blf.draw(0, str(role))
+                    tw, th = blf.dimensions(0, lbl)
+                    pad = 3.5 * scale
+                    lx, ly = p2d.x + 14.0 * scale, p2d.y - 4.0 * scale
+                    viewport_hud._draw_rounded_box(
+                        sh, lx - pad, ly - pad, tw + 2.0 * pad, th + 2.0 * pad, 3.0 * scale,
+                        tk.OVERLAY_FILL, tk.FOCUS if is_hov else _role_color(op, role),
+                    )
+                    blf.color(0, *tk.OVERLAY_TEXT)
+                    blf.position(0, lx, ly, 0)
+                    blf.draw(0, lbl)
     finally:
         gpu.state.blend_set(prev[0])
         gpu.state.depth_test_set(prev[1])

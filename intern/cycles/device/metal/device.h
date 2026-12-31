@@ -18,6 +18,10 @@ class Stats;
 bool device_metal_init();
 void device_metal_exit();
 
+/* Create/release a persistent MTLCommandQueue for cached GPU OIDN devices. */
+void *device_metal_create_oidn_queue(int device_num);
+void device_metal_release_oidn_queue(void *queue);
+
 unique_ptr<Device> device_metal_create(const DeviceInfo &info,
                                        Stats &stats,
                                        Profiler &profiler,

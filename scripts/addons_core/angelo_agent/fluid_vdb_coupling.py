@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Native Sparse OpenVDB (.vdb) Exporter/Loader + Two-Way Liquid <-> Rigid Body & Cloth Coupling."""
 
+import os
 from pathlib import Path
 import tempfile
 
@@ -35,27 +36,31 @@ def spatial_neighbors(pos, h):
     return nbrs
 
 
-def export_sparse_smoke_vdb(dens_3d, temp_3d, domain_size_m, out_path):
-    """Write a true sparse OpenVDB (.vdb) containing pruned density, temperature, and flame FloatGrids."""
+def export_sparse_smoke_vdb(dens_3d, temp_3d, domain_size_m, out_path, *, voxel_size_m=None, include_flame=True):
+    """Atomically write a sparse OpenVDB (.vdb) with pruned density, temperature, and optional flame FloatGrids."""
     try:
         import openvdb
     except ImportError:
         return None
     out_file = require_write_path(out_path)
     out_file.parent.mkdir(parents=True, exist_ok=True)
-    n = int(dens_3d.shape[0])
-    voxel = float(domain_size_m) / float(max(1, n))
+    n = int(max(dens_3d.shape))
+    voxel = float(voxel_size_m) if (voxel_size_m is not None and float(voxel_size_m) > 0.0) else (float(domain_size_m) / float(max(1, n)))
 
     # OpenVDB copyFromArray indexes (x, y, z) whereas our solver arrays are (z, y, x)
     d_xyz = np.ascontiguousarray(np.transpose(dens_3d, (2, 1, 0)), dtype=np.float32)
     t_xyz = np.ascontiguousarray(np.transpose(temp_3d, (2, 1, 0)), dtype=np.float32)
-    f_xyz = np.ascontiguousarray(np.maximum(0.0, t_xyz - 0.65), dtype=np.float32)
-    d_xyz[d_xyz < 0.015] = 0.0
+    d_xyz[d_xyz < 0.012] = 0.0
     t_xyz[t_xyz < 0.05] = 0.0
-    f_xyz[f_xyz < 0.05] = 0.0
+
+    grid_specs = [("density", d_xyz), ("temperature", t_xyz)]
+    if include_flame:
+        f_xyz = np.ascontiguousarray(np.maximum(0.0, t_xyz - 0.65), dtype=np.float32)
+        f_xyz[f_xyz < 0.05] = 0.0
+        grid_specs.append(("flame", f_xyz))
 
     grids = []
-    for gname, arr in (("density", d_xyz), ("temperature", t_xyz), ("flame", f_xyz)):
+    for gname, arr in grid_specs:
         g = openvdb.FloatGrid()
         g.name = gname
         g.gridClass = openvdb.GridClass.FOG_VOLUME
@@ -64,12 +69,23 @@ def export_sparse_smoke_vdb(dens_3d, temp_3d, domain_size_m, out_path):
         g.transform = openvdb.createLinearTransform(voxel)
         grids.append(g)
 
-    openvdb.write(str(out_file), grids=grids)
+    tmp_file = out_file.with_name(f".{out_file.name}.{os.getpid()}.tmp.vdb")
+    try:
+        openvdb.write(str(tmp_file), grids=grids)
+        os.replace(str(tmp_file), str(out_file))
+    except Exception:
+        if tmp_file.exists():
+            try:
+                tmp_file.unlink()
+            except OSError:
+                pass
+        raise
     active_total = sum(int(g.activeVoxelCount()) for g in grids)
     return {
         "vdb_path": str(out_file),
         "bytes": int(out_file.stat().st_size),
         "active_voxels": active_total,
+        "voxel_size_m": voxel,
         "grids": [g.name for g in grids],
     }
 
@@ -84,10 +100,13 @@ def export_sparse_smoke_vdb_sequence(
     fps=24.0,
     params=None,
     backend="CPU",
+    domain_min=None,
+    voxel_size_m=None,
+    include_flame=True,
 ):
-    """Write an animated per-frame sparse OpenVDB sequence (``<prefix>_0001.vdb ..``) + cache manifest."""
+    """Atomically write an animated sparse OpenVDB sequence (``<prefix>_0001.vdb ..``) + cache manifest."""
     try:
-        import openvdb
+        import openvdb  # noqa: F401
     except ImportError:
         return None
     from .studios.sim_cache.store import SimCacheStore
@@ -99,37 +118,60 @@ def export_sparse_smoke_vdb_sequence(
     seq_dir = store.domain_dir("SMOKE", safe_prefix)
     require_write_path(seq_dir)
     seq_dir.mkdir(parents=True, exist_ok=True)
-    # Remove any stale trailing frames from a prior longer bake with the same prefix.
-    for old_vdb in seq_dir.glob(f"{safe_prefix}_*.vdb"):
-        if old_vdb.is_file():
-            try:
-                old_vdb.unlink()
-            except OSError:
-                pass
+
+    # Write all new frames atomically first; only prune stale trailing frames after success!
     written = []
+    written_set = set()
     total_active = 0
     for idx, (dens_3d, temp_3d) in enumerate(frame_grids):
         fnum = int(frame_start) + idx
         fpath = seq_dir / f"{safe_prefix}_{fnum:04d}.vdb"
-        info = export_sparse_smoke_vdb(dens_3d, temp_3d, domain_size_m, str(fpath))
+        info = export_sparse_smoke_vdb(
+            dens_3d,
+            temp_3d,
+            domain_size_m,
+            str(fpath),
+            voxel_size_m=voxel_size_m,
+            include_flame=include_flame,
+        )
         if info is not None:
             written.append(fpath)
+            written_set.add(fpath.name)
             total_active += int(info.get("active_voxels", 0))
+
+    if written:
+        for old_vdb in seq_dir.glob(f"{safe_prefix}_*.vdb"):
+            if old_vdb.is_file() and old_vdb.name not in written_set:
+                try:
+                    old_vdb.unlink()
+                except OSError:
+                    pass
+
+    manifest_params = dict(params or {"domain_size_m": domain_size_m, "frames": len(written)})
+    if domain_min is not None:
+        manifest_params["domain_min"] = [float(v) for v in domain_min]
+    if voxel_size_m is not None:
+        manifest_params["voxel_size_m"] = float(voxel_size_m)
     manifest = store.write_manifest(
         "SMOKE",
         safe_prefix,
-        params=params or {"domain_size_m": domain_size_m, "frames": len(written)},
+        params=manifest_params,
         frame_files=written,
         frame_start=frame_start,
         fps=fps,
         backend=backend,
-        extra={"is_sequence": True, "total_active_voxels": total_active},
+        extra={
+            "is_sequence": True,
+            "sample_count": len(written),
+            "total_active_voxels": total_active,
+        },
     )
     return {
         "vdb_dir": str(seq_dir),
         "first_vdb_path": str(written[0]) if written else "",
         "frame_count": len(written),
         "frame_start": int(frame_start),
+        "domain_min": [float(v) for v in domain_min] if domain_min is not None else None,
         "total_bytes": int(manifest["total_bytes"]),
         "total_active_voxels": total_active,
         "manifest": manifest,
@@ -141,11 +183,13 @@ def materialize_smoke_vdb_volume(
     name,
     vdb_path,
     domain_size_m,
-    blackbody=True,
+    blackbody=False,
     *,
     is_sequence=False,
     frame_duration=1,
     frame_start=1,
+    domain_min=None,
+    is_steam=False,
 ):
     """Create a native Blender Volume object streaming a single or animated OpenVDB .vdb sequence."""
     vol = bpy.data.volumes.new(f"{name}_VDB")
@@ -154,15 +198,19 @@ def materialize_smoke_vdb_volume(
     if is_sequence:
         vol.frame_duration = max(1, int(frame_duration))
         vol.frame_start = int(frame_start)
-        vol.frame_offset = 0
+        # Blender computes frame = (scene_frame - frame_start + 1) + frame_offset!
+        vol.frame_offset = int(frame_start) - 1
         if hasattr(vol, "sequence_mode"):
             vol.sequence_mode = "CLIP"
     obj = bpy.data.objects.new(name, vol)
     obj["angelo_sim_domain"] = "SMOKE"
     obj["angelo_sim_cache_path"] = str(vdb_path)
     obj["angelo_sim_is_sequence"] = bool(is_sequence)
-    half = 0.5 * float(domain_size_m)
-    obj.location = (-half, -half, 0.0)
+    if domain_min is not None and len(domain_min) == 3:
+        obj.location = (float(domain_min[0]), float(domain_min[1]), float(domain_min[2]))
+    else:
+        half = 0.5 * float(domain_size_m)
+        obj.location = (-half, -half, 0.0)
     scene.collection.objects.link(obj)
 
     mat = bpy.data.materials.new(f"{name}_VDBMat")
@@ -172,14 +220,22 @@ def materialize_smoke_vdb_volume(
     nt.nodes.clear()
     mout = nt.nodes.new("ShaderNodeOutputMaterial")
     pvol = nt.nodes.new("ShaderNodeVolumePrincipled")
-    pvol.inputs["Color"].default_value = (0.32, 0.31, 0.34, 1.0)
-    pvol.inputs["Density"].default_value = 3.2
-    pvol.inputs["Anisotropy"].default_value = 0.35
     if blackbody:
+        pvol.inputs["Color"].default_value = (0.32, 0.31, 0.34, 1.0)
+        pvol.inputs["Density"].default_value = 3.2
+        pvol.inputs["Anisotropy"].default_value = 0.35
         pvol.inputs["Blackbody Intensity"].default_value = 1.6
         pvol.inputs["Blackbody Tint"].default_value = (1.0, 0.65, 0.25, 1.0)
         pvol.inputs["Temperature"].default_value = 1600.0
+    elif is_steam:
+        pvol.inputs["Color"].default_value = (0.94, 0.95, 0.97, 1.0)
+        pvol.inputs["Density"].default_value = 1.8
+        pvol.inputs["Anisotropy"].default_value = 0.55
+        pvol.inputs["Blackbody Intensity"].default_value = 0.0
     else:
+        pvol.inputs["Color"].default_value = (0.72, 0.74, 0.77, 1.0)
+        pvol.inputs["Density"].default_value = 2.6
+        pvol.inputs["Anisotropy"].default_value = 0.35
         pvol.inputs["Blackbody Intensity"].default_value = 0.0
     nt.links.new(pvol.outputs["Volume"], mout.inputs["Volume"])
     obj.data.materials.append(mat)

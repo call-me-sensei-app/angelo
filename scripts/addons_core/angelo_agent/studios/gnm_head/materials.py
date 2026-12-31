@@ -109,6 +109,120 @@ def ensure_skin_material(name="Angelo_GNM_Skin_UDIM1001", base_color=(0.64, 0.43
     return mat
 
 
+def _ensure_gltf_settings_group():
+    """Return a clean ``glTF Material Output`` node group exposing an Occlusion socket for GLB/USDZ export."""
+    ng = bpy.data.node_groups.get("glTF Material Output")
+    if ng is None:
+        ng = bpy.data.node_groups.new("glTF Material Output", "ShaderNodeTree")
+    has_occ = False
+    try:
+        has_occ = any(
+            getattr(item, "name", "") == "Occlusion" and getattr(item, "in_out", "") == "INPUT"
+            for item in ng.interface.items_tree
+        )
+    except Exception:
+        has_occ = False
+    if not has_occ:
+        try:
+            ng.interface.new_socket(name="Occlusion", in_out="INPUT", socket_type="NodeSocketFloat")
+        except Exception:
+            pass
+    return ng
+
+
+def ensure_pbr_skin_material(
+    name,
+    img_albedo,
+    img_normal,
+    img_rough,
+    img_ao=None,
+    *,
+    ao_strength=0.45,
+    normal_strength=0.45,
+    owner_uid=None,
+):
+    """Build a photorealistic relightable 4-map PBR skin shader (Base Color, Normal, Roughness, AO) on UDIM 1001.
+
+    Note: ``img_ao`` already carries the calibrated ``ao_strength`` attenuation baked into its pixels so Blender
+    viewport Multiply (Factor=1.0) and glTF 2.0 ``occlusionTexture`` (strength=1.0) match 1:1 identically!
+    """
+    existing = bpy.data.materials.get(name)
+    if existing is not None:
+        rec_owner = str(existing.get("angelo_gnm_owner_uid", "") or "")
+        if owner_uid and rec_owner and rec_owner != str(owner_uid):
+            mat = bpy.data.materials.new(name)
+        elif owner_uid and not rec_owner and existing.users > 0:
+            # Never clobber an unowned artist-authored material with a colliding name
+            mat = bpy.data.materials.new(name)
+        else:
+            mat = existing
+    else:
+        mat = bpy.data.materials.new(name)
+    if owner_uid:
+        mat["angelo_gnm_owner_uid"] = str(owner_uid)
+    nt, bsdf, out = _reset_principled(mat)
+    out.location = (560, 0)
+    bsdf.location = (220, 0)
+
+    tex_c = nt.nodes.new("ShaderNodeTexImage")
+    tex_c.name = "Angelo_Skin_BaseColor"
+    tex_c.image = img_albedo
+    tex_c.location = (-460, 260)
+
+    if img_ao is not None:
+        tex_ao = nt.nodes.new("ShaderNodeTexImage")
+        tex_ao.name = "Angelo_Skin_AO"
+        tex_ao.image = img_ao
+        tex_ao.location = (-460, 20)
+
+        mix_ao = nt.nodes.new("ShaderNodeMix")
+        mix_ao.data_type = "RGBA"
+        mix_ao.blend_type = "MULTIPLY"
+        # Single-applied AO: img_ao is pre-scaled by ao_strength so Factor=1.0 gives exact 1:1 EEVEE/Cycles/glTF parity!
+        mix_ao.inputs["Factor"].default_value = 1.0
+        mix_ao.location = (-120, 180)
+        nt.links.new(tex_c.outputs["Color"], mix_ao.inputs[6])
+        nt.links.new(tex_ao.outputs["Color"], mix_ao.inputs[7])
+        nt.links.new(mix_ao.outputs[2], bsdf.inputs["Base Color"])
+
+        # Wire standard Blender glTF exporter Occlusion group so GLB exports embed occlusionTexture cleanly!
+        gltf_grp = _ensure_gltf_settings_group()
+        gnode = nt.nodes.new("ShaderNodeGroup")
+        gnode.node_tree = gltf_grp
+        gnode.name = "glTF Settings"
+        gnode.location = (220, -340)
+        if "Occlusion" in gnode.inputs:
+            nt.links.new(tex_ao.outputs["Color"], gnode.inputs["Occlusion"])
+    else:
+        nt.links.new(tex_c.outputs["Color"], bsdf.inputs["Base Color"])
+
+    tex_r = nt.nodes.new("ShaderNodeTexImage")
+    tex_r.name = "Angelo_Skin_Roughness"
+    tex_r.image = img_rough
+    tex_r.location = (-460, -220)
+    nt.links.new(tex_r.outputs["Color"], bsdf.inputs["Roughness"])
+
+    tex_n = nt.nodes.new("ShaderNodeTexImage")
+    tex_n.name = "Angelo_Skin_Normal"
+    tex_n.image = img_normal
+    tex_n.location = (-460, -480)
+    nmap = nt.nodes.new("ShaderNodeNormalMap")
+    nmap.location = (-120, -440)
+    nmap.inputs["Strength"].default_value = float(max(0.0, min(2.0, normal_strength)))
+    nt.links.new(tex_n.outputs["Color"], nmap.inputs["Color"])
+    nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+
+    _set_input(bsdf, "Subsurface Weight", 0.14)
+    _set_input(bsdf, "Subsurface Radius", (1.0, 0.32, 0.18))
+    _set_input(bsdf, "Subsurface Scale", 0.004)
+    _set_input(bsdf, "Specular IOR Level", 0.42)
+    _set_input(bsdf, "Sheen Weight", 0.12)
+    _set_input(bsdf, "Sheen Roughness", 0.55)
+    _set_input(bsdf, "Sheen Tint", (0.95, 0.62, 0.48, 1.0))
+    _set_input(bsdf, "Coat Weight", 0.0)
+    return mat
+
+
 def ensure_eyeball_complete_material(name="Angelo_GNM_Eyeball_Complete", iris_hue="HAZEL"):
     """All-in-one procedural eyeball shader (black pupil + fibrous colored iris + dark limbal ring + wet sclera)
     for spherical eyeball meshes facing local -Y (e.g., CC0 head_animation_realistic sclera shells)."""

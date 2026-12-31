@@ -26,17 +26,46 @@ NO_FILE_CHATS = n_("No chats for this file yet.")
 NO_CHATS = n_("No chats yet.")
 
 
+def _index_doc_id(doc):
+    """Only persist a real stamped document ID (or an unsaved recovered ID) in ``conversations.json``.
+    Ephemeral random IDs of unstamped files are omitted so stamping the file later never hides earlier chats."""
+    if not doc or not doc.get("id"):
+        return None
+    if doc.get("path") and doc.get("stamped") is False:
+        return None
+    return doc["id"]
+
+
 def stamp_record(record, state):
-    """Attach ``document`` (always present; ``""`` when unbound) and optional ``document_id`` from ``state``."""
+    """Attach ``document`` (always present; ``""`` when unbound) and optional scope proof fields from ``state``."""
     doc = document_identity.clean_record(state.get("document_file"))
     record["document"] = doc["path"] if doc else ""
-    if doc and doc.get("id"):
-        record["document_id"] = doc["id"]
+    doc_id = _index_doc_id(doc)
+    if doc_id:
+        record["document_id"] = doc_id
+    else:
+        record.pop("document_id", None)
+    if doc and doc.get("stamped") is True:
+        record["document_stamped"] = True
+        record.pop("document_file", None)
+    elif doc and doc.get("stamped") is False:
+        record["document_stamped"] = False
+        record.pop("document_file", None)
+    elif doc and doc.get("file"):
+        record["document_stamped"] = False
+        record["document_file"] = list(doc["file"])
+    elif doc_id:
+        record["document_stamped"] = True
+        record.pop("document_file", None)
+    else:
+        record.pop("document_stamped", None)
+        record.pop("document_file", None)
     return record
 
 
 def clean_fields(raw):
     """Validated optional scope fields from a ``conversations.json`` or Recently Deleted record."""
+    from . import document_continuity
     from .session_validation import public_string
     extra = {}
     if "document" in raw and public_string(raw["document"], document_identity.MAX_PATH):
@@ -44,16 +73,19 @@ def clean_fields(raw):
     doc_id = raw.get("document_id")
     if isinstance(doc_id, str) and document_identity._ID.fullmatch(doc_id):
         extra["document_id"] = doc_id
+    if type(raw.get("document_stamped")) is bool:
+        extra["document_stamped"] = raw["document_stamped"]
+    if document_continuity.valid_file(raw.get("document_file")):
+        extra["document_file"] = list(raw["document_file"])
     return extra
 
 
 def preserve_record(record):
     """The chat-list fields stored in a Recently Deleted entry so Undo restores ``This file`` membership too."""
     kept = {key: record.get(key) for key in ("id", "title", "provider", "updated")}
-    if "document" in record:
-        kept["document"] = record["document"]
-    if "document_id" in record:
-        kept["document_id"] = record["document_id"]
+    for field in ("document", "document_id", "document_stamped", "document_file"):
+        if field in record:
+            kept[field] = record[field]
     return kept
 
 
@@ -77,7 +109,8 @@ def backfill(sessions):
     """
     if sessions is None:
         return 0
-    missing = [record for record in sessions.records.values() if "document" not in record]
+    missing = [record for record in sessions.records.values()
+               if "document" not in record or ("document_id" in record and "document_stamped" not in record)]
     if not missing:
         return 0
     sessions_dir = sessions.directory / "sessions"
@@ -87,15 +120,19 @@ def backfill(sessions):
         try:
             raw, _opened = session_journal.read(path)
         except (FileNotFoundError, ValueError, TypeError, UnicodeError):
-            record["document"] = ""
+            record.setdefault("document", "")
+            if "document_id" in record:
+                record["document_stamped"] = True
             updated += 1
             continue
         except OSError:
             continue   # Transient lock/sharing error: retry on a future popover open.
-        doc = document_identity.clean_record(raw.get("document_file")) if isinstance(raw, dict) else None
-        record["document"] = doc["path"] if doc else ""
-        if doc and doc.get("id"):
-            record["document_id"] = doc["id"]
+        if isinstance(raw, dict):
+            stamp_record(record, raw)
+        else:
+            record.setdefault("document", "")
+            if "document_id" in record:
+                record["document_stamped"] = True
         updated += 1
     if updated:
         sessions._dirty = True
@@ -109,15 +146,19 @@ def open_document(ui):
         return (None, "", "")
     try:
         doc_id, path, _file = document_identity.open_document(ui)
+        if path and not document_identity.is_stamped(ui):
+            doc_id = None
     except Exception:   # noqa: BLE001
         path = getattr(getattr(ui.bpy, "data", None), "filepath", "") or ""
         doc_id = None
     real = ""
     if path:
-        try:
-            real = os.path.realpath(path)
-        except OSError:
-            real = ""
+        from . import document_continuity
+        if not document_continuity._is_remote_path(path):
+            try:
+                real = os.path.realpath(path)
+            except OSError:
+                real = ""
     return (doc_id, path or "", real)
 
 
@@ -136,13 +177,11 @@ def default_scope(open_doc):
 
 def _norm_path(path):
     """Normalize a path purely as a string (never stats historical recorded paths)."""
-    text = os.path.abspath(path)
-    if sys.platform == "darwin":
-        text = unicodedata.normalize("NFC", text)
-    return os.path.normcase(text)
+    from . import document_continuity
+    return document_continuity.canonical(path)
 
 
-def matches_open(record, open_doc):
+def matches_open(record, open_doc, *, state_dir=None):
     """Whether ``record`` belongs to ``open_doc`` (``(id, path, realpath)`` or a bare path string)."""
     if isinstance(open_doc, str):
         open_id, open_path, open_real = None, open_doc, ""
@@ -151,9 +190,20 @@ def matches_open(record, open_doc):
     else:
         return False
     rec_id = record.get("document_id")
-    if isinstance(rec_id, str) and document_identity._ID.fullmatch(rec_id) and open_id:
-        return rec_id == open_id
     rec_path = record.get("document") or ""
+    if isinstance(rec_id, str) and document_identity._ID.fullmatch(rec_id) and open_id:
+        if rec_id == open_id:
+            return True
+        # Stamped or unverified foreign IDs fail closed; legacy v4.0.x unstamped chats match only when
+        # their recorded OS file identity equals the ledger's verified ``upgraded_from`` predecessor.
+        rec_file = record.get("document_file")
+        if not (state_dir and open_path and rec_path and rec_file and record.get("document_stamped") is not True):
+            return False
+        from . import document_continuity
+        if (document_continuity.was_stamped(state_dir, rec_id, rec_path)
+                or not document_continuity.upgraded_from_file(
+                    state_dir, open_id, open_path, rec_file, document_identity.same_file)):
+            return False
     if not (open_path and rec_path):
         return False
     candidates = {_norm_path(open_path)}
@@ -162,11 +212,11 @@ def matches_open(record, open_doc):
     return _norm_path(rec_path) in candidates
 
 
-def filter_records(records, scope, open_doc):
+def filter_records(records, scope, open_doc, *, state_dir=None):
     """Filter ``records`` to the open document when ``scope == "file"``."""
     if scope != "file":
         return list(records)
-    return [record for record in records if matches_open(record, open_doc)]
+    return [record for record in records if matches_open(record, open_doc, state_dir=state_dir)]
 
 
 def chip_rects(rect):
@@ -185,7 +235,7 @@ def draw_row(view, state, popup, rect, clip, width, height, hit_fn, lit_fn):
     for chip, value, label in ((left, "file", iface_(THIS_FILE)), (right, "all", iface_(ALL_CHATS))):
         selected = active == value
         hovered = lit_fn(popup, "scope", value)
-        fill = ui_tokens.TEAL_TINT if selected else (ui_tokens.HIGHLIGHT if hovered else ui_tokens.RAISED)
+        fill = ui_tokens.TEAL_TINT if selected else (ui_tokens.HIGHLIGHT if hovered else ui_tokens.CANVAS)
         ink = ui_tokens.TEAL if selected else (ui_tokens.TEXT if hovered else ui_tokens.MUTED)
         view.shape(*chip, fill, 7)
         shown = view.elide(label, max(0, chip[2] - 12), 12)

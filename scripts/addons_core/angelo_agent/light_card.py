@@ -190,11 +190,15 @@ class LightCard(kit.BaseCard):
     # -- layout --------------------------------------------------------------------------------------------
     def layout(self, view, region_w, region_h, scale, ui):
         def build(size, folded):
+            followed, scroll = ui.followed, dict(ui.scroll)   # Restored if this build is discarded for compact.
             b = self._build(view, size, region_w, region_h, ui, folded=folded)
             # The card never shrinks (FR-12): it gives up room in steps. Compact first; a view too short even for that
             # is the kit's: Builder.place drops the list's own section and scrolls the card under its heading, the
             # action row kept as a footer (card_kit_fit.auto_scroll), so there is one scroll owner.
             if not (folded or b.height() <= region_h - 32 * size + 1 or size > card_kit_fit.FLOOR * scale + 1e-6):
+                ui.followed = followed
+                ui.scroll.clear()
+                ui.scroll.update(scroll)
                 b = self._build(view, size, region_w, region_h, ui, compact=True)
             return b
         if not self.body:
@@ -243,9 +247,9 @@ class LightCard(kit.BaseCard):
         b.scroll_end()
         picked = next((row for row in rows if row["name"] == chosen), None)
         if picked is not None:
-            b.gap(6 if compact else 10)
+            b.gap(6 if compact else 10, exact=compact)   # Compact: a short view keeps its tight rhythm here.
             b.rule()
-            b.gap(6 if compact else 10)
+            b.gap(6 if compact else 10, exact=compact)
             if picked["type"] != "WORLD":
                 state = "SOLO" if picked["solo"] else "ON" if picked["on"] else "OFF"
                 b.segmented("state", [("ON", iface_(ON)), ("OFF", iface_(OFF)), ("SOLO", iface_(SOLO))], state,

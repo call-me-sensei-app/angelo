@@ -134,6 +134,12 @@
 #include "gpu_shader_material_squeeze.bsl.hh"                  /* IWYU pragma: export */
 #include "gpu_shader_material_subsurface_scattering.bsl.hh"    /* IWYU pragma: export */
 #include "gpu_shader_material_tangent.bsl.hh"                  /* IWYU pragma: export */
+#include "gpu_shader_material_tex_angelo_tools.bsl.hh"         /* IWYU pragma: export */
+#include "gpu_shader_material_tex_angelo_solid.bsl.hh"         /* IWYU pragma: export */
+#include "gpu_shader_material_tex_angelo_earth.bsl.hh"         /* IWYU pragma: export */
+#include "gpu_shader_material_tex_angelo_snow.bsl.hh"          /* IWYU pragma: export */
+#include "gpu_shader_material_tex_angelo_cloth.bsl.hh"         /* IWYU pragma: export */
+#include "gpu_shader_material_tex_angelo_scratches.bsl.hh"     /* IWYU pragma: export */
 #include "gpu_shader_material_tex_brick.bsl.hh"                /* IWYU pragma: export */
 #include "gpu_shader_material_tex_checker.bsl.hh"              /* IWYU pragma: export */
 #include "gpu_shader_material_tex_environment.bsl.hh"          /* IWYU pragma: export */

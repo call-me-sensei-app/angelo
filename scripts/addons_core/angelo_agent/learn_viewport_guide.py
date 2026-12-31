@@ -9,14 +9,15 @@ callouts, projected 2D badges, and a compact RTL-aware Step Guide HUD pill with 
 progress bar and shortcut keycap. Performs ZERO ``.blend`` mutations or ``as_pointer()``.
 """
 
+from collections.abc import Mapping
 import copy
 import math
 
-from . import hair_sculpt_math as hmath, ui_tokens
+from . import hair_sculpt_math as hmath, learn_lessons_spec as lspec, ui_tokens
 
 _ACCENT_TOKENS = ("TEAL", "AMBER", "CORAL", "RUNNING", "FOCUS")
 _BOX_EDGES = ((0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7))
-_STATE = {"guide": None}
+_STATE = {"guide": None, "bar_hits": None, "bar_hits_by_region": {}}
 _HANDLES = {"view": None, "pixel": None}
 
 
@@ -136,7 +137,7 @@ def _normalize_color(color):
 def _normalize_boxes(raw_boxes):
     out = []
     for it in raw_boxes or ():
-        if not isinstance(it, dict):
+        if not isinstance(it, Mapping):
             continue
         if "min" in it and "max" in it:
             lo, hi = _vec3(it["min"]), _vec3(it["max"])
@@ -155,7 +156,7 @@ def _normalize_curves(raw_curves):
     out = []
     for idx, it in enumerate(raw_curves or (), 1):
         pts, lbl, closed = ((tuple(_vec3(p) for p in it.get("points", ())), str(it["label"]) if it.get("label") is not None else str(idx), bool(it.get("closed", False)))
-                            if isinstance(it, dict) else (tuple(_vec3(p) for p in it), str(idx), False))
+                            if isinstance(it, Mapping) else (tuple(_vec3(p) for p in it), str(idx), False))
         if len(pts) >= 2:
             if closed and hmath.v_dist(pts[0], pts[-1]) > 1e-6:
                 pts = pts + (pts[0],)
@@ -163,31 +164,64 @@ def _normalize_curves(raw_curves):
     return tuple(out)
 
 
+def _normalize_lesson_bar(raw):
+    if not isinstance(raw, Mapping):
+        return None
+    return {
+        "lesson_title": str(raw.get("lesson_title") or "")[:72],
+        "step_title": str(raw.get("step_title") or "")[:72],
+        "body": str(raw.get("body") or "")[:320],
+        "hint": str(raw.get("hint") or "")[:180],
+        "shortcut": str(raw.get("shortcut") or "")[:24],
+        "watch_prompt": str(raw.get("watch_prompt") or "")[:96],
+        "state": str(raw.get("state") or "TAKEOVER")[:24],
+        "step_number": max(0, int(raw.get("step_number") or 0)),
+        "step_count": max(0, int(raw.get("step_count") or 0)),
+        "can_prev": bool(raw.get("can_prev", False)),
+        "can_next": bool(raw.get("can_next", True)),
+        "demo_progress": hmath.clamp(float(raw.get("demo_progress", 0.0)), 0.0, 1.0),
+        "verify_detail": str(raw.get("verify_detail") or "")[:96],
+        "completed_steps": tuple(int(i) for i in (raw.get("completed_steps") or ())),
+    }
+
+
 def _normalize_payload(
     *, title="", hint="", step_label="", steps=(), current_step=0, shortcut="", curves=(), ribbons=(),
-    arrows=(), rings=(), boxes=(), spheres=(), points=(), highlight_object="", color=None, preset="", scene_uid=0,
+    arrows=(), rings=(), boxes=(), spheres=(), points=(), highlight_object="", highlight_control="",
+    spotlight_hint="", demo_progress=1.0, lesson_bar=None, color=None, preset="", scene_uid=0,
 ):
     nsteps = tuple(str(s).strip()[:64] for s in (steps or ()) if str(s).strip())[:12]
     cstep = max(1, min(len(nsteps), int(current_step or 1))) if nsteps else max(0, int(current_step or 0))
+    parsed_ctrl = None
+    if highlight_control and str(highlight_control).strip():
+        try:
+            parsed_ctrl = lspec.parse_control_spotlight(str(highlight_control))
+        except ValueError:
+            parsed_ctrl = None
     return {
         "title": str(title or "")[:120] or (nsteps[cstep - 1] if (nsteps and 1 <= cstep <= len(nsteps)) else ""),
         "hint": str(hint or "")[:240],
         "step_label": str(step_label or "")[:48] or (f"{cstep} / {len(nsteps)}" if (nsteps and cstep) else ""),
         "steps": nsteps, "current_step": cstep, "shortcut": str(shortcut or "").strip()[:32],
         "curves": _normalize_curves(curves),
-        "ribbons": tuple(r for it in (ribbons or ()) if isinstance(it, dict) for r in (_normalize_ribbon(it),) if r["verts"] and r["tris"]),
+        "ribbons": tuple(r for it in (ribbons or ()) if isinstance(it, Mapping) for r in (_normalize_ribbon(it),) if r["verts"] and r["tris"]),
         "arrows": tuple({"start": s, "end": e, "label": str(it.get("label", ""))[:24]} for it in (arrows or ())
-                        if isinstance(it, dict) and "start" in it and "end" in it
+                        if isinstance(it, Mapping) and "start" in it and "end" in it
                         for s, e in ((_vec3(it["start"]), _vec3(it["end"])),) if hmath.v_dist(s, e) > 1e-6),
         "rings": tuple({"center": _vec3(it["center"]), "normal": hmath.v_norm(_vec3(it.get("normal", (0.0, 0.0, 1.0))), (0.0, 0.0, 1.0)),
                         "radius": max(1e-4, float(it.get("radius", 0.05))), "label": str(it.get("label", ""))[:24]}
-                       for it in (rings or ()) if isinstance(it, dict) and "center" in it),
+                       for it in (rings or ()) if isinstance(it, Mapping) and "center" in it),
         "boxes": _normalize_boxes(boxes),
         "spheres": tuple({"center": _vec3(it["center"]), "radius": max(1e-4, float(it.get("radius", 0.03))),
-                          "label": str(it.get("label", ""))[:24]} for it in (spheres or ()) if isinstance(it, dict) and "center" in it),
+                          "label": str(it.get("label", ""))[:24]} for it in (spheres or ()) if isinstance(it, Mapping) and "center" in it),
         "points": tuple({"location": _vec3(it["location"] if "location" in it else it["co"]), "label": str(it.get("label", ""))[:24]}
-                        if isinstance(it, dict) else {"location": _vec3(it), "label": ""} for it in (points or ())),
-        "highlight_object": str(highlight_object or "")[:128], "color": _normalize_color(color),
+                        if isinstance(it, Mapping) else {"location": _vec3(it), "label": ""} for it in (points or ())),
+        "highlight_object": str(highlight_object or "")[:128],
+        "highlight_control": parsed_ctrl,
+        "spotlight_hint": str(spotlight_hint or "")[:240],
+        "demo_progress": hmath.clamp(float(demo_progress if demo_progress is not None else 1.0), 0.0, 1.0),
+        "lesson_bar": _normalize_lesson_bar(lesson_bar),
+        "color": _normalize_color(color),
         "preset": str(preset or ""), "scene_uid": int(scene_uid or 0),
     }
 
@@ -200,7 +234,117 @@ def _summary(guide):
         out["steps"], out["current_step"] = list(guide["steps"]), guide["current_step"]
     if guide["shortcut"]:
         out["shortcut"] = guide["shortcut"]
+    if guide["highlight_control"]:
+        out["highlight_control"] = guide["highlight_control"]["spec"]
+    if guide["spotlight_hint"]:
+        out["spotlight_hint"] = guide["spotlight_hint"]
+    if guide["lesson_bar"] is not None:
+        out["lesson_bar"] = dict(guide["lesson_bar"])
     return out
+
+
+def active_control_spotlight(card_kind=None):
+    """Return active card control spotlight dict for ``card_kind`` (or any card if None), else None."""
+    guide = _STATE["guide"]
+    if guide is None:
+        return None
+    ctrl = guide.get("highlight_control")
+    if not ctrl:
+        return None
+    if card_kind is not None and ctrl["card_kind"] != card_kind:
+        return None
+    return {
+        "card_kind": ctrl["card_kind"],
+        "action": ctrl["action"],
+        "value": ctrl["value"],
+        "hint": guide.get("spotlight_hint") or guide.get("hint") or "",
+    }
+
+
+def compute_lesson_bar_layout(region_w, region_h, scale, bar, *, bottom_inset=0.0):
+    """Responsive pure-Python layout for the bottom-center interactive lesson HUD bar and clickable buttons."""
+    s = max(0.5, float(scale or 1.0))
+    rw = max(120.0, float(region_w or 0.0))
+    rh = max(120.0, float(region_h or 0.0))
+    inset = max(0.0, float(bottom_inset or 0.0))
+    m = min(16.0 * s, max(6.0, rw * 0.03))
+    max_bar_w = max(108.0, rw - 2.0 * m)
+    bar_w = min(580.0 * s, max_bar_w)
+    has_hint = bool((bar or {}).get("hint") or (bar or {}).get("shortcut"))
+    desired_h = (150.0 if has_hint else 132.0) * s
+    max_bar_h = max(84.0, rh - inset - 2.0 * m)
+    bar_h = min(desired_h, max_bar_h)
+    bx = max(m, min(0.5 * (rw - bar_w), rw - bar_w - m))
+    by = max(m + inset, min(inset + 20.0 * s, rh - bar_h - m))
+    pad = min(12.0 * s, bar_w * 0.04)
+    gap = min(6.0 * s, bar_w * 0.018)
+    btn_h = min(24.0 * s, max(18.0, bar_h * 0.22))
+    btn_y = by + pad
+    avail_w = max(90.0, bar_w - 2.0 * pad)
+    # Keep all three action buttons comfortably inside narrow or 200%-DPI viewports
+    total_pref = (72.0 + 88.0 + 72.0) * s + 2.0 * gap
+    btn_scale = min(1.0, (avail_w * 0.72) / max(1.0, total_pref))
+    next_w = max(36.0, 72.0 * s * btn_scale)
+    watch_w = max(44.0, 88.0 * s * btn_scale)
+    prev_w = max(36.0, 72.0 * s * btn_scale)
+    rx = bx + bar_w - pad
+    next_r = (rx - next_w, btn_y, next_w, btn_h)
+    watch_r = (next_r[0] - gap - watch_w, btn_y, watch_w, btn_h)
+    prev_r = (max(bx + pad, watch_r[0] - gap - prev_w), btn_y, prev_w, btn_h)
+    exit_sz = min(22.0 * s, max(16.0, bar_w * 0.08))
+    exit_r = (bx + bar_w - pad - exit_sz, by + bar_h - pad - exit_sz, exit_sz, exit_sz)
+    return {
+        "bar": (bx, by, bar_w, bar_h),
+        "buttons": {
+            "prev": prev_r,
+            "watch": watch_r,
+            "next": next_r,
+            "exit": exit_r,
+        },
+        "can_prev": bool((bar or {}).get("can_prev", False)),
+        "can_next": bool((bar or {}).get("can_next", True)),
+    }
+
+
+def lesson_bar_rect(area=None, region=None):
+    """Return the active lesson bar ``(x, y, w, h)`` rect for ``card_keep_clear``, or None."""
+    guide = _STATE.get("guide")
+    if not guide or guide.get("lesson_bar") is None:
+        return None
+    if area is not None and region is not None:
+        key = (getattr(area, "session_uid", 0), getattr(region, "session_uid", 0))
+        by_reg = _STATE.get("bar_hits_by_region") or {}
+        for rk, lay in by_reg.items():
+            if len(rk) == 3 and rk[1] == key[0] and rk[2] == key[1]:
+                return lay["bar"]
+    lay = _STATE.get("bar_hits")
+    if lay:
+        return lay["bar"]
+    if region is not None:
+        return compute_lesson_bar_layout(region.width, region.height, 1.0, guide["lesson_bar"])["bar"]
+    return None
+
+
+def hit_test_lesson_bar(mx, my, region_key=None):
+    """Return ``'prev'|'watch'|'next'|'exit'|'bar'`` if ``(mx, my)`` lies over the bar, skipping disabled buttons."""
+    by_reg = _STATE.get("bar_hits_by_region") or {}
+    layout = by_reg.get(region_key) if region_key is not None else _STATE.get("bar_hits")
+    if not layout:
+        return None
+    can_prev = bool(layout.get("can_prev", True))
+    can_next = bool(layout.get("can_next", True))
+    for key in ("exit", "next", "watch", "prev"):
+        if key == "prev" and not can_prev:
+            continue
+        if key == "next" and not can_next:
+            continue
+        rx, ry, rw, rh = layout["buttons"][key]
+        if rx <= mx <= rx + rw and ry <= my <= ry + rh:
+            return key
+    bx, by, bw, bh = layout["bar"]
+    if bx <= mx <= bx + bw and by <= my <= by + bh:
+        return "bar"
+    return None
 
 
 def compute_pill_rect(region_w, region_h, scale, pill_w, pill_h):
@@ -215,13 +359,27 @@ def _resolve_accent(spec):
     return getattr(ui_tokens, spec, ui_tokens.TEAL) if isinstance(spec, str) else spec
 
 
+def _hud_accent(spec, resolved):
+    """Bright accent colour legible on always-dark ``OVERLAY_FILL`` in both themes."""
+    return ui_tokens.DARK.get(spec, resolved) if isinstance(spec, str) else resolved
+
+
+def _ink_for(fill):
+    """Dark or light ink with higher WCAG contrast against ``fill``."""
+    dark_ink, light_ink = ui_tokens.DARK["INK"], ui_tokens.LIGHT["INK"]
+    return dark_ink if ui_tokens.contrast(dark_ink, fill) >= ui_tokens.contrast(light_ink, fill) else light_ink
+
+
 def _tag_view3d_redraw():
     try:
-        import bpy
+        import bpy, sys  # noqa: E401
         if not getattr(bpy.app, "background", True):
             from . import live_windows
             wm = getattr(bpy.context, "window_manager", None)
             [a.tag_redraw() for _w, a in (live_windows.window_areas(wm) if wm is not None else ()) if a.type == "VIEW_3D"]
+            ch = sys.modules.get(__package__ + ".card_host")
+            if ch is not None and hasattr(ch, "_redraw"):
+                ch._redraw()
     except Exception:  # noqa: BLE001
         pass
 
@@ -294,6 +452,19 @@ def _draw_3d():
                     gpu.state.point_size_set(ptsz); fsh.uniform_float("color", col)
                     batch_for_shader(fsh, "POINTS", {"pos": dots}).draw(fsh)
                 gpu.state.point_size_set(1.0)
+            prog = float(guide.get("demo_progress", 1.0))
+            if guide["curves"] and 0.0 < prog < 1.0:
+                tracers = []
+                for c in guide["curves"]:
+                    pts = c["points"]
+                    if len(pts) >= 2:
+                        fi = prog * (len(pts) - 1)
+                        i0 = min(len(pts) - 2, int(fi))
+                        tracers.append(hmath.v_lerp(pts[i0], pts[i0 + 1], fi - i0))
+                if tracers:
+                    gpu.state.point_size_set(13.0); fsh.uniform_float("color", ui_tokens.alpha(amber, 0.95))
+                    batch_for_shader(fsh, "POINTS", {"pos": tracers}).draw(fsh)
+                    gpu.state.point_size_set(1.0)
             bbox = _object_bbox_edges(getattr(bpy.context, "scene", None), guide["highlight_object"])
             if bbox:
                 for dmode, width, av in (("NONE", 1.8, 0.40), ("LESS_EQUAL", 2.8, 0.95)):
@@ -341,6 +512,8 @@ def _draw_2d():
         guide["step_label"], guide["title"], guide["hint"], guide["steps"], guide["current_step"], guide["shortcut"])
     with ui_tokens.themed():
         accent = _resolve_accent(guide["color"])
+        hud_acc = _hud_accent(guide["color"], accent)
+        chip_ink = _ink_for(accent)
         gpu.state.blend_set("ALPHA")
         try:
             b_sz = ui_tokens.TYPE_MICRO * sc
@@ -350,8 +523,15 @@ def _draw_2d():
                 bw = max(bh, chat_view.measure(vis, b_sz, font=0, scale=1.0) + 12.0 * sc)
                 _draw_chip(chat_view, ui_kit, vis, max(8.0 * sc, min(sx - bw * 0.5, region.width - bw - 8.0 * sc)),
                            max(8.0 * sc, min(sy + 8.0 * sc, region.height - bh - 8.0 * sc)), bw, bh, bh * 0.5, b_sz,
-                           accent, ui_tokens.OVERLAY_FILL, max(1.0, sc), ui_tokens.INK)
+                           accent, ui_tokens.OVERLAY_FILL, max(1.0, sc), chip_ink)
+            if guide.get("lesson_bar") is not None:
+                _draw_lesson_bar_2d(chat_view, ui_kit, canvas_rtl, guide["lesson_bar"], ctx, region, sc, hud_acc)
+            else:
+                _STATE["bar_hits"] = None
+                _STATE["bar_hits_by_region"] = {}
             if not (step_lbl or title or hint or shortcut or steps):
+                return
+            if guide.get("lesson_bar") is not None:
                 return
             canvas_rtl.begin(region.width)
             try:
@@ -374,25 +554,25 @@ def _draw_2d():
                 px, py, pw, ph = compute_pill_rect(region.width, region.height, sc, in_w + 2.0 * pad_x, in_h + 2.0 * pad_y)
                 rad = min(ui_tokens.RADIUS_PANEL * sc, ph * 0.5)
                 chat_view.shape(px, py, pw, ph, ui_tokens.OVERLAY_FILL, rad)
-                ui_kit.outline((px, py, pw, ph), rad, max(1.0, sc), ui_tokens.alpha(accent, 0.55))
+                ui_kit.outline((px, py, pw, ph), rad, max(1.0, sc), ui_tokens.alpha(hud_acc, 0.55))
                 cy = py + ph - pad_y
                 if row1_h > 0.0:
                     cy -= row1_h
                     cx = px + pad_x
                     if vis_step:
-                        _draw_chip(chat_view, ui_kit, vis_step, cx, cy + (row1_h - 20.0 * sc) * 0.5, chip_w, 20.0 * sc, 10.0 * sc, s_sz, accent, accent, 0.0, ui_tokens.INK)
+                        _draw_chip(chat_view, ui_kit, vis_step, cx, cy + (row1_h - 20.0 * sc) * 0.5, chip_w, 20.0 * sc, 10.0 * sc, s_sz, hud_acc, hud_acc, 0.0, _ink_for(hud_acc))
                         cx += chip_w + gap
                     if t_txt:
                         chat_view.text(t_txt, cx, cy + (row1_h - t_sz) * 0.5 + t_sz * 0.12, t_sz, ui_tokens.OVERLAY_TEXT, font=0)
                     if shortcut:
                         _draw_chip(chat_view, ui_kit, shortcut, px + pw - pad_x - key_w, cy + (row1_h - 21.0 * sc) * 0.5,
-                                   key_w, 21.0 * sc, 5.0 * sc, s_sz, ui_tokens.alpha(ui_tokens.OVERLAY_TEXT, 0.14), ui_tokens.AMBER, max(1.2, 1.2 * sc), ui_tokens.OVERLAY_TEXT)
+                                   key_w, 21.0 * sc, 5.0 * sc, s_sz, ui_tokens.alpha(ui_tokens.OVERLAY_TEXT, 0.14), ui_tokens.DARK["AMBER"], max(1.2, 1.2 * sc), ui_tokens.OVERLAY_TEXT)
                 if has_bar:
                     cy -= 6.0 * sc + bar_h
                     n_seg, sg = len(steps), 4.0 * sc
                     sw = max(4.0 * sc, (pw - 2.0 * pad_x - sg * (n_seg - 1)) / float(n_seg))
                     for i in range(n_seg):
-                        col = ui_tokens.FOCUS if (i + 1) == cur_step else (accent if (i + 1) < cur_step else ui_tokens.alpha(ui_tokens.OVERLAY_MUTED, 0.28))
+                        col = ui_tokens.DARK["FOCUS"] if (i + 1) == cur_step else (hud_acc if (i + 1) < cur_step else ui_tokens.alpha(ui_tokens.OVERLAY_MUTED, 0.28))
                         chat_view.shape(px + pad_x + i * (sw + sg), cy, sw, bar_h, col, bar_h * 0.5)
                 if h_rows:
                     cy -= 5.0 * sc
@@ -425,9 +605,143 @@ def _set_handlers(install):
                 pass
 
 
+def _draw_lesson_bar_2d(chat_view, ui_kit, canvas_rtl, bar, ctx, region, sc, accent):
+    """Draw the RTL-aware bottom-center interactive lesson bar ('Watch, or take over at any moment')."""
+    from .ui_text import iface_, n_
+    bottom_inset = 0.0
+    area = getattr(ctx, "area", None)
+    win = getattr(ctx, "window", None)
+    if area is not None:
+        try:
+            from . import session_rail
+            bottom_inset = float(session_rail.bottom_inset(area.regions, region))
+        except Exception:  # noqa: BLE001
+            bottom_inset = 0.0
+    layout = compute_lesson_bar_layout(region.width, region.height, sc, bar, bottom_inset=bottom_inset)
+    _STATE["bar_hits"] = layout
+    reg_key = (
+        getattr(win, "session_uid", 0) if win is not None else 0,
+        getattr(area, "session_uid", 0) if area is not None else 0,
+        getattr(region, "session_uid", 0),
+    )
+    _STATE.setdefault("bar_hits_by_region", {})[reg_key] = layout
+    bx, by, bw, bh = layout["bar"]
+    pad = min(12.0 * sc, bw * 0.04)
+    rad = ui_tokens.RADIUS_PANEL * sc
+    canvas_rtl.begin(region.width)
+    try:
+        chat_view.shape(bx, by, bw, bh, ui_tokens.OVERLAY_FILL, rad)
+        ui_kit.outline((bx, by, bw, bh), rad, max(1.0, sc), ui_tokens.alpha(accent, 0.65))
+        t_sz, b_sz, s_sz = ui_tokens.TYPE_SMALL * sc, ui_tokens.TYPE_MICRO * sc, ui_tokens.TYPE_MICRO * sc
+        header = f"{bar['lesson_title']} · {bar['step_title']}" if bar["lesson_title"] and bar["step_title"] else (bar["step_title"] or bar["lesson_title"])
+        step_chip = f"{bar['step_number']} / {bar['step_count']}" if bar["step_count"] else ""
+        state = bar["state"]
+        state_label = (
+            iface_(n_("Watching")) if state == "WATCHING"
+            else iface_(n_("Step Failed")) if state == "FAILED"
+            else iface_(n_("Done")) if state in ("STEP_DONE", "COMPLETED")
+            else iface_(n_("Your turn"))
+        )
+        state_col = (
+            ui_tokens.DARK["CORAL"] if state == "FAILED"
+            else ui_tokens.PICTURE_ACCENT if state in ("STEP_DONE", "COMPLETED")
+            else ui_tokens.DARK["AMBER"] if state == "WATCHING"
+            else ui_tokens.DARK["FOCUS"]
+        )
+        hud_edge = ui_tokens.DARK["EDGE"]
+        acc_ink = _ink_for(accent)
+        top_y = by + bh - pad - 18.0 * sc
+        cx = bx + pad
+        if step_chip:
+            cw = chat_view.measure(step_chip, s_sz, font=0, scale=1.0) + 12.0 * sc
+            _draw_chip(chat_view, ui_kit, step_chip, cx, top_y, cw, 18.0 * sc, 9.0 * sc, s_sz, accent, accent, 0.0, acc_ink)
+            cx += cw + 6.0 * sc
+        sw = chat_view.measure(state_label, s_sz, font=0, scale=1.0) + 12.0 * sc
+        _draw_chip(chat_view, ui_kit, state_label, cx, top_y, sw, 18.0 * sc, 9.0 * sc, s_sz,
+                   ui_tokens.alpha(state_col, 0.22), state_col, max(1.0, sc), ui_tokens.OVERLAY_TEXT)
+        cx += sw + 6.0 * sc
+        # Compact step progress dots (● ● ◉ ○ ○)
+        step_cnt = int(bar.get("step_count") or 0)
+        cur_num = int(bar.get("step_number") or 0)
+        done_set = set(bar.get("completed_steps") or ())
+        if 2 <= step_cnt <= 12 and bw >= 320.0 * sc:
+            dot_d = 6.0 * sc
+            dot_gap = 4.0 * sc
+            dot_y = top_y + (18.0 * sc - dot_d) * 0.5
+            for idx in range(step_cnt):
+                d_col = (
+                    ui_tokens.DARK["FOCUS"] if (idx + 1) == cur_num
+                    else (accent if (idx in done_set or (idx + 1) < cur_num) else ui_tokens.alpha(ui_tokens.OVERLAY_MUTED, 0.35))
+                )
+                chat_view.shape(cx, dot_y, dot_d, dot_d, d_col, dot_d * 0.5)
+                cx += dot_d + dot_gap
+            cx += 4.0 * sc
+        exit_r = layout["buttons"]["exit"]
+        avail_hdr = max(24.0 * sc, exit_r[0] - cx - 6.0 * sc)
+        m_hdr = lambda s: chat_view.measure(s, t_sz, font=0, scale=1.0)  # noqa: E731
+        chat_view.text(canvas_rtl.elide(header, m_hdr, avail_hdr), cx, top_y + 3.0 * sc, t_sz, ui_tokens.OVERLAY_TEXT, font=0)
+        _draw_chip(chat_view, ui_kit, "×", exit_r[0], exit_r[1], exit_r[2], exit_r[3], exit_r[3] * 0.5,
+                   t_sz, ui_tokens.alpha(ui_tokens.OVERLAY_TEXT, 0.10), hud_edge, max(1.0, sc), ui_tokens.OVERLAY_TEXT)
+        # Body copy (up to 2 crisp wrapped lines)
+        m_body = lambda s: chat_view.measure(s, b_sz, font=0, scale=1.0)  # noqa: E731
+        body_rows = canvas_rtl.limited_rows(bar["body"], m_body, bw - 2.0 * pad, 2) if bar["body"] else []
+        body_y = top_y - 5.0 * sc
+        line_h = b_sz * 1.34
+        for row in body_rows:
+            body_y -= line_h
+            chat_view.text(row, bx + pad, body_y + line_h * 0.14, b_sz, ui_tokens.OVERLAY_MUTED, font=0)
+        # 1-line compact hint + optional shortcut keycap pill
+        hint_txt = bar.get("hint") or ""
+        sc_key = bar.get("shortcut") or ""
+        if hint_txt or sc_key:
+            body_y -= line_h + 2.0 * sc
+            key_w = (chat_view.measure(sc_key, s_sz, font=0, scale=1.0) + 14.0 * sc) if sc_key else 0.0
+            if sc_key:
+                _draw_chip(
+                    chat_view, ui_kit, sc_key, bx + bw - pad - key_w, body_y,
+                    key_w, max(16.0 * sc, line_h), 4.0 * sc, s_sz,
+                    ui_tokens.alpha(ui_tokens.OVERLAY_TEXT, 0.14), ui_tokens.DARK["AMBER"], max(1.0, sc), ui_tokens.OVERLAY_TEXT,
+                )
+            if hint_txt:
+                hint_max = max(40.0 * sc, bw - 2.0 * pad - (key_w + 8.0 * sc if sc_key else 0.0))
+                chat_view.text(canvas_rtl.elide(hint_txt, m_body, hint_max), bx + pad, body_y + line_h * 0.14,
+                               b_sz, ui_tokens.OVERLAY_TEXT, font=0)
+        # Progress rail during Watching playback
+        btns = layout["buttons"]
+        if state == "WATCHING" and bar["demo_progress"] > 0.0:
+            py_bar = btns["prev"][1] + btns["prev"][3] + 4.0 * sc
+            bar_track_w = bw - 2.0 * pad
+            chat_view.shape(bx + pad, py_bar, bar_track_w, 3.0 * sc, ui_tokens.alpha(ui_tokens.OVERLAY_MUTED, 0.25), 1.5 * sc)
+            chat_view.shape(bx + pad, py_bar, max(4.0 * sc, bar_track_w * bar["demo_progress"]), 3.0 * sc, ui_tokens.DARK["AMBER"], 1.5 * sc)
+        # Bottom bar: live verification status (waiting/done/failed) or watch_prompt + < Back / Show Me|Pause / Next >
+        prompt_max = max(24.0 * sc, btns["prev"][0] - (bx + pad) - 8.0 * sc)
+        prompt_txt = bar["verify_detail"] if bar.get("verify_detail") else bar["watch_prompt"]
+        prompt_col = (
+            ui_tokens.DARK["CORAL"] if state == "FAILED"
+            else ui_tokens.PICTURE_ACCENT if state in ("STEP_DONE", "COMPLETED")
+            else ui_tokens.OVERLAY_MUTED
+        )
+        chat_view.text(canvas_rtl.elide(prompt_txt, m_body, prompt_max), bx + pad, btns["prev"][1] + 5.0 * sc,
+                       b_sz, prompt_col, font=0)
+        watch_lbl = iface_(n_("Pause")) if state == "WATCHING" else iface_(n_("Show Me"))
+        next_lbl = iface_(n_("Finish")) if bar["step_count"] and bar["step_number"] >= bar["step_count"] else iface_(n_("Next >"))
+        for key, lbl, primary, enabled in (
+            ("prev", iface_(n_("< Back")), False, bar["can_prev"]),
+            ("watch", watch_lbl, False, True),
+            ("next", next_lbl, True, bar["can_next"]),
+        ):
+            rx, ry, rw, rh = btns[key]
+            fill = accent if (primary and enabled) else ui_tokens.alpha(ui_tokens.OVERLAY_TEXT, 0.12 if enabled else 0.05)
+            tcol = acc_ink if (primary and enabled) else (ui_tokens.OVERLAY_TEXT if enabled else ui_tokens.OVERLAY_MUTED)
+            _draw_chip(chat_view, ui_kit, lbl, rx, ry, rw, rh, rh * 0.5, s_sz, fill, hud_edge, max(1.0, sc), tcol)
+    finally:
+        canvas_rtl.end()
+
+
 def show(*, title="", hint="", step_label="", steps=(), current_step=0, shortcut="", curves=(), ribbons=(),
-         arrows=(), rings=(), boxes=(), spheres=(), points=(), highlight_object="", color=None, preset="", scene_uid=None):
-    """Display a non-destructive 3D viewport reference overlay and step HUD pill."""
+         arrows=(), rings=(), boxes=(), spheres=(), points=(), highlight_object="", highlight_control="",
+         spotlight_hint="", demo_progress=1.0, lesson_bar=None, color=None, preset="", scene_uid=None):
+    """Display a non-destructive 3D viewport reference overlay, card spotlight, and optional interactive lesson bar."""
     if scene_uid is None:
         try:
             import bpy
@@ -437,14 +751,17 @@ def show(*, title="", hint="", step_label="", steps=(), current_step=0, shortcut
     _STATE["guide"] = _normalize_payload(
         title=title, hint=hint, step_label=step_label, steps=steps, current_step=current_step, shortcut=shortcut,
         curves=curves, ribbons=ribbons, arrows=arrows, rings=rings, boxes=boxes, spheres=spheres, points=points,
-        highlight_object=highlight_object, color=color, preset=preset, scene_uid=scene_uid)
+        highlight_object=highlight_object, highlight_control=highlight_control, spotlight_hint=spotlight_hint,
+        demo_progress=demo_progress, lesson_bar=lesson_bar, color=color, preset=preset, scene_uid=scene_uid)
     _set_handlers(True); _tag_view3d_redraw()
     return _summary(_STATE["guide"])
 
 
 def clear():
     """Clear any active 3D viewport reference overlay and remove GPU draw handlers."""
-    was_active, _STATE["guide"] = (_STATE["guide"] is not None), None
+    was_active, _STATE["guide"], _STATE["bar_hits"], _STATE["bar_hits_by_region"] = (
+        _STATE["guide"] is not None, None, None, {},
+    )
     _set_handlers(False); _tag_view3d_redraw()
     return {"active": False, "cleared": was_active}
 

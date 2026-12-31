@@ -178,3 +178,17 @@ path = "scripts/addons_core/angelo_agent/device_profiles/*.json"
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 Hyperbond Studio Pte. Ltd."
 SPDX-License-Identifier = "GPL-2.0-or-later"
+
+# Vendored AnyHair C++20 volumetric hair groom, facial hair & hair cards v2 core (Apache-2.0).
+[[annotations]]
+path = [
+  "intern/angelo_anyhair/LICENSE",
+  "intern/angelo_anyhair/THIRD_PARTY_NOTICES.md",
+  "intern/angelo_anyhair/include/*.h",
+  "intern/angelo_anyhair/src/*.cpp",
+  "intern/angelo_anyhair/src/*.hpp",
+  "scripts/addons_core/angelo_agent/assets/anyhair_LICENSE.txt",
+]
+precedence = "closest"
+SPDX-FileCopyrightText = ["2026 baitouwuya", "2026 Hyperbond Studio Pte. Ltd."]
+SPDX-License-Identifier = "Apache-2.0"

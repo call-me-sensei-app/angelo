@@ -6,13 +6,23 @@
 
 #  include "integrator/denoiser_oidn_gpu.h"
 
+#  include <algorithm>
+#  include <cstdlib>
+#  include <future>
+#  include <mutex>
+#  include <vector>
+
 #  include "device/device.h"
+#  if defined(OIDN_DEVICE_METAL) && defined(WITH_METAL)
+#    include "device/metal/device.h"
+#  endif
 #  include "device/oneapi/device_impl.h"
 #  include "device/queue.h"
 
 #  include "session/buffers.h"
 
 #  include "util/log.h"
+#  include "util/path.h"
 
 #  if OIDN_VERSION_MAJOR < 2
 #    define oidnSetFilterBool oidnSetFilter1b
@@ -154,16 +164,475 @@ bool OIDNDenoiserGPU::is_device_supported(const DeviceInfo &device)
 #  endif
 }
 
+namespace {
+
+struct OIDNGPUCacheKey {
+  DeviceType device_type = DEVICE_NONE;
+  string device_id;
+  int device_num = 0;
+  DenoiserQuality quality = DENOISER_QUALITY_HIGH;
+  bool use_pass_albedo = false;
+  bool use_pass_normal = false;
+  DenoiserPrefilter prefilter = DENOISER_PREFILTER_ACCURATE;
+  int max_mem = 768;
+  string custom_weights_path;
+
+  bool operator==(const OIDNGPUCacheKey &other) const
+  {
+    return device_type == other.device_type && device_id == other.device_id &&
+           device_num == other.device_num && quality == other.quality &&
+           use_pass_albedo == other.use_pass_albedo && use_pass_normal == other.use_pass_normal &&
+           prefilter == other.prefilter && max_mem == other.max_mem &&
+           custom_weights_path == other.custom_weights_path;
+  }
+};
+
+static bool oidn_gpu_cache_disabled()
+{
+  const char *env = getenv("CYCLES_OIDN_DISABLE_CACHE");
+  return env != nullptr && atoi(env) != 0;
+}
+
+static bool is_cacheable_oidn_gpu_device(const DeviceType type)
+{
+  switch (type) {
+#  if defined(OIDN_DEVICE_METAL) && defined(WITH_METAL)
+    case DEVICE_METAL:
+      return true;
+#  endif
+#  if defined(OIDN_DEVICE_CUDA) && defined(WITH_CUDA)
+    case DEVICE_CUDA:
+    case DEVICE_OPTIX:
+      return true;
+#  endif
+#  if defined(OIDN_DEVICE_HIP) && defined(WITH_HIP)
+    case DEVICE_HIP:
+      return true;
+#  endif
+    default:
+      return false;
+  }
+}
+
+static int resolve_metal_max_mem(const int default_max_mem)
+{
+  int metal_max_mem = default_max_mem;
+  if (const char *env = getenv("CYCLES_OIDN_MAX_MEMORY_MB")) {
+    const int parsed = atoi(env);
+    if (parsed >= 128) {
+      metal_max_mem = parsed;
+    }
+  }
+  return metal_max_mem;
+}
+
+static OIDNGPUCacheKey make_oidn_gpu_cache_key(const DeviceInfo &device_info,
+                                               const DenoiseParams &params,
+                                               const int default_max_mem)
+{
+  OIDNGPUCacheKey key;
+  key.device_type = device_info.type;
+  key.device_id = device_info.id;
+  key.device_num = device_info.num;
+  key.quality = params.quality;
+  key.use_pass_albedo = (params.passes & DENOISER_PASS_ALBEDO) != 0;
+  key.use_pass_normal = (params.passes & DENOISER_PASS_NORMAL) != 0;
+  key.prefilter = params.prefilter;
+  key.max_mem = (device_info.type == DEVICE_METAL) ? resolve_metal_max_mem(default_max_mem) :
+                                                     default_max_mem;
+  if (const char *custom_weight_path = getenv("CYCLES_OIDN_CUSTOM_WEIGHTS")) {
+    key.custom_weights_path = custom_weight_path;
+  }
+  return key;
+}
+
+} /* namespace */
+
+struct OIDNDenoiserGPU::CachedEntry {
+  OIDNGPUCacheKey key;
+  OIDNDevice oidn_device = nullptr;
+  OIDNFilter oidn_filter = nullptr;
+  OIDNFilter albedo_filter = nullptr;
+  OIDNFilter normal_filter = nullptr;
+  vector<uint8_t> custom_weights;
+  void *metal_queue = nullptr;
+  int last_width = 0;
+  int last_height = 0;
+
+  ~CachedEntry()
+  {
+    if (albedo_filter) {
+      oidnReleaseFilter(albedo_filter);
+      albedo_filter = nullptr;
+    }
+    if (normal_filter) {
+      oidnReleaseFilter(normal_filter);
+      normal_filter = nullptr;
+    }
+    if (oidn_filter) {
+      oidnReleaseFilter(oidn_filter);
+      oidn_filter = nullptr;
+    }
+    if (oidn_device) {
+      oidnReleaseDevice(oidn_device);
+      oidn_device = nullptr;
+    }
+#  if defined(OIDN_DEVICE_METAL) && defined(WITH_METAL)
+    if (metal_queue) {
+      device_metal_release_oidn_queue(metal_queue);
+      metal_queue = nullptr;
+    }
+#  endif
+  }
+};
+
+namespace {
+
+struct OIDNGPUCache {
+  static constexpr size_t kMaxIdleEntries = 4;
+
+  struct InflightWarmup {
+    OIDNGPUCacheKey key;
+    std::shared_future<std::shared_ptr<OIDNDenoiserGPU::CachedEntry>> future;
+  };
+
+  std::mutex mutex;
+  std::vector<std::shared_ptr<OIDNDenoiserGPU::CachedEntry>> idle_entries;
+  std::vector<InflightWarmup> inflight;
+};
+
+static OIDNGPUCache &get_oidn_gpu_cache()
+{
+  static OIDNGPUCache *cache = new OIDNGPUCache();
+  return *cache;
+}
+
+static OIDNFilter create_cached_oidn_filter(OIDNDevice oidn_device,
+                                            const DenoiserQuality quality,
+                                            const vector<uint8_t> &custom_weights,
+                                            const bool is_metal,
+                                            const int max_mem,
+                                            string *error_out)
+{
+  OIDNFilter filter = oidnNewFilter(oidn_device, "RT");
+  if (filter == nullptr) {
+    const char *error_message = nullptr;
+    const OIDNError err = oidnGetDeviceError(oidn_device, &error_message);
+    if (err != OIDN_ERROR_NONE && error_out != nullptr) {
+      *error_out = error_message ? error_message : "Failed to create OIDN filter";
+    }
+    return nullptr;
+  }
+
+#  if OIDN_VERSION_MAJOR >= 2
+  switch (quality) {
+    case DENOISER_QUALITY_FAST:
+#    if OIDN_VERSION >= 20300
+      oidnSetFilterInt(filter, "quality", OIDN_QUALITY_FAST);
+      break;
+#    endif
+    case DENOISER_QUALITY_BALANCED:
+      oidnSetFilterInt(filter, "quality", OIDN_QUALITY_BALANCED);
+      break;
+    case DENOISER_QUALITY_HIGH:
+    default:
+      oidnSetFilterInt(filter, "quality", OIDN_QUALITY_HIGH);
+      break;
+  }
+#  endif
+
+  oidnSetFilterBool(filter, "srgb", false);
+  if (!custom_weights.empty()) {
+    oidnSetSharedFilterData(filter, "weights", (void *)custom_weights.data(), custom_weights.size());
+  }
+  if (is_metal) {
+    oidnSetFilterInt(filter, "maxMemoryMB", max_mem);
+  }
+  return filter;
+}
+
+static std::shared_ptr<OIDNDenoiserGPU::CachedEntry> create_cached_oidn_entry(
+    const OIDNGPUCacheKey &key,
+    const int warmup_width,
+    const int warmup_height,
+    string *error_out)
+{
+  auto entry = std::make_shared<OIDNDenoiserGPU::CachedEntry>();
+  entry->key = key;
+
+  switch (key.device_type) {
+#  if defined(OIDN_DEVICE_METAL) && defined(WITH_METAL)
+    case DEVICE_METAL: {
+      entry->metal_queue = device_metal_create_oidn_queue(key.device_num);
+      if (entry->metal_queue == nullptr) {
+        if (error_out) {
+          *error_out = "Failed to create persistent Metal command queue for OIDN";
+        }
+        return nullptr;
+      }
+      const MTLCommandQueue_id queue = (const MTLCommandQueue_id)entry->metal_queue;
+      entry->oidn_device = oidnNewMetalDevice(&queue, 1);
+      break;
+    }
+#  endif
+#  if defined(OIDN_DEVICE_CUDA) && defined(WITH_CUDA)
+    case DEVICE_CUDA:
+    case DEVICE_OPTIX: {
+      int device_num = key.device_num;
+      cudaStream_t stream = nullptr;
+      entry->oidn_device = oidnNewCUDADevice(&device_num, &stream, 1);
+      break;
+    }
+#  endif
+#  if defined(OIDN_DEVICE_HIP) && defined(WITH_HIP)
+    case DEVICE_HIP: {
+      int device_num = key.device_num;
+      hipStream_t stream = nullptr;
+      entry->oidn_device = oidnNewHIPDevice(&device_num, &stream, 1);
+      break;
+    }
+#  endif
+    default:
+      return nullptr;
+  }
+
+  if (entry->oidn_device == nullptr) {
+    if (error_out) {
+      *error_out = "Failed to create OIDN device";
+    }
+    return nullptr;
+  }
+
+  oidnCommitDevice(entry->oidn_device);
+  {
+    const char *error_message = nullptr;
+    const OIDNError err = oidnGetDeviceError(entry->oidn_device, &error_message);
+    if (err != OIDN_ERROR_NONE) {
+      if (error_out) {
+        *error_out = error_message ? error_message : "Failed to commit OIDN device";
+      }
+      return nullptr;
+    }
+  }
+
+  if (!key.custom_weights_path.empty()) {
+    if (!path_read_binary(key.custom_weights_path, entry->custom_weights)) {
+      LOG_ERROR << "Failed to load custom OpenImageDenoise weights";
+    }
+  }
+
+  const bool is_metal = (key.device_type == DEVICE_METAL);
+  const bool prefilter_guides = (key.prefilter == DENOISER_PREFILTER_ACCURATE);
+
+  entry->oidn_filter = create_cached_oidn_filter(
+      entry->oidn_device, key.quality, entry->custom_weights, is_metal, key.max_mem, error_out);
+  if (entry->oidn_filter == nullptr) {
+    return nullptr;
+  }
+  oidnSetFilterBool(entry->oidn_filter, "hdr", true);
+  oidnSetFilterInt(entry->oidn_filter, "cleanAux", key.prefilter != DENOISER_PREFILTER_FAST);
+
+  if (key.use_pass_albedo && prefilter_guides) {
+    entry->albedo_filter = create_cached_oidn_filter(
+        entry->oidn_device, key.quality, entry->custom_weights, is_metal, key.max_mem, error_out);
+    if (entry->albedo_filter == nullptr) {
+      return nullptr;
+    }
+  }
+
+  if (key.use_pass_normal && prefilter_guides) {
+    entry->normal_filter = create_cached_oidn_filter(
+        entry->oidn_device, key.quality, entry->custom_weights, is_metal, key.max_mem, error_out);
+    if (entry->normal_filter == nullptr) {
+      return nullptr;
+    }
+  }
+
+#  if OIDN_VERSION_MAJOR >= 2
+  /* Pre-compile device filter graphs (e.g. Metal MPSGraph, CUDA/HIP kernels) for the target
+   * resolution while path tracing runs in parallel. A tightly packed temporary buffer matches
+   * width/height/format so later rebinding of Cycles' strided RenderBuffers does not dirty the
+   * compiled graph. */
+  if (warmup_width > 0 && warmup_height > 0 &&
+      uint64_t(warmup_width) * uint64_t(warmup_height) <= uint64_t(4096) * uint64_t(4096))
+  {
+    const size_t pixel_stride = 3 * sizeof(float);
+    const size_t row_stride = size_t(warmup_width) * pixel_stride;
+    const size_t byte_size = size_t(warmup_height) * row_stride;
+    OIDNBuffer temp_buf = oidnNewBuffer(entry->oidn_device, byte_size);
+    if (temp_buf != nullptr) {
+      /* Zero the temporary buffer so warm-up execution never processes NaN/denormal garbage. */
+      static constexpr size_t kZeroChunk = 256 * 1024;
+      std::vector<uint8_t> zeros(std::min(byte_size, kZeroChunk), 0);
+      for (size_t off = 0; off < byte_size; off += zeros.size()) {
+        const size_t n = std::min(zeros.size(), byte_size - off);
+        oidnWriteBuffer(temp_buf, off, n, zeros.data());
+      }
+
+      auto bind_temp = [&](OIDNFilter f, const char *name) {
+        oidnSetFilterImage(f,
+                           name,
+                           temp_buf,
+                           OIDN_FORMAT_FLOAT3,
+                           warmup_width,
+                           warmup_height,
+                           0,
+                           pixel_stride,
+                           row_stride);
+      };
+
+      /* Trigger lazy backend graph/kernel JIT compilation (e.g. Metal MPSGraph compiles on first
+       * encode, CUDA/HIP lazily init kernels) on the background thread while path tracing runs. */
+      if (entry->albedo_filter) {
+        bind_temp(entry->albedo_filter, "albedo");
+        bind_temp(entry->albedo_filter, "output");
+        oidnCommitFilter(entry->albedo_filter);
+        oidnExecuteFilterAsync(entry->albedo_filter);
+      }
+      if (entry->normal_filter) {
+        bind_temp(entry->normal_filter, "normal");
+        bind_temp(entry->normal_filter, "output");
+        oidnCommitFilter(entry->normal_filter);
+        oidnExecuteFilterAsync(entry->normal_filter);
+      }
+      bind_temp(entry->oidn_filter, "color");
+      bind_temp(entry->oidn_filter, "output");
+      if (key.use_pass_albedo) {
+        bind_temp(entry->oidn_filter, "albedo");
+      }
+      if (key.use_pass_normal) {
+        bind_temp(entry->oidn_filter, "normal");
+      }
+      oidnCommitFilter(entry->oidn_filter);
+      oidnExecuteFilter(entry->oidn_filter);
+      oidnReleaseBuffer(temp_buf);
+
+      const char *error_message = nullptr;
+      const OIDNError err = oidnGetDeviceError(entry->oidn_device, &error_message);
+      if (err != OIDN_ERROR_NONE) {
+        /* Drop failed pre-warm quietly; the synchronous denoise path will create/retry cleanly. */
+        LOG_DEBUG << "Async GPU OIDN pre-warm skipped: "
+                  << (error_message ? error_message : "OIDN error");
+        return nullptr;
+      }
+      entry->last_width = warmup_width;
+      entry->last_height = warmup_height;
+    }
+    else {
+      /* Clear allocation error and keep the committed device + filters. */
+      const char *error_message = nullptr;
+      oidnGetDeviceError(entry->oidn_device, &error_message);
+    }
+  }
+#  endif
+
+  return entry;
+}
+
+} /* namespace */
+
 OIDNDenoiserGPU::OIDNDenoiserGPU(Device *denoiser_device, const DenoiseParams &params)
     : DenoiserGPU(denoiser_device, params), base_(this)
 {
   DCHECK_EQ(params.type, DENOISER_OPENIMAGEDENOISE);
 }
 
+OIDNDenoiserGPU::~OIDNDenoiserGPU()
+{
+  release_borrowed_entry();
+}
+
+void OIDNDenoiserGPU::clear_cache()
+{
+  OIDNGPUCache &cache = get_oidn_gpu_cache();
+  std::vector<OIDNGPUCache::InflightWarmup> inflight;
+  std::vector<std::shared_ptr<CachedEntry>> idle_entries;
+  {
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    inflight.swap(cache.inflight);
+    idle_entries.swap(cache.idle_entries);
+  }
+
+  for (auto &task : inflight) {
+    if (task.future.valid()) {
+      task.future.wait();
+    }
+  }
+  inflight.clear();
+  idle_entries.clear();
+}
+
+void OIDNDenoiserGPU::release_borrowed_entry()
+{
+  if (!borrowed_entry_) {
+    return;
+  }
+
+  /* Detach borrowed raw handles so OIDNDenoiserBase never double-releases them. */
+  base_.oidn_device_ = nullptr;
+  base_.oidn_filter_ = nullptr;
+  base_.albedo_filter_ = nullptr;
+  base_.normal_filter_ = nullptr;
+  base_.is_configured_ = false;
+  base_.use_pass_albedo_ = false;
+  base_.use_pass_normal_ = false;
+  base_.use_prefilter_guides_ = false;
+
+  std::shared_ptr<CachedEntry> entry = std::move(borrowed_entry_);
+  const bool failed = borrowed_entry_failed_;
+  borrowed_entry_failed_ = false;
+
+  if (!failed && !oidn_gpu_cache_disabled() && entry->oidn_device != nullptr) {
+    OIDNGPUCache &cache = get_oidn_gpu_cache();
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    cache.idle_entries.push_back(std::move(entry));
+    while (cache.idle_entries.size() > OIDNGPUCache::kMaxIdleEntries) {
+      cache.idle_entries.erase(cache.idle_entries.begin());
+    }
+  }
+}
+
+void OIDNDenoiserGPU::warm_up_async(const int width, const int height)
+{
+  if (width <= 0 || height <= 0 || !params_.use || !denoiser_device_ ||
+      oidn_gpu_cache_disabled() || !is_cacheable_oidn_gpu_device(denoiser_device_->info.type))
+  {
+    return;
+  }
+
+  const OIDNGPUCacheKey key = make_oidn_gpu_cache_key(denoiser_device_->info, params_, max_mem_);
+  if (borrowed_entry_ && !borrowed_entry_failed_ && borrowed_entry_->key == key) {
+    return;
+  }
+
+  OIDNGPUCache &cache = get_oidn_gpu_cache();
+  std::lock_guard<std::mutex> lock(cache.mutex);
+
+  for (const auto &entry : cache.idle_entries) {
+    if (entry && entry->key == key) {
+      return;
+    }
+  }
+  for (const auto &task : cache.inflight) {
+    if (task.key == key) {
+      return;
+    }
+  }
+
+  auto future = std::async(
+                    std::launch::async,
+                    [key, width, height]() -> std::shared_ptr<CachedEntry> {
+                      return create_cached_oidn_entry(key, width, height, nullptr);
+                    })
+                    .share();
+  cache.inflight.push_back({key, std::move(future)});
+}
+
 bool OIDNDenoiserGPU::commit_and_execute_filter(OIDNFilter filter, ExecMode mode)
 {
   const char *error_message = nullptr;
   OIDNError err = OIDN_ERROR_NONE;
+  bool reduced_mem = false;
 
   for (;;) {
     oidnCommitFilter(filter);
@@ -180,6 +649,7 @@ bool OIDNDenoiserGPU::commit_and_execute_filter(OIDNFilter filter, ExecMode mode
       break;
     }
     max_mem_ = max_mem_ / 2;
+    reduced_mem = true;
     oidnSetFilterInt(filter, "maxMemoryMB", max_mem_);
   }
 
@@ -188,8 +658,13 @@ bool OIDNDenoiserGPU::commit_and_execute_filter(OIDNFilter filter, ExecMode mode
       error_message = "Unspecified OIDN error";
     }
     LOG_ERROR << "OIDN error: " << error_message;
+    borrowed_entry_failed_ = true;
     set_error(error_message);
     return false;
+  }
+  if (reduced_mem) {
+    /* Don't return an OOM-degraded filter to the cache. */
+    borrowed_entry_failed_ = true;
   }
   return true;
 }
@@ -199,6 +674,92 @@ bool OIDNDenoiserGPU::denoise_create_if_needed(DenoiseContext &context)
   const bool use_pass_albedo = (context.denoise_params.passes & DENOISER_PASS_ALBEDO) != 0;
   const bool use_pass_normal = (context.denoise_params.passes & DENOISER_PASS_NORMAL) != 0;
   const bool prefilter_guides = (params_.prefilter == DENOISER_PREFILTER_ACCURATE);
+
+  if (!oidn_gpu_cache_disabled() && is_cacheable_oidn_gpu_device(denoiser_device_->info.type)) {
+    const OIDNGPUCacheKey key = make_oidn_gpu_cache_key(
+        denoiser_device_->info, context.denoise_params, max_mem_);
+
+    if (borrowed_entry_ && !borrowed_entry_failed_ && borrowed_entry_->key == key &&
+        base_.oidn_device_ != nullptr && base_.oidn_filter_ != nullptr)
+    {
+      return true;
+    }
+
+    /* Release any previously owned or borrowed resources before acquiring the matching entry. */
+    release_borrowed_entry();
+    base_.release_all_resources();
+
+    std::shared_ptr<CachedEntry> entry;
+    std::shared_future<std::shared_ptr<CachedEntry>> pending_future;
+
+    {
+      OIDNGPUCache &cache = get_oidn_gpu_cache();
+      std::lock_guard<std::mutex> lock(cache.mutex);
+
+      /* Prefer an idle cached entry already compiled for the exact resolution. */
+      int best_idx = -1;
+      for (int i = int(cache.idle_entries.size()) - 1; i >= 0; --i) {
+        const auto &cand = cache.idle_entries[i];
+        if (cand && cand->key == key) {
+          if (best_idx < 0 || (cand->last_width == context.buffer_params.width &&
+                               cand->last_height == context.buffer_params.height))
+          {
+            best_idx = i;
+            if (cand->last_width == context.buffer_params.width &&
+                cand->last_height == context.buffer_params.height)
+            {
+              break;
+            }
+          }
+        }
+      }
+
+      if (best_idx >= 0) {
+        entry = std::move(cache.idle_entries[best_idx]);
+        cache.idle_entries.erase(cache.idle_entries.begin() + best_idx);
+      }
+      else {
+        for (auto it = cache.inflight.begin(); it != cache.inflight.end(); ++it) {
+          if (it->key == key) {
+            pending_future = std::move(it->future);
+            cache.inflight.erase(it);
+            break;
+          }
+        }
+      }
+    }
+
+    if (!entry && pending_future.valid()) {
+      entry = pending_future.get();
+    }
+
+    if (!entry) {
+      string error_msg;
+      entry = create_cached_oidn_entry(key, 0, 0, &error_msg);
+      if (!entry) {
+        set_error(error_msg.empty() ? "Failed to create OIDN device" : error_msg);
+        return false;
+      }
+    }
+
+    if (denoiser_queue_) {
+      denoiser_queue_->init_execution();
+    }
+
+    borrowed_entry_ = std::move(entry);
+    borrowed_entry_failed_ = false;
+    base_.oidn_device_ = borrowed_entry_->oidn_device;
+    base_.oidn_filter_ = borrowed_entry_->oidn_filter;
+    base_.albedo_filter_ = borrowed_entry_->albedo_filter;
+    base_.normal_filter_ = borrowed_entry_->normal_filter;
+    base_.quality_ = key.quality;
+    base_.use_pass_albedo_ = use_pass_albedo;
+    base_.use_pass_normal_ = use_pass_normal;
+    base_.use_prefilter_guides_ = prefilter_guides;
+    base_.is_configured_ = false;
+    max_mem_ = key.max_mem;
+    return true;
+  }
 
   const bool recreate_denoiser = (base_.oidn_device_ == nullptr) ||
                                  (base_.oidn_filter_ == nullptr) ||
@@ -211,6 +772,7 @@ bool OIDNDenoiserGPU::denoise_create_if_needed(DenoiseContext &context)
   }
 
   /* Destroy existing handles before creating new ones. */
+  release_borrowed_entry();
   base_.release_all_resources();
 
   bool queue_initialized = false;
@@ -301,6 +863,14 @@ bool OIDNDenoiserGPU::denoise_configure_if_needed(DenoiseContext &context)
 
 bool OIDNDenoiserGPU::denoise_run(const DenoiseContext &context, const DenoisePass &pass)
 {
+  /* When executing on a cached persistent OIDN queue/stream, ensure Cycles' preprocess kernels
+   * on denoiser_queue_ have finished before OIDN reads the render and guiding buffers. */
+  if (borrowed_entry_ && denoiser_queue_) {
+    if (!denoiser_queue_->synchronize()) {
+      return false;
+    }
+  }
+
   /* Color pass. */
   const int64_t pass_stride_in_bytes = context.buffer_params.pass_stride * sizeof(float);
 
@@ -406,7 +976,12 @@ bool OIDNDenoiserGPU::denoise_run(const DenoiseContext &context, const DenoisePa
   }
 
   oidnSetFilterInt(base_.oidn_filter_, "cleanAux", params_.prefilter != DENOISER_PREFILTER_FAST);
-  return commit_and_execute_filter(base_.oidn_filter_);
+  const bool ok = commit_and_execute_filter(base_.oidn_filter_);
+  if (ok && borrowed_entry_) {
+    borrowed_entry_->last_width = context.buffer_params.width;
+    borrowed_entry_->last_height = context.buffer_params.height;
+  }
+  return ok;
 }
 
 void OIDNDenoiserGPU::set_filter_pass(OIDNFilter filter,

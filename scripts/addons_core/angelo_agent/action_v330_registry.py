@@ -284,6 +284,8 @@ def v330_written_extra(operation):
         return list(_cpos.char_pose_written_extra(operation))
     if kind in _cprt.CHAR_PORTRAIT_SCHEMAS:
         return list(_cprt.char_portrait_written_extra(operation))
+    if kind in _hcs.HAIR_CARD_STUDIO_SCHEMAS:
+        return list(_hcs.hair_card_studio_written_extra(operation))
     return []
 
 

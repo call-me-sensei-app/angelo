@@ -357,15 +357,31 @@ def _linked_action(owner):
             "in the Animation Layers panel)"), names=action.name)) from None
 
 
+def _plan_write_curves(owner, paths, curves):
+    """Read-only dry plan: return ``(writable_dict, theirs_list)`` without deleting any existing take curves."""
+    used = {shape: paths[shape] for shape in curves if shape in paths}
+    if not used:
+        return {}, []
+    from . import anim_channels
+    bag = anim_channels.bottom_channelbag(owner, ensure=False)
+    theirs = []
+    if bag is not None:
+        for shape, path in list(used.items()):
+            existing = bag.fcurves.find(path, index=0)
+            if existing is not None and not (existing.group is not None and existing.group.name == GROUP):
+                theirs.append(shape)
+                del used[shape]
+    return used, theirs
+
+
 def _write_curves(owner, id_type, paths, curves, name):
     """(shapes keyed, earlier take's curves replaced, shapes left to the person's own keys): a linear curve per shape
     the take has and ``paths`` names, added to the owner's current Action and slot when it has one, else to a new
-    Action ``name``. A take's curves are in the ``GROUP`` group, and a new take replaces the earlier take whole (its
-    curves on shapes this take lacks too: two performances never mix; v7 break-it review, N5); a path the person keyed
-    (any other curve) keeps their keys and is left out of the take, said (v5 break-it review, S1)."""
-    used = {shape: paths[shape] for shape in curves if shape in paths}
+    Action ``name``. Only replaces an earlier take once at least one incoming shape is writable (never deletes a
+    previous performance if all incoming channels conflict with artist keys)."""
+    used, theirs = _plan_write_curves(owner, paths, curves)
     if not used:
-        return 0, 0, []
+        return 0, 0, theirs
     animation = owner.animation_data or owner.animation_data_create()
     action = animation.action
     if action is None:
@@ -380,13 +396,7 @@ def _write_curves(owner, id_type, paths, curves, name):
     earlier = [curve for curve in bag.fcurves if curve.group is not None and curve.group.name == GROUP]
     for curve in earlier:
         bag.fcurves.remove(curve)
-    replaced, theirs = len(earlier), []
-    for shape, path in list(used.items()):
-        if bag.fcurves.find(path, index=0) is not None:
-            theirs.append(shape)   # The person's own keys on this shape: theirs, never replaced by a take.
-            del used[shape]
-    if not used:
-        return 0, replaced, theirs
+    replaced = len(earlier)
     # After the removals: Blender deletes a group whose last curve goes, so it is looked up (or made) only now.
     group = next((g for g in bag.groups if g.name == GROUP), None) or bag.groups.new(GROUP)
     for shape, path in used.items():
@@ -414,8 +424,18 @@ class ANGELO_OT_face_capture(bpy.types.Operator, ImportHelper):
                                   description="Rows per second when the take does not say; 0 reads it")
     smoothing: bpy.props.FloatProperty(name="Smoothing", default=0.02, min=0.0, max=1.0, unit="TIME_ABSOLUTE",
                                        description="Seconds of smoothing (no lag): steadies tracking jitter")
-    strength: bpy.props.FloatProperty(name="Strength", default=1.0, min=0.0, max=4.0,
-                                      description="Every shape's value scaled by this (clamped to 0..1)")
+    smoothing_mode: bpy.props.EnumProperty(
+        name="Smoothing Mode",
+        items=(
+            ("ADAPTIVE", "Adaptive (Blink-Safe)", "Zero-phase region-adaptive smoothing that keeps fast blinks and speech crisp"),
+            ("GAUSSIAN", "Uniform Gaussian", "Uniform zero-phase Gaussian smoothing across all channels"),
+            ("NONE", "None", "Keep raw sampled values without temporal smoothing"),
+        ),
+        default="ADAPTIVE",
+        description="Temporal smoothing strategy applied to imported facial capture curves",
+    )
+    strength: bpy.props.FloatProperty(name="Expression Scale", default=1.0, min=0.0, max=4.0,
+                                      description="Multiplier on every imported expression weight (clamped to 0..1; not smoothing strength)")
 
     @classmethod
     def poll(cls, context):
@@ -437,7 +457,7 @@ class ANGELO_OT_face_capture(bpy.types.Operator, ImportHelper):
             scene = context.scene
             fps = scene.render.fps / scene.render.fps_base
             strength = {shape: self.strength for shape in take.values}
-            curves = capture.curves(take, fps, self.start_frame, self.smoothing, strength)
+            curves = capture.curves(take, fps, self.start_frame, self.smoothing, strength, smoothing_mode=self.smoothing_mode)
         except (OSError, UnicodeDecodeError, MemoryError, capture.CaptureError) as error:
             self.report({"ERROR"}, error_message(error))
             return {"CANCELLED"}
@@ -450,6 +470,15 @@ class ANGELO_OT_face_capture(bpy.types.Operator, ImportHelper):
             fb.check_writable(targets + [owner for owner, kind, _ in owners.values() if kind == "OBJECT"])
             for owner, _kind, _paths_ in owners.values():
                 _linked_action(owner)
+            # Preflight writable channels across ALL owners before deleting any earlier take curves
+            plans = [_plan_write_curves(owner, paths, curves) for owner, _kind, paths in owners.values()]
+            if not any(writable for writable, _theirs in plans):
+                theirs_all = sorted({s for _w, th in plans for s in th})
+                if theirs_all:
+                    self.report({"ERROR"}, kept_message(theirs_all))
+                else:
+                    self.report({"ERROR"}, iface_("None of the chosen faces has shape keys the take names"))
+                return {"CANCELLED"}
             results = [_write_curves(owner, kind, paths, curves, title) for owner, kind, paths in owners.values()]
         except (fb.FaceError, capture.CaptureError) as error:
             self.report({"ERROR"}, error_message(error))

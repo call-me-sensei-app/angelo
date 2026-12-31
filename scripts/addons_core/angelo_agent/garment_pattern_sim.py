@@ -8,11 +8,8 @@ import numpy as np
 from . import mesh_buffers
 from .cloth_fabric_kes import PANEL_FABRICS_PROP, read_panel_fabrics
 from .deformable_ortho_cloth import (
-    apply_seam_puckering,
-    build_per_panel_cloth_buffers,
-    compute_uv_triangle_rest_data,
-    configure_session_aniso,
-    extract_metric_uv_verts,
+    apply_seam_puckering, build_per_panel_cloth_buffers, compute_uv_triangle_rest_data,
+    configure_session_aniso, extract_metric_uv_verts, merge_coupled_panel_buffers,
 )
 from .deformable_solver_colliders import _extract_evaluated_colliders, _make_evaluated_collider_query
 from .deformable_solver_core import DeformableSimSession
@@ -28,7 +25,7 @@ from .garment_studio_helpers import read_fastener_pairs, remap_garment_meta_afte
 from .garment_studio_spec import ATTR_PANEL_ID, PATTERN_META_PROP
 
 
-def apply_mesh_panel_fabrics_to_session(sess, obj, *, fallback_preset="COTTON_POPLIN", vert_offset=0, tri_offset=0):
+def apply_mesh_panel_fabrics_to_session(sess, obj, *, fallback_preset="COTTON_POPLIN", vert_offset=0, tri_offset=0, stitch_offset=0):
     """Apply per-panel KES fabrics, metric UVs, GSM mass, directional hinges & puckering from ``obj`` to ``sess``."""
     mesh = getattr(obj, "data", None)
     if mesh is None or PANEL_FABRICS_PROP not in mesh or len(sess.tris) == 0:
@@ -46,20 +43,21 @@ def apply_mesh_panel_fabrics_to_session(sess, obj, *, fallback_preset="COTTON_PO
     mesh.calc_loop_triangles()
     n_obj_tris = len(mesh.loop_triangles)
     tri_pids = np.zeros(len(sess.tris), dtype=np.int32)
+    end_t = min(len(sess.tris), tri_offset + n_obj_tris)
     pid_attr = mesh.attributes.get(ATTR_PANEL_ID)
     if pid_attr is not None and len(pid_attr.data) == len(mesh.polygons):
         p_ids = np.empty(len(mesh.polygons), dtype=np.int32)
         pid_attr.data.foreach_get("value", p_ids)
         obj_pids = np.array([p_ids[lt.polygon_index] for lt in mesh.loop_triangles], dtype=np.int32)
-        end_t = min(len(sess.tris), tri_offset + n_obj_tris)
         tri_pids[tri_offset:end_t] = obj_pids[:end_t - tri_offset]
 
+    end_v = min(len(sess.pos), vert_offset + len(mesh.vertices))
     uvs_obj = extract_metric_uv_verts(mesh)
     uvs = None
     if uvs_obj is not None:
         uvs = np.zeros((len(sess.pos), 2), dtype=np.float64)
-        end_v = min(len(sess.pos), vert_offset + len(uvs_obj))
-        uvs[vert_offset:end_v] = uvs_obj[:end_v - vert_offset]
+        ev = min(len(sess.pos), vert_offset + len(uvs_obj))
+        uvs[vert_offset:ev] = uvs_obj[:ev - vert_offset]
 
     grain_angles = meta.get("grain_angles_deg") or {}
     if not grain_angles and "angelo_pattern_graph" in mesh:
@@ -86,14 +84,11 @@ def apply_mesh_panel_fabrics_to_session(sess, obj, *, fallback_preset="COTTON_PO
                     c_uv = uv_shrunk[p_verts].mean(axis=0)
                     uv_shrunk[p_verts] = c_uv[None, :] + (uv_shrunk[p_verts] - c_uv[None, :]) * shr
     dm_inv, areas = compute_uv_triangle_rest_data(sess.rest_pos, sess.tris, uv_shrunk, grain_angles, tri_pids)
-    sess._tri_dm_inv, sess._tri_area = dm_inv, areas
-    sess._base_tri_dm_inv, sess._base_tri_area = dm_inv.copy(), areas.copy()
-
-    if buf["vert_mass_kg"] is not None:
-        sess.set_vertex_mass(buf["vert_mass_kg"])
-    if uv_shrunk is not None and len(sess.edges):
-        sess.rest_lens = np.maximum(np.linalg.norm(uv_shrunk[sess.edges[:, 1]] - uv_shrunk[sess.edges[:, 0]], axis=1), 1e-5)
-        sess._base_rest_lens = sess.rest_lens.copy()
+    dm_inv, areas, tri_o, s_rest, s_scale = merge_coupled_panel_buffers(
+        sess, dm_inv=dm_inv, areas=areas, vert_mass=buf["vert_mass_kg"], uv_shrunk=uv_shrunk,
+        tri_ortho=buf["tri_ortho"], meta=meta, vert_offset=vert_offset, end_v=end_v,
+        tri_offset=tri_offset, end_t=end_t, stitch_offset=stitch_offset, strain_limit=buf["strain_limit"],
+    )
     puck_map = dict(buf["panel_puckering"])
     for k, v in (meta.get("vert_puckering") or {}).items():
         vi = int(k) + vert_offset
@@ -111,17 +106,7 @@ def apply_mesh_panel_fabrics_to_session(sess, obj, *, fallback_preset="COTTON_PO
             tri_dm_inv=dm_inv, tri_area=areas, hinge_rest=new_h_rest, hinge_weight=new_h_wt,
             edge_rest_len=sess.rest_lens.astype(np.float32) if len(sess.edges) else None,
         )
-    s_rest = np.asarray(meta["stitch_rest"], dtype=np.float32) if meta.get("stitch_rest") else None
-    s_scale = np.asarray(meta["stitch_scale"], dtype=np.float32) if meta.get("stitch_scale") else None
-    if s_rest is not None and len(s_rest) != len(sess.stitches):
-        s_rest = None
-    if s_scale is not None and len(s_scale) != len(sess.stitches):
-        s_scale = None
-    if sess.strain_limit <= 0.0:
-        sess.strain_limit = float(buf["strain_limit"])
-    configure_session_aniso(
-        sess, tri_ortho=buf["tri_ortho"], stitch_rest=s_rest, stitch_scale=s_scale, bend_nonlinear=buf["bend_nonlinear"],
-    )
+    configure_session_aniso(sess, tri_ortho=tri_o, stitch_rest=s_rest, stitch_scale=s_scale, bend_nonlinear=buf["bend_nonlinear"])
     return True
 
 
@@ -175,8 +160,10 @@ def build_pattern_sim_session(
                         c_uv = uv_shrunk[p_verts].mean(axis=0)
                         uv_shrunk[p_verts] = c_uv[None, :] + (uv_shrunk[p_verts] - c_uv[None, :]) * shr
 
+    from .garment_darts import normalize_seam_pair_entry
     stitches_raw = meta.get("sim_stitches") or meta.get("seam_pairs") or ()
-    stitches = np.asarray(stitches_raw, dtype=np.int32).reshape(-1, 2) if stitches_raw else np.zeros((0, 2), dtype=np.int32)
+    stitches_norm = [n[:2] for p in stitches_raw for n in (normalize_seam_pair_entry(p),) if n is not None]
+    stitches = np.asarray(stitches_norm, dtype=np.int32).reshape(-1, 2) if stitches_norm else np.zeros((0, 2), dtype=np.int32)
     weld_raw, weld_ids = (([], []) if meta.get("seams_welded") else filter_weldable_seam_pairs(meta, extra_fasteners=read_fastener_pairs(garment_obj)))
     weld_stitches = np.asarray(weld_raw, dtype=np.int32).reshape(-1, 2) if weld_raw else np.zeros((0, 2), dtype=np.int32)
     s_rest = np.asarray(meta["stitch_rest"], dtype=np.float32) if meta.get("stitch_rest") else None

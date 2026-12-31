@@ -113,7 +113,7 @@ PY
 "$BISON" -d -p osl -o "$BUILD/comp/oslgram.cpp" "$OSL_SRC/src/liboslcomp/oslgram.y"
 /usr/bin/flex --prefix=osl -o "$BUILD/comp/osllex.cpp" "$OSL_SRC/src/liboslcomp/osllex.l"
 
-# Provide a sanitized copy of OSL/oslversion.h without any upstream builder /Users/... path.
+# Provide a sanitized copy of OSL/oslversion.h without any upstream builder home path.
 mkdir -p "$BUILD/include/OSL"
 sed 's|#define OSL_SHADER_INSTALL_DIR ".*"|#define OSL_SHADER_INSTALL_DIR ""|' \
   "$LIB53/osl/include/OSL/oslversion.h" > "$BUILD/include/OSL/oslversion.h"

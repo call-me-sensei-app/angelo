@@ -208,6 +208,15 @@ def find_gpu_sim_library():
         exe_dir.parent / "Resources" / "lib" / fname, exe_dir.parent / "lib" / fname,
         exe_dir.parent / "blender.shared" / fname,
     ])
+    # Bundled Python layouts: <app>/Contents/Resources/<ver>/python/bin/python3.x (macOS) or
+    # <app>/<ver>/python/bin/python3.x (Linux/Windows).
+    for up in (2, 3):
+        if len(exe_dir.parents) > up:
+            anc = exe_dir.parents[up]
+            candidates.extend([
+                anc / fname, anc / "lib" / fname, anc / "blender.shared" / fname,
+                anc / "Resources" / "lib" / fname,
+            ])
     if not _is_release_install():
         env_p = os.environ.get("ANGELO_GPU_SIM_LIB", "").strip()
         if env_p and Path(env_p).is_file():

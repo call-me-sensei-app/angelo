@@ -172,10 +172,10 @@ def draw_chip(view, state, controller, x, y, width, height=40):
             continue
         right -= pill + 6
         if compact:
-            view.shape(right, pill_y, pill, pill_h, ui_tokens.TEAL_SOFT, pill_h / 2)
+            view.shape(right, pill_y, pill, pill_h, ui_tokens.RAISED, pill_h / 2)
             view.text(label, right + 8, pill_y + max(2, (pill_h - 11) / 2 + 1), 11, ui_tokens.TEAL)
         else:
-            _pill(view, right, y + 9, label, ui_tokens.TEAL_SOFT, ui_tokens.TEAL)
+            _pill(view, right, y + 9, label, ui_tokens.RAISED, ui_tokens.TEAL)
         state["hits"].append(((right, pill_y, pill, pill_h), "goal_action", action))
     text_width = max(8, right - text_x - 6)
     if compact:
@@ -321,7 +321,7 @@ def _draw_block(view, state, kind, data, left, inner, top, bottom):
         seg_w = min(inner, ui_kit_controls.segmented_width(view, 1.0, segments))
         rect = (left, bottom + 2, seg_w, 26)
         ui_kit_controls.draw_segmented(view, rect, 1.0, None, segments, selected, "popup_goal_set")
-        for hit_rect, action, value in ui_kit_controls.segmented_hits(rect, segments, "popup_goal_set"):
+        for hit_rect, action, value in ui_kit_controls.segmented_hits(rect, segments, "popup_goal_set", view, 1.0):
             state["popup_hits"].append((hit_rect, action, (field, value)))
     elif kind == "round":
         view.text(view.elide(data, inner, 11), left, bottom + 5, 11, view.MUTED)
@@ -331,7 +331,7 @@ def _draw_block(view, state, kind, data, left, inner, top, bottom):
             width = view.measure(label, 12) + 24
             primary = index == 0 and action in ("start", "resume")
             view.shape(x, bottom + 6, width, 28, ui_tokens.TEAL if primary else view.LINE, 14)
-            view.text(label, x + 12, bottom + 15, 12, view.BG if primary else view.TEXT)
+            view.text(label, x + 12, bottom + 15, 12, ui_tokens.INK if primary else view.TEXT)
             state["popup_hits"].append(((x, bottom + 6, width, 28), "popup_goal_act", action))
             x += width + 8
 

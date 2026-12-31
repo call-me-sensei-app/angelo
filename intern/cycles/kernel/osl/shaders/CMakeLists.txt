@@ -7,6 +7,11 @@
 set(SRC_OSL
   node_add_closure.osl
   node_ambient_occlusion.osl
+  node_angelo_cloth_texture.osl
+  node_angelo_earth_texture.osl
+  node_angelo_scratches_texture.osl
+  node_angelo_snow_texture.osl
+  node_angelo_solid_texture.osl
   node_attribute.osl
   node_background.osl
   node_bevel.osl

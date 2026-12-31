@@ -42,6 +42,8 @@ AUDIT_RUN_BTN = n_("Run 5-View Audit")
 AUDIT_CLEAR_BTN = n_("Clear Gap Overlay")
 REF_LOAD_BTN = n_("Load Ref Images")
 AUDIT_SHEET_BTN = n_("Audit Sheet")
+DIAG_TURNAROUND_BTN = n_("Turnaround PNG")
+DIAG_SILHOUETTE_BTN = n_("Silhouette PNG")
 HAIR_LAYER_LABEL = n_("Hair Sculpt Layer View")
 HAIR_SOLO_BTN = n_("Solo Layer")
 HAIR_EXPLODE_BTN = n_("Explode Layers")
@@ -106,6 +108,7 @@ class CharPrecisionCard(kit.BaseCard):
     scene_actions = frozenset({
         "retopo_draw", "set_flow", "flow_connect", "smart_extrude", "capture_rbf",
         "run_audit", "clear_audit", "load_ref_images", "export_audit_sheet",
+        "capture_turnaround_png", "capture_silhouette_png",
         "solo_hair_layer", "explode_hair_layers", "show_all_hair_layers", "polish_hair_layers",
     })
 
@@ -285,6 +288,11 @@ class CharPrecisionCard(kit.BaseCard):
                 ("run_audit", None, iface_(AUDIT_RUN_BTN), "secondary", state.has_mesh),
                 ("export_audit_sheet", None, iface_(AUDIT_SHEET_BTN), "secondary", state.has_mesh),
                 ("clear_audit", None, iface_(AUDIT_CLEAR_BTN), "secondary", state.overlay_active),
+            ], align="left", height=28)
+            b.gap(4)
+            b.buttons([
+                ("capture_turnaround_png", None, iface_(DIAG_TURNAROUND_BTN), "secondary", True),
+                ("capture_silhouette_png", None, iface_(DIAG_SILHOUETTE_BTN), "secondary", True),
             ], align="left", height=28)
 
         b.gap(8)

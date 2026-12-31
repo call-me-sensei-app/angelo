@@ -487,6 +487,7 @@ class CanvasTimerLifecycleTests(unittest.TestCase):
                      "composer_ime": SimpleNamespace(clear=Mock()),   # Module state another test may leave.
                      "_input_generation": 0, "_views": {}, "_modals": set(), "_scroll": {},
                      "_shape_batches": {"a closed window": object()},   # The draw's GPU batch cache (Wave 2.5).
+                     "_stroke_batches": {"a closed window": object()},
                      "reload_fonts": Mock(), "draw": Mock(), "wrap": SimpleNamespace(cache_clear=Mock()),
                      "ANGELO_OT_chat_input": SimpleNamespace(bl_idname="angelo.chat_input"),
                      "gpu": SimpleNamespace(shader=SimpleNamespace(from_builtin=Mock()))}
@@ -507,11 +508,15 @@ class CanvasTimerLifecycleTests(unittest.TestCase):
             timers.clear()
             timers.update({fn: options for fn, options in timers_copy.items() if options.get("persistent", False)})
             self.assertIn(callback, timers)
+            self.assertEqual(callback(), 1.0)
+            namespace["_views"][1] = {"focused": True}
             self.assertEqual(callback(), .1)
-            prepare.assert_called_once_with()
-            marble.poll.assert_called_once_with()
+            namespace["_views"].clear()
+            self.assertEqual(prepare.call_count, 2)
+            self.assertEqual(marble.poll.call_count, 2)
             namespace["unregister"]()
             self.assertEqual(namespace["_shape_batches"], {}, "no GPU batch outlives the add-on")
+            self.assertEqual(namespace["_stroke_batches"], {}, "no stroke batch outlives the add-on")
             namespace["composer_input"].forget.assert_called_once_with()
             marble.stop.assert_called_once_with()
             self.assertNotIn(callback, timers)
@@ -519,6 +524,147 @@ class CanvasTimerLifecycleTests(unittest.TestCase):
             self.assertEqual(chat_selection._keymaps, [])
             bpy.utils.unregister_class.assert_called_once_with(namespace["ANGELO_OT_chat_input"])
             console.draw_handler_remove.assert_called_once_with("draw-handler", "WINDOW")
+
+
+class ComposerCaretBlinkTests(unittest.TestCase):
+    def setUp(self):
+        from angelo_agent import chat_composer
+        self.composer = chat_composer
+        self.composer.reset_caret_blink()
+        self.addCleanup(self.composer.reset_caret_blink)
+
+    def _window_manager(self, area_uid=11):
+        region = SimpleNamespace(type="WINDOW", tag_redraw=Mock())
+        header = SimpleNamespace(type="HEADER", tag_redraw=Mock())
+        area = SimpleNamespace(session_uid=area_uid, regions=[header, region])
+        window = SimpleNamespace(screen=SimpleNamespace(areas=[area]))
+        return SimpleNamespace(windows=[window]), region, header
+
+    def test_caret_blink_invalidates_only_on_phase_flips_and_stays_idle_without_active_caret(self):
+        manager, region, header = self._window_manager(11)
+        # Idle views (empty, unfocused, hidden, popover open, or scrolled/compact caret_active=False) do not tick.
+        for views in ({}, {11: {"focused": False}}, {11: {"focused": True, "composer_hidden": True}},
+                      {11: {"focused": True, "popover": "model"}}, {11: {"focused": True, "caret_active": False}}):
+            self.assertIsNone(self.composer.caret_blink_interval(manager, views))
+        self.assertEqual(region.tag_redraw.call_count, 0)
+
+        active = {11: {"focused": True, "caret_active": True}}
+        now = [10.1]
+        with patch.object(self.composer.time, "monotonic", side_effect=lambda: now[0]):
+            self.assertEqual(self.composer.caret_blink_interval(manager, active), 0.1)
+            self.assertEqual(region.tag_redraw.call_count, 1)
+            # Same half-second phase (10.1 -> 10.4): keeps 0.1s cadence without redundant redraws.
+            now[0] = 10.4
+            self.assertEqual(self.composer.caret_blink_interval(manager, active), 0.1)
+            self.assertEqual(region.tag_redraw.call_count, 1)
+            # Half-second flip (10.6): tags WINDOW redraw once, never HEADER.
+            now[0] = 10.6
+            self.assertEqual(self.composer.caret_blink_interval(manager, active), 0.1)
+            self.assertEqual(region.tag_redraw.call_count, 2)
+            self.assertEqual(header.tag_redraw.call_count, 0)
+            # Next flip (11.1): tags redraw again.
+            now[0] = 11.1
+            self.assertEqual(self.composer.caret_blink_interval(manager, active), 0.1)
+            self.assertEqual(region.tag_redraw.call_count, 3)
+            # Reset clears stored phase so the next call invalidates immediately.
+            self.composer.reset_caret_blink()
+            self.assertEqual(self.composer.caret_blink_interval(manager, active), 0.1)
+            self.assertEqual(region.tag_redraw.call_count, 4)
+
+    def test_touch_caret_shows_during_off_half_and_wakes_idle_timer(self):
+        manager, region, _header = self._window_manager(11)
+        state = {"focused": True, "caret_active": True}
+        now = [10.7]
+        callback = Mock()
+        timers = SimpleNamespace(is_registered=Mock(return_value=True), unregister=Mock(), register=Mock())
+        fake_bpy = SimpleNamespace(app=SimpleNamespace(timers=timers))
+        fake_view = SimpleNamespace(animate_popovers=callback)
+        with patch.object(self.composer.time, "monotonic", side_effect=lambda: now[0]), \
+                patch.dict(sys.modules, {"bpy": fake_bpy, "angelo_agent.chat_view": fake_view}):
+            self.assertFalse(self.composer.caret_visible(state))
+            self.assertIsNone(self.composer.caret_blink_interval(manager, {}))
+            self.composer.touch_caret(state)
+            self.assertTrue(self.composer.caret_visible(state), "immediately visible after input/focus even at .7s")
+            timers.unregister.assert_called_once_with(callback)
+            timers.register.assert_called_once_with(callback, first_interval=0.1, persistent=True)
+            # Second touch while active does not churn the timer registry.
+            now[0] = 10.9
+            self.composer.touch_caret(state)
+            self.assertEqual(timers.register.call_count, 1)
+            self.assertTrue(self.composer.caret_visible(state))
+            now[0] = 11.35
+            self.assertTrue(self.composer.caret_visible(state))
+            now[0] = 11.45
+            self.assertFalse(self.composer.caret_visible(state), "blinks off 0.5 s after the last edit")
+            now[0] = 11.95
+            self.assertTrue(self.composer.caret_visible(state), "blinks back on 1.0 s after the last edit")
+
+    def test_per_view_anchors_and_hitch_recovery(self):
+        reg_a = SimpleNamespace(type="WINDOW", tag_redraw=Mock())
+        reg_b = SimpleNamespace(type="WINDOW", tag_redraw=Mock())
+        area_a = SimpleNamespace(session_uid=11, regions=[reg_a])
+        area_b = SimpleNamespace(session_uid=12, regions=[reg_b])
+        manager = SimpleNamespace(windows=[SimpleNamespace(screen=SimpleNamespace(areas=[area_a, area_b]))])
+        views = {11: {"focused": True, "caret_active": True}, 12: {"focused": True, "caret_active": True}}
+        now = [10.0]
+        with patch.object(self.composer.time, "monotonic", side_effect=lambda: now[0]):
+            self.composer.touch_caret(views[11])
+            now[0] = 10.25
+            self.composer.touch_caret(views[12])
+            self.composer.caret_blink_interval(manager, views)
+            self.assertEqual((reg_a.tag_redraw.call_count, reg_b.tag_redraw.call_count), (1, 1))
+            # At 10.55 view 11 flips OFF while view 12 (anchored at 10.25) is still ON.
+            now[0] = 10.55
+            self.composer.caret_blink_interval(manager, views)
+            self.assertEqual((reg_a.tag_redraw.call_count, reg_b.tag_redraw.call_count), (2, 1))
+            # Simulate a delayed draw recording the wrong phase: next tick immediately recovers.
+            views[12]["_caret_blink_token"] = (self.composer._caret_state[0], False)
+            self.composer.caret_blink_interval(manager, views)
+            self.assertEqual((reg_a.tag_redraw.call_count, reg_b.tag_redraw.call_count), (2, 2))
+
+    def test_marble_frames_replays_caret_live_without_counting_as_visible_marble_mark(self):
+        import importlib
+        placed = []
+        fake_marble = SimpleNamespace(
+            placing=[placed],
+            paint=lambda state, painter, *, mark=True: placed.append({"state": state, "paint": painter, "mark": mark}),
+        )
+        drawn = []
+        fake_view = SimpleNamespace(shape=lambda *args: drawn.append(args))
+        state = {"focused": True, "caret_active": True}
+        now = [10.1]
+        with patch.object(self.composer.time, "monotonic", side_effect=lambda: now[0]), \
+                patch.dict(sys.modules, {"bpy": SimpleNamespace(), "angelo_agent.marble_draw": fake_marble}), \
+                patch.object(sys.modules["angelo_agent"], "marble_draw", fake_marble, create=True):
+            marble_frames = importlib.import_module("angelo_agent.marble_frames")
+            with patch.dict(marble_frames._kept, {11: {"places": placed}}, clear=True):
+                self.composer._paint_caret(fake_view, state, 40.0, 80.0, 22)
+                self.assertEqual(drawn, [], "caret is deferred to replay rather than baked into the offscreen texture")
+                self.assertEqual(len(placed), 1)
+                self.assertFalse(placed[0]["mark"])
+                self.assertFalse(marble_frames.visible(), "caret overlay must not unpause marble_host when marks are offscreen")
+                placed[0]["paint"](now[0])
+                self.assertEqual(len(drawn), 1, "replayed visible on ON phase")
+                now[0] = 10.6
+                placed[0]["paint"](now[0])
+                self.assertEqual(len(drawn), 1, "replayed hidden on OFF phase")
+                now[0] = 11.1
+                placed[0]["paint"](now[0])
+                self.assertEqual(len(drawn), 2, "replayed visible again on next ON phase")
+                placed.append({"kind": "hero", "mark": True})
+                self.assertTrue(marble_frames.visible(), "a real marble mark still reports visible")
+                region = SimpleNamespace(type="WINDOW", tag_redraw=Mock())
+                area = SimpleNamespace(session_uid=11, regions=[region])
+                manager = SimpleNamespace(windows=[SimpleNamespace(screen=SimpleNamespace(areas=[area]))])
+                marble_frames._requested.clear()
+                now[0] = 11.6
+                self.composer.caret_blink_interval(manager, {11: state})
+                self.assertIn(11, marble_frames._requested, "caret flip reuses the kept marble frame instead of a full draw")
+                marble_frames._requested.clear()
+                with patch.object(marble_frames, "bypass", True):
+                    now[0] = 12.1
+                    self.composer.caret_blink_interval(manager, {11: state})
+                    self.assertNotIn(11, marble_frames._requested, "bypassed marble frames are not requested")
 
 
 if __name__ == "__main__":

@@ -124,7 +124,7 @@ class LightEditor:
             b.paragraph(iface_(SAMPLES), 12.5, x=b.pad + 2 * b.s)
             b.y += 4 * b.s
             b.segmented("light_samples", [(str(n), str(n)) for n in SAMPLE_CHOICES], str(self.samples))
-            b.paragraph(iface_(SAMPLES_WHY), 11.5, x=b.pad + 2 * b.s, width=b.inner - 2 * b.s)
+            b.caption(iface_(SAMPLES_WHY), 11.5, x=b.pad + 2 * b.s, width=b.inner - 2 * b.s)
         b.gap(10)
         b.paragraph(iface_(NODE), 12.5, x=b.pad + 2 * b.s)
         b.y += 4 * b.s

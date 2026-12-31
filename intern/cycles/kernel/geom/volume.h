@@ -31,13 +31,14 @@ ccl_device_inline Float3Type volume_normalized_position(KernelGlobals kg,
                                                         const ccl_private ShaderData *sd,
                                                         Float3Type P)
 {
-  const AttributeDescriptor desc = find_attribute(kg, sd, ATTR_STD_GENERATED_TRANSFORM);
-
   object_inverse_position_transform_if_object(kg, sd, &P);
 
-  if (is_attribute_found(desc)) {
-    const Transform tfm = primitive_attribute_matrix(kg, desc);
-    P = transform_point(&tfm, P);
+  if (sd->object != OBJECT_NONE) {
+    const int gen_tfm_offset = kernel_data_fetch(objects, sd->object).generated_transform_offset;
+    if (gen_tfm_offset != ATTR_STD_NOT_FOUND) {
+      const Transform tfm = attribute_data_fetch<Transform>(kg, ATTR_ELEMENT_MESH, gen_tfm_offset);
+      P = transform_point(&tfm, P);
+    }
   }
 
   return P;

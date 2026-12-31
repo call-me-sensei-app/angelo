@@ -208,10 +208,10 @@ class MotionCard(kit.BaseCard):
         for licence in motion_models.pack_licences(self.pack):
             b.checkbox("accept", licence.id, iface_(self.T.ACCEPT, licence=licence.title), bool(self.accepted.get(
                 licence.id)), whole=True)   # Accepting a licence: only wholly in view (disclosure_gate, 2.2.0).
-            b.paragraph(iface_(licence.summary), 12, kit.MUTED, x=b.pad + 30 * b.s, width=b.inner - 30 * b.s)
+            b.caption(iface_(licence.summary), 12, x=b.pad + 30 * b.s, width=b.inner - 30 * b.s)
             b.covers("accept", licence.id)   # Its terms summary in view with it, or no acceptance (disclosure_gate).
             b.buttons([("read", licence.id, iface_(self.T.READ), "ghost", True)], align="left", size=12.5, height=28)
-            b.gap(6)
+            b.gap(14)   # Read belongs to the licence above it.
         for licence in motion_models.pack_licences(self.pack):   # "Built with Meta Llama 3" where a licence asks:
             if licence.attribution:                              # the licence's own words, never translated.
                 b.paragraph(licence.attribution, 12, kit.MUTED)

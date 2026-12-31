@@ -52,11 +52,14 @@ def _signed_angle(a, b, normal):
 def driven(obj, names):
     """The bones in ``names`` with a constraint or driver that is not Angelo's (``add_ik_controls`` and Pose Body
     check them: the rig's own controls drive them)."""
-    from . import rig_twist_pose   # Its posing twist limit only holds a turn: the bone still takes IK.
+    from . import ik_soft, rig_twist_pose   # Its posing twist limit only holds a turn: the bone still takes IK.
     posing = rig_twist_pose.owned(obj)
     ours_twist = [c for _pb, c in posing]
     own_ik_paths = {c.path_from_id() for c in own_constraints(obj, tips=True)}
-    own_driver_paths = {c.path_from_id(prop) for c in ours_twist for prop, _, _, _ in rig_twist_pose.DRIVEN}
+    own_driver_paths = (
+        {c.path_from_id(prop) for c in ours_twist for prop, _, _, _ in rig_twist_pose.DRIVEN}
+        | ik_soft.soft_ik_driver_paths(obj)
+    )
     out = [
         n for n in names
         if any(
@@ -168,8 +171,14 @@ def own_constraints(obj, tips=True):
             out.append(c)
         if not tips or made[2] not in pb:
             continue
+        from . import ik_soft
+        soft_info = ik_soft.resolve_soft_ik(obj, limb)
+        valid_subtargets = {limb["effector"]}
+        if soft_info is not None:
+            valid_subtargets.add(soft_info["target"])
+            out.extend(soft_info["constraints"])
         c = pb[made[2]].constraints.get(_IK_CON)
-        if c is not None and c.type == 'IK' and c.target == obj and c.subtarget == limb["effector"] and \
+        if c is not None and c.type == 'IK' and c.target == obj and c.subtarget in valid_subtargets and \
                 c.pole_target == (obj if limb["pole"] else None) and c.pole_subtarget == (limb["pole"] or ""):
             out.append(c)
     return out
@@ -221,6 +230,8 @@ def _limb_bend_dir(limb, pose):
 
 
 def _remove(obj, ends=None):
+    from . import ik_soft
+    ik_soft.remove_soft_ik(obj, ends=ends)
     target_ends = set(ends) if ends is not None else None
     own_paths = {c.path_from_id() for c in own_constraints(obj, tips=True)}
     if target_ends is None:
@@ -393,8 +404,14 @@ def _calibrate_poles(obj, limbs_made):
     obj.hide_set(False)
     view_layer = bpy.context.view_layer
     pb = obj.pose.bones
+    from . import ik_soft
     saved = {eff: (pb[eff].location.copy(), pb[eff].rotation_quaternion.copy(), pb[eff].rotation_euler.copy())
              for eff, _, _ in limbs_made}
+    saved_soft = {}
+    for eff, _, _ in limbs_made:
+        if ik_soft.PROP_STRENGTH in pb[eff]:
+            saved_soft[eff] = float(pb[eff][ik_soft.PROP_STRENGTH])
+            pb[eff][ik_soft.PROP_STRENGTH] = 0.0
     try:
         view_layer.update()
         for eff, _, (m_upper, _, m_tip) in limbs_made:
@@ -420,6 +437,8 @@ def _calibrate_poles(obj, limbs_made):
             if abs(second[eff]) > 0.5 * abs(first[eff]):   # The solver turns the other way: undo and go back.
                 ik.pole_angle = _wrap(ik.pole_angle - 2.0 * first[eff])
     finally:
+        for eff, val in saved_soft.items():
+            pb[eff][ik_soft.PROP_STRENGTH] = val
         for eff, (location, quaternion, euler) in saved.items():
             pb[eff].location, pb[eff].rotation_quaternion, pb[eff].rotation_euler = location, quaternion, euler
         obj.hide_set(hidden)

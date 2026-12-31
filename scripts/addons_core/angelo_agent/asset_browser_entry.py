@@ -99,35 +99,36 @@ def _draw(region_type):
     if area is None or region is None or not is_asset_browser(area.spaces.active):
         return
     import gpu
-    from . import chat_view
+    from . import chat_view, ui_tokens
     scale = chat_view.ui_scale()
     saved = chat_view._scale
     chat_view._scale = 1.0   # Region pixels.
     try:
-        hits = []
-        if region_type == 'HEADER':
-            labels = header_labels(region.width, scale, area.spaces.active) or []
-            widths = pill_widths(labels, scale)
-            right = blender_spans(area.spaces.active)[2] if labels else 0
-            x = region.width - right - PAD * scale - sum(widths) - GAP * scale * (len(widths) - 1)
-            # BUTTON_HEIGHT_SMALL is 28 units and a header 26: a pill that tall overhung the header by a unit at the
-            # top and bottom (rerun on 6ceaef365ff: "inside" false). It keeps a unit of the header above and below it.
-            h = min(H * scale, region.height - 2 * scale)
-            y = (region.height - h) / 2
-            look = _pointer.get(area.session_uid, {})
-            for (label, action, icon), width in zip(labels, widths):
-                rect = (x, y, width, h)
-                pill(rect, label, scale, icon, hover=look.get("hover") == action,
-                     pressed=look.get("pressed") == action)
-                hits.append((rect, action))
-                x += width + GAP * scale
-            _drawn.setdefault(area.session_uid, {})["labels"] = [label for label, _, _ in labels]
-        else:   # The list: an empty or no-results state when there is one, else nothing.
-            from . import asset_browser_states
-            hits = asset_browser_states.draw(area, region, area.spaces.active, scale)
-            _drawn.setdefault(area.session_uid, {})["state"] = (asset_browser_states.drawn.get(area.session_uid) or
-                                                                  {}).get("state")
-        _hits[(area.session_uid, region_type)] = hits
+        with ui_tokens.themed():
+            hits = []
+            if region_type == 'HEADER':
+                labels = header_labels(region.width, scale, area.spaces.active) or []
+                widths = pill_widths(labels, scale)
+                right = blender_spans(area.spaces.active)[2] if labels else 0
+                x = region.width - right - PAD * scale - sum(widths) - GAP * scale * (len(widths) - 1)
+                # BUTTON_HEIGHT_SMALL is 28 units and a header 26: a pill that tall overhung the header by a unit at the
+                # top and bottom (rerun on 6ceaef365ff: "inside" false). It keeps a unit of the header above and below it.
+                h = min(H * scale, region.height - 2 * scale)
+                y = (region.height - h) / 2
+                look = _pointer.get(area.session_uid, {})
+                for (label, action, icon), width in zip(labels, widths):
+                    rect = (x, y, width, h)
+                    pill(rect, label, scale, icon, hover=look.get("hover") == action,
+                         pressed=look.get("pressed") == action)
+                    hits.append((rect, action))
+                    x += width + GAP * scale
+                _drawn.setdefault(area.session_uid, {})["labels"] = [label for label, _, _ in labels]
+            else:   # The list: an empty or no-results state when there is one, else nothing.
+                from . import asset_browser_states
+                hits = asset_browser_states.draw(area, region, area.spaces.active, scale)
+                _drawn.setdefault(area.session_uid, {})["state"] = (asset_browser_states.drawn.get(area.session_uid) or
+                                                                      {}).get("state")
+            _hits[(area.session_uid, region_type)] = hits
     finally:
         chat_view._scale = saved
         gpu.state.blend_set('NONE')

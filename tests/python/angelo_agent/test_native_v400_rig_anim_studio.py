@@ -174,7 +174,7 @@ class RigAnimStudioMathAndContractTests(unittest.TestCase):
 
         card = apc.AnimatorPackCard(_Src())
         lo_default = card.layout(VIEW, 1280, 720, 1.0, kit.UiState())
-        self.assertLessEqual(lo_default.card[3], 535.0)
+        self.assertLessEqual(lo_default.card[3], 625.0)   # Kit rhythm (4.1.0): groups breathe; inside 720.
         card.select_target_tab("rig_sculpt")
         lo_open = card.layout(VIEW, 1280, 720, 1.0, kit.UiState())
         self.assertLessEqual(lo_open.card[3], 700.0)

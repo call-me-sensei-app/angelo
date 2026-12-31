@@ -212,6 +212,11 @@ void PathTrace::render_pipeline(RenderWork render_work)
     render_scheduler_.set_limit_samples_per_update(limit);
   }
 
+  if (denoiser_ && render_work.path_trace.num_samples > 0) {
+    denoiser_->warm_up_async(render_state_.effective_big_tile_params.width,
+                             render_state_.effective_big_tile_params.height);
+  }
+
   path_trace(render_work);
   if (render_cancel_.is_requested) {
     return;

@@ -270,7 +270,7 @@ CLASSES = (ANGELO_OT_learn_teach, ANGELO_OT_learn_coach, ANGELO_OT_learn)
 
 def register():
     global _folder
-    from . import chat_destinations
+    from . import chat_destinations, learn_lessons_runner
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     _folder = ""
@@ -282,11 +282,13 @@ def register():
     chat_menu = getattr(bpy.types, "ANGELO_MT_chat", None)
     if chat_menu is not None:
         chat_menu.append(_draw_chat_menu)
+    learn_lessons_runner.register()
 
 
 def unregister():
     global _folder
-    from . import chat_destinations, learn_card_draw, learn_resolver, learn_rows
+    from . import chat_destinations, learn_card_draw, learn_lessons_runner, learn_resolver, learn_rows
+    learn_lessons_runner.unregister()
     chat_menu = getattr(bpy.types, "ANGELO_MT_chat", None)
     if chat_menu is not None:
         chat_menu.remove(_draw_chat_menu)

@@ -440,38 +440,60 @@ def build_kimono_jacket_graph(m):
     }
 
 
-_NON_WELDABLE_KINDS = frozenset({"BUTTON", "BUTTONS", "ZIPPER", "PLACKET", "CLOSURE"})
+_NON_WELDABLE_KINDS = frozenset({"BUTTON", "BUTTONS", "ZIPPER", "PLACKET", "CLOSURE", "GATHER"})
+
+
+def normalize_seam_pair_entry(item, fallback_kind=""):
+    """Normalize list/tuple ``[a, b, ...]`` or dict ``{'a','b'}`` / ``{'button_vert','hole_vert'}`` -> ``(a, b, kind_upper)`` or None."""
+    if isinstance(item, dict):
+        if "a" in item and "b" in item:
+            a, b, dflt_k = int(item["a"]), int(item["b"]), fallback_kind
+        elif "button_vert" in item and "hole_vert" in item:
+            a, b, dflt_k = int(item["button_vert"]), int(item["hole_vert"]), "BUTTON"
+        else:
+            return None
+        return a, b, str(item.get("kind") or item.get("seam_kind") or dflt_k).upper()
+    if isinstance(item, (list, tuple)) and len(item) >= 2:
+        k = item[2].upper() if (len(item) >= 3 and isinstance(item[2], str)) else str(fallback_kind).upper()
+        return int(item[0]), int(item[1]), k
+    return None
 
 
 def filter_weldable_seam_pairs(meta, *, extra_fasteners=None):
-    """Return ``(weldable_pairs, weldable_ids)`` excluding all button, placket & zipper closure pairs."""
+    """Return ``(weldable_pairs, weldable_ids)`` excluding all button, placket, gather & zipper closure pairs."""
     if not isinstance(meta, dict): return [], []
     excluded = set()
     def _excl(a, b):
         ia, ib = int(a), int(b)
-        excluded.add((ia, ib) if ia < ib else (ib, ia))
-    for key in ("button_pairs", "zipper_pairs"):
+        if ia != ib: excluded.add((ia, ib) if ia < ib else (ib, ia))
+    for key in ("button_pairs", "zipper_pairs", "closure_pairs"):
         for item in meta.get(key) or ():
-            if isinstance(item, (list, tuple)) and len(item) >= 2: _excl(item[0], item[1])
-    for item in meta.get("closure_pairs") or ():
-        if isinstance(item, dict) and "a" in item and "b" in item: _excl(item["a"], item["b"])
-        elif isinstance(item, (list, tuple)) and len(item) >= 2: _excl(item[0], item[1])
+            norm = normalize_seam_pair_entry(item)
+            if norm is not None: _excl(norm[0], norm[1])
     for item in extra_fasteners or ():
-        if isinstance(item, dict) and "button_vert" in item and "hole_vert" in item: _excl(item["button_vert"], item["hole_vert"])
-    for pair, kind in zip(meta.get("sim_stitches") or (), meta.get("stitch_kinds") or ()):
-        if str(kind).upper() in _NON_WELDABLE_KINDS and isinstance(pair, (list, tuple)) and len(pair) >= 2: _excl(pair[0], pair[1])
-    raw_pairs = list(meta.get("seam_pairs") or ())
-    raw_ids = list(meta.get("seam_pair_ids") or ())
+        norm = normalize_seam_pair_entry(item)
+        if norm is not None: _excl(norm[0], norm[1])
+    for trec in (meta.get("tailor_seam_records") or {}).values():
+        if isinstance(trec, dict) and str(trec.get("seam_kind") or "STITCH").upper() in _NON_WELDABLE_KINDS:
+            for item in (trec.get("pairs") or ()):
+                norm = normalize_seam_pair_entry(item)
+                if norm is not None: _excl(norm[0], norm[1])
+    sim_st, sim_k = list(meta.get("sim_stitches") or ()), list(meta.get("stitch_kinds") or ())
+    for idx, pair in enumerate(sim_st):
+        par_k = str(sim_k[idx]).upper() if idx < len(sim_k) else ""
+        norm = normalize_seam_pair_entry(pair, fallback_kind=par_k)
+        if norm is not None and (norm[2] in _NON_WELDABLE_KINDS or par_k in _NON_WELDABLE_KINDS): _excl(norm[0], norm[1])
+    raw_pairs, raw_ids = list(meta.get("seam_pairs") or ()), list(meta.get("seam_pair_ids") or ())
     if not raw_ids and len(meta.get("stitch_seam_ids") or ()) == len(raw_pairs): raw_ids = list(meta.get("stitch_seam_ids") or ())
+    for entry in raw_pairs:
+        norm = normalize_seam_pair_entry(entry)
+        if norm is not None and norm[2] in _NON_WELDABLE_KINDS: _excl(norm[0], norm[1])
     out_pairs, out_ids = [], []
     for idx, entry in enumerate(raw_pairs):
-        kind, sid = "STITCH", (str(raw_ids[idx]) if idx < len(raw_ids) else "seam")
-        if isinstance(entry, dict):
-            kind, sid, a, b = str(entry.get("kind") or entry.get("seam_kind") or kind).upper(), str(entry.get("seam_id") or entry.get("id") or sid), int(entry["a"]), int(entry["b"])
-        elif isinstance(entry, (list, tuple)) and len(entry) >= 2:
-            if len(entry) >= 3 and isinstance(entry[2], str): kind = entry[2].upper()
-            a, b = int(entry[0]), int(entry[1])
-        else: continue
+        norm = normalize_seam_pair_entry(entry, fallback_kind="STITCH")
+        if norm is None: continue
+        a, b, kind = norm
+        sid = str(entry.get("seam_id") or entry.get("id") or (raw_ids[idx] if idx < len(raw_ids) else "seam")) if isinstance(entry, dict) else (str(raw_ids[idx]) if idx < len(raw_ids) else "seam")
         k = (a, b) if a < b else (b, a)
         if kind in _NON_WELDABLE_KINDS or k in excluded or a == b: continue
         out_pairs.append([a, b]); out_ids.append(sid)

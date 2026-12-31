@@ -1714,8 +1714,18 @@
       null
     ]
   ],
-  "On Linux, Fab signs in and downloads in its own private Chrome profile, kept apart from your everyday browser and your desktop keyring.": [],
-  "On macOS, Fab can use Chromium when Google Chrome isn't installed. Chromium is used only as it was when Angelo started: after an update, restart Angelo.": [],
+  "On Linux, Fab signs in and downloads in its own private Chrome profile, kept apart from your everyday browser and your desktop keyring.": [
+    [
+      "Chrome",
+      false
+    ]
+  ],
+  "On macOS, Fab can use Chromium when Google Chrome isn't installed. Chromium is used only as it was when Angelo started: after an update, restart Angelo.": [
+    [
+      "Chrome",
+      false
+    ]
+  ],
   "On Linux, Fab needs Google Chrome or your distribution's Chromium package, not a Snap or Flatpak, and signing in needs X11 or XWayland.": [
     [
       "Fab needs Google Chrome",
@@ -1726,7 +1736,12 @@
       false
     ]
   ],
-  "Fab tells you before you search when Google Chrome is missing, and signing in opens Fab's sign-in page with clear next steps.": [],
+  "Fab tells you before you search when Google Chrome is missing, and signing in opens Fab's sign-in page with clear next steps.": [
+    [
+      "Chrome",
+      false
+    ]
+  ],
   "Fab no longer gets stuck when it can't open: it tidies up at once, says why, and keeps your sign-in if its browser never started.": [],
   "On macOS, Fab can close its browser even after the browser stops responding.": [],
   "Fab works when your home folder is reached through a system link.": [],
@@ -2919,6 +2934,10 @@
   "Draft garment panels, simulate cloth and soft bodies on Metal GPU or CPU, bake dynamic wrinkle maps and fit stacked clothing layers.": [
     [
       "Metal",
+      false
+    ],
+    [
+      "Metal GPU",
       false
     ]
   ],
@@ -4116,6 +4135,10 @@
     [
       "Vehicle",
       false
+    ],
+    [
+      "Procedural",
+      false
     ]
   ],
   "Add 2D and 3D Storyboard and Previs (rational FPS, SMPTE drop-frame timecode, camera binding and VSE cut assembly) and GPU VRAM Doctor and Dependency Relinker in Takes and Overrides.": [
@@ -4233,6 +4256,10 @@
     ],
     [
       "Windows",
+      false
+    ],
+    [
+      "Compact",
       false
     ]
   ],
@@ -4360,6 +4387,10 @@
     [
       "Voronoi",
       false
+    ],
+    [
+      "Procedural",
+      false
     ]
   ],
   "Add Procedural Crowd Studio in Pro Scene with up to 10,000 Geometry Nodes instanced agents across 10 formations (including Road Sidewalks, Stadiums, Follow Curve and cross-platform GPU RVO2 navigation), IK foot-locked actors or custom rigs, Teams palettes, culling, 3-tier LOD and glTF/VAT export.": [
@@ -4405,6 +4436,10 @@
   "Add a 3D Painterly Brushstroke Studio in Anime and Stylized with rest-bound watercolor, gouache, oil impasto, dry-brush and ink-wash ribbons, lichen, moss, flecks and foliage passes, caustic painterly water, dry-brush paper framing, sunset relighting and GLB export.": [
     [
       "3D Painterly Brushstroke Studio",
+      false
+    ],
+    [
+      "Anime",
       false
     ],
     [
@@ -4605,6 +4640,10 @@
     ]
   ],
   "Add Painterly Foliage in Anime and Stylized (with Foliage Studio shortcut) for anime trees, bushes and clouds, smooth canopy normal transfer on brushstroke cutout cards, dual EEVEE NPR and Cycles Toon shading, tree restyling and game-ready LOD0 to LOD3 glTF/FBX baking.": [
+    [
+      "Anime",
+      false
+    ],
     [
       "Cycles Toon",
       false
@@ -4845,5 +4884,351 @@
       false
     ]
   ],
-  "Serialize cross-process updater state access, preserve pending install receipts across cleanup and startup, refuse corrupted or stale state writes, and protect user files inside Linux install folders during updates.": []
+  "Serialize cross-process updater state access, preserve pending install receipts across cleanup and startup, refuse corrupted or stale state writes, and protect user files inside Linux install folders during updates.": [],
+  "Groom volumetric hair and sculpted beards up to 64k strands, build Anime 3D Blades or MetaHuman cards, and export XGen and UE5 Alembic.": [
+    [
+      "Anime 3D Blades",
+      null
+    ]
+  ],
+  "Build coupled parametric characters, multi-tier pleated skirts, Toumeikan anime shading, 3D Pose Gallery shots and native VRM 1.0 avatars.": [
+    [
+      "Pose",
+      false
+    ]
+  ],
+  "Shade at infinite zoom with native Solid, Earth, Snow, Cloth and Micro-Scratches PBR nodes, 12-layer winter snow and greybox level tools.": [
+    [
+      "Cloth",
+      false
+    ],
+    [
+      "Snow",
+      false
+    ],
+    [
+      "Solid",
+      false
+    ]
+  ],
+  "Reopen files after a crash without losing chat progress, carry context with Continue in new chat, and inspect models with visual diff tools.": [
+    [
+      "Continue in new chat",
+      null
+    ]
+  ],
+  "Add native multi-threaded Jolt rigid-body physics with Rigid Body World point-cache and keyframe baking, all 8 constraint types, concave auto-decomposition and bonded structural fracture.": [
+    [
+      "Rigid Body World",
+      false
+    ]
+  ],
+  "Add volumetric Mesh-to-Hair and sculpted beard grooming up to 64k strands, VRoid Anime 3D Blades and MetaHuman alpha-atlas hair cards, realistic curves-to-blades conversion, prefab quad scalp and XGen export.": [
+    [
+      "Anime 3D Blades",
+      null
+    ]
+  ],
+  "Add Composable Virtual Hairdressing Salon with semantic Zone Dye, Coupled 6-Group Hair Guide Cage, Shapeable Hair Drawing Panels with marker painting, closed-loop concept-art hair matching and banded Cosserat rod hair dynamics.": [
+    [
+      "Cage",
+      false
+    ],
+    [
+      "Drawing",
+      false
+    ],
+    [
+      "Guide",
+      false
+    ],
+    [
+      "Hair",
+      false
+    ],
+    [
+      "Panels",
+      false
+    ],
+    [
+      "Zone Dye",
+      false
+    ]
+  ],
+  "Add coupled parametric character recipes with millimeter cross-section fitting, multi-tier pleated skirts, anchored costume trims, radial spring-bone chains, art-traced 2D face curves, multi-photo portrait PBR skin baking and native VRM 1.0, 0.x and VRMA support.": [],
+  "Add translucent anime film shading (Toumeikan) with native Through-Bangs eye transparency, Bone-Radial smooth normals and dynamic wide-angle Camera Flatten with MIT shaders for Unity, Unreal Engine, Godot and Three.js.": [
+    [
+      "Camera",
+      false
+    ],
+    [
+      "Flatten",
+      false
+    ],
+    [
+      "Godot",
+      false
+    ],
+    [
+      "Three.js",
+      false
+    ],
+    [
+      "Unity",
+      false
+    ],
+    [
+      "Unreal Engine",
+      false
+    ],
+    [
+      "Through-Bangs",
+      false
+    ]
+  ],
+  "Add Robust Skin Weight Transfer via native harmonic inpainting across double-wall garments and rigid trims, plus 3D Pose Gallery (84 single and duo poses), Photo-to-Pose, Control Ref Packs and runtime collision and joint-limit guards.": [
+    [
+      "Control",
+      false
+    ],
+    [
+      "Pose",
+      false
+    ],
+    [
+      "Skin",
+      false
+    ],
+    [
+      "Weight Transfer",
+      false
+    ]
+  ],
+  "Add procedural humanoid motion with scene-aware stair climbing and ballistic jumps, Live Soft-IK and Pose-Mode Pivot Banks, adaptive zero-phase facial capture smoothing and Weighted Cinematic Camera Studio with 18 physical rigs and continuity audits.": [
+    [
+      "Camera",
+      false
+    ],
+    [
+      "Live",
+      false
+    ],
+    [
+      "Pivot",
+      false
+    ],
+    [
+      "Studio",
+      false
+    ],
+    [
+      "Weighted",
+      false
+    ],
+    [
+      "Soft-IK",
+      false
+    ],
+    [
+      "Weighted Cinematic Camera Studio",
+      false
+    ]
+  ],
+  "Add sparse-tiled GPU APIC liquids up to 5 million particles with surface bubbles and BFECC steam, 12-layer winter snow with GPU snow tracks and 22-degree ice halos, infinite-resolution Solid, Earth, Snow, Cloth and Micro-Scratches PBR shader nodes, and Game Level Design greybox blockout.": [
+    [
+      "Cloth",
+      false
+    ],
+    [
+      "Level",
+      false
+    ],
+    [
+      "Snow",
+      false
+    ],
+    [
+      "Solid",
+      false
+    ],
+    [
+      "Game Level Design",
+      false
+    ]
+  ],
+  "Add native Visual Diagnostics with 1-image multi-angle turnaround contact sheets, pure black-and-white silhouettes, read-only part isolation, before-and-after diff heatmaps and automatic defect hotspot zoom.": [
+    [
+      "Diagnostics",
+      false
+    ],
+    [
+      "Visual",
+      false
+    ]
+  ],
+  "Add post-crash document continuity and Continue in new chat to reopen saved, unsaved or auto-saved files without losing your chat, and carry a redacted summary of requests, Project Brief, goals and interrupted steps into a fresh chat on any file.": [
+    [
+      "Continue in new chat",
+      null
+    ],
+    [
+      "Project Brief",
+      null
+    ]
+  ],
+  "Add default left-to-right non-overlapping Node Editor Auto-Layout across Shader, Geometry Nodes, Compositor and Texture trees, plus 6 offline interactive guided viewport lessons with ghost stroke playback and control spotlighting.": [
+    [
+      "Compositor",
+      false
+    ],
+    [
+      "Geometry Nodes",
+      false
+    ],
+    [
+      "Node Editor",
+      false
+    ],
+    [
+      "Shader",
+      false
+    ],
+    [
+      "Texture",
+      false
+    ]
+  ],
+  "Extend Engine Link material translation to stylized NPR cel shaders and infinite-resolution procedural PBR nodes, and upgrade Image to PBR with close-up Detail Grain overlays and slope-variance roughness mipmaps.": [
+    [
+      "Detail",
+      false
+    ],
+    [
+      "Engine",
+      false
+    ],
+    [
+      "Grain",
+      false
+    ],
+    [
+      "Image to PBR",
+      null
+    ],
+    [
+      "Link",
+      false
+    ]
+  ],
+  "Upgrade MCP tool routing across headless, compact, deferred and unified server modes with shared offscreen GPU probe caching, and backport Cycles 5.3 node-graph conversion, shading kernel and GPU sorting optimizations.": [],
+  "Keep chats attached across crashes, file revert, Recover Auto Save, Recover Last Session and multi-chat saves even for files not yet saved in Angelo, and clear temp paths on recovered untitled auto-saves so saving never overwrites temp folders.": [
+    [
+      "Recover Auto Save",
+      "*"
+    ],
+    [
+      "Recover Last Session",
+      "*"
+    ]
+  ],
+  "Polish Light and Dark theme contrast across overlays and studio cards, keep the chat composer caret blinking reliably across focus changes, align studio card rhythm in LTR and RTL layouts, and refine modal viewport pass-through.": [
+    [
+      "Light",
+      false
+    ]
+  ],
+  "Angelo 4.1.0 brings exact IPC cloth, Jolt rigid bodies, coupled airflow, GPU APIC liquids, volumetric AnyHair and hair cards v2, parametric characters, VRM 1.0, infinite-zoom PBR shaders, visual diagnostics and post-crash session continuity to macOS, Windows and Linux.": [
+    [
+      "Windows",
+      false
+    ]
+  ],
+  "Simulate zero-self-intersection exact IPC cloth, two-way coupled airflow, Jolt rigid bodies, Body Jiggle and 5M-particle GPU APIC liquids.": [
+    [
+      "Body Jiggle",
+      false
+    ]
+  ],
+  "Add native exact IPC cloth, volumetric soft bodies, inflatables, drop-in Cloth and Soft Body modifier baking and multi-pass adaptive cloth fold refinement across Metal, CUDA, HIP and CPU.": [
+    [
+      "Cloth",
+      false
+    ],
+    [
+      "Metal",
+      false
+    ],
+    [
+      "Soft Body",
+      false
+    ]
+  ],
+  "Add two-way coupled Eulerian airflow, wind nozzles, Flow View streamlines and a 16-node Simulation Pipeline Graph alongside Garment Studio seam matching in Tailor mode, multi-ply allowances, layered dressing, topstitching and Finished View.": [
+    [
+      "Flow",
+      false
+    ],
+    [
+      "Garment Studio",
+      null
+    ],
+    [
+      "Pipeline",
+      false
+    ],
+    [
+      "Simulation",
+      false
+    ],
+    [
+      "View",
+      false
+    ],
+    [
+      "Finished View",
+      false
+    ],
+    [
+      "Flow View",
+      false
+    ]
+  ],
+  "Introduce Body Jiggle Physics Studio with Mesh, Bone and two-way Coupled IPC soft-tissue contact, Dynamic pose-driven Flex Folds with sheer-stretch shading, true folded pleats, render-time 3D Yarn Weave and Sewing-Driven Gather Folds.": [
+    [
+      "Body Jiggle",
+      false
+    ],
+    [
+      "Bone",
+      false
+    ],
+    [
+      "Dynamic",
+      false
+    ],
+    [
+      "Mesh",
+      false
+    ],
+    [
+      "Physics",
+      false
+    ],
+    [
+      "Studio",
+      false
+    ],
+    [
+      "Weave",
+      false
+    ],
+    [
+      "3D Yarn Weave",
+      false
+    ],
+    [
+      "Flex Folds",
+      false
+    ]
+  ]
 }

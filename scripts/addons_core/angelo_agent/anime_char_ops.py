@@ -147,6 +147,10 @@ def apply_anime_eye_kit(context, obj, operation):
         name=committed,
         eye_shape=params['eye_shape'],
         highlight_style=params['highlight_style'],
+        face_curve_preset=params.get('face_curve_preset', 'NONE'),
+        face_curves_built=int(kit_obj.get('angelo_face_curves_count', 0)),
+        pupil_shape=str(kit_obj.get('angelo_pupil_shape', params.get('pupil_shape', 'CIRCLE'))),
+        pupil_accents=int(kit_obj.get('angelo_pupil_accents', 0)),
         include_mouth_interior=bool(params['include_mouth_interior']),
         materials=[m.name for m in mats],
     )

@@ -55,7 +55,7 @@ class ExportRunner(Runner):
     def _start(self):
         path = str(self.staging.path / self.output.name)
         owned_paths.require_writable(path)
-        with bpy.context.temp_override(window=self.window):
+        with owned_paths.angelo_writes(self.staging.path), bpy.context.temp_override(window=self.window):
             if self.job_type == "USD_EXPORT":
                 if self.animated:  # USD exports the scene's frame range: set it for the job.
                     self.overrides.apply({"frame_start": self.frames[0], "frame_end": self.frames[1]})

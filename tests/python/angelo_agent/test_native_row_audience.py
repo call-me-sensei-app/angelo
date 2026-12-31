@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[3]
 ADDON = ROOT / "scripts/addons_core/angelo_agent"
 sys.path.insert(0, str(ADDON.parent))
 from angelo_agent import context_rebase, external_result, external_status, external_transcript, row_audience  # noqa: E402
-from angelo_agent import session_rail, share_refusal_notice  # noqa: E402
+from angelo_agent import session_inherit, session_rail, share_refusal_notice  # noqa: E402
 from angelo_agent.routing import handoff  # noqa: E402
 from angelo_agent.ui_text import notice  # noqa: E402
 
@@ -85,6 +85,37 @@ class AppTests(unittest.TestCase):
 
     def test_a_rebased_context_never_reads_them(self):
         self.assertNotIn(MARK, context_rebase.seed(transcript(CARD, MARKED, NOTICE)))
+
+
+class SessionInheritAudienceTests(unittest.TestCase):
+    def test_inherit_never_leaks_hidden_rows_withdrawn_steers_titles_paths_or_handles(self):
+        from types import SimpleNamespace
+        withdrawn = {"role": "user", "text": "Withdrawn " + MARK, "withdrawn": True}
+        private_user = {"role": "user", "text": "Private " + MARK, "person_only": True}
+        private_assistant = {"role": "assistant", "text": "Secret reply " + MARK, "person_only": True}
+        rows = transcript(CARD, MARKED, NOTICE, withdrawn, private_user, private_assistant,
+                          {"role": "assistant", "text": "Finished obj_deadbeef99 at /Users/alice/secret.blend"})
+        source = SimpleNamespace(
+            state={
+                "id": "s1",
+                "title": "Title " + MARK,
+                "document_file": {"id": "a" * 32, "path": "/Users/alice/projects/" + MARK + ".blend", "scene": "Scene"},
+                "messages": rows,
+                "task_memory": {
+                    "brief": {"objective": "Keep topology clean", "style": "Stylized"},
+                    "planned_steps": ["Bake maps"],
+                },
+            },
+            lock=None, redact=None, telemetry=None,
+            attachments=(), context_folders=(), _script_consent=None,
+        )
+        _title, model_text, summary, *_ = session_inherit.build_handoff(source)
+        self.assertNotIn(MARK, model_text)
+        self.assertNotIn("obj_deadbeef99", model_text)
+        self.assertNotIn("/Users/alice/secret.blend", model_text)
+        self.assertNotIn("open('x')", model_text)
+        self.assertNotIn("source_title", summary)
+        self.assertNotIn("source_document", summary)
 
 
 class AudienceTests(unittest.TestCase):

@@ -414,6 +414,41 @@ void Scene::device_update(Device *device_, Progress &progress)
       dscene.data.volume_stack_size = get_volume_stack_size();
     }
 
+    /* Count distinct surface shader execution classes actually used by non-light geometry after
+     * shader compilation and geometry updates finish, so single-class scenes skip redundant GPU
+     * shader sorting at 100% parity. */
+    {
+      set<uint64_t> unique_surface_classes;
+      const bool use_svm = (params.shadingsystem == SHADINGSYSTEM_SVM);
+      auto record_shader = [&](const Shader *shader) {
+        const Shader *s = (shader != nullptr) ? shader : default_surface;
+        if (s == nullptr) {
+          return;
+        }
+        const uint64_t key = (use_svm && s->surface_exec_signature != 0) ?
+                                 s->surface_exec_signature :
+                                 (uint64_t(s->id) ^ 0x9e3779b97f4a7c15ull);
+        unique_surface_classes.insert(key);
+      };
+      for (const Geometry *geom : geometry) {
+        if (geom->is_light()) {
+          continue;
+        }
+        const array<Node *> &used_shaders = geom->get_used_shaders();
+        if (used_shaders.empty()) {
+          record_shader(default_surface);
+        }
+        else {
+          for (Node *node : used_shaders) {
+            record_shader(static_cast<const Shader *>(node));
+          }
+        }
+      }
+      dscene.num_surface_shader_sort_classes = int(unique_surface_classes.size());
+      LOG_DEBUG << "Surface shader sort classes: " << dscene.num_surface_shader_sort_classes
+                << " (total shaders: " << shaders.size() << ").";
+    }
+
     progress.set_status("Updating Device", "Writing constant memory");
     device->const_copy_to("data", &dscene.data, sizeof(dscene.data));
   }

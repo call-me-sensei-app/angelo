@@ -362,11 +362,11 @@ def _draw_inspector(ly, st, tk, scale):
         cell = ly["param_cells"][pkey]
         bx, by, bw, bh = cell["box"]
         is_scrub = (st.dragging == "SCRUB" and st.scrub_param == pkey)
-        chat_view.shape(bx, by, bw, bh, tk.alpha(tk.TEAL_SOFT if is_scrub else tk.LINE, 0.65), 5.0 * scale)
+        chat_view.shape(bx, by, bw, bh, tk.TEAL_SOFT if is_scrub else tk.alpha(tk.LINE, 0.65), 5.0 * scale)
         if is_scrub:
             ui_kit.outline((bx, by, bw, bh), 5.0 * scale, 1.2, tk.TEAL)
         lbl_txt, _ = _fit_text(iface_(plbl), max(bw - 8.0 * scale, 20.0), 8.6 * scale)
-        chat_view.text(lbl_txt, bx + 4.0 * scale, by + bh - 12.5 * scale, 8.6 * scale, tk.MUTED, font=0)
+        chat_view.text(lbl_txt, bx + 4.0 * scale, by + bh - 12.5 * scale, 8.6 * scale, tk.TEXT if is_scrub else tk.MUTED, font=0)
         val_txt = fmt.format(float(fab.get(pkey, 0.0)))
         tw = chat_view.measure(val_txt, 10.0 * scale, font=0, scale=1.0)
         chat_view.text(val_txt, bx + 0.5 * (bw - tw), by + 5.0 * scale, 10.0 * scale, tk.TEXT, font=0)
@@ -489,7 +489,7 @@ def draw_pattern_editor_overlay(op, context):
                     bh = 18.0 * scale
                     bx, by = float(t2.x) + 10.0 * scale, float(t2.y) + 8.0 * scale
                     chat_view.shape(bx, by, bw, bh, tk.CARD, 5.0 * scale)
-                    ui_kit.outline((bx, by, bw, bh), 5.0 * scale, 1.0, col_mag if sat else tk.TEAL)
-                    chat_view.text(badge, bx + 6.0 * scale, by + 4.0 * scale, 9.5 * scale, col_mag if sat else tk.TEXT, font=0)
+                    ui_kit.outline((bx, by, bw, bh), 5.0 * scale, 1.0, tk.CORAL if sat else tk.TEAL)
+                    chat_view.text(badge, bx + 6.0 * scale, by + 4.0 * scale, 9.5 * scale, tk.CORAL if sat else tk.TEXT, font=0)
         finally:
             gpu.state.blend_set("NONE")

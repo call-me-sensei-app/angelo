@@ -295,6 +295,6 @@ def _scan_obj(resolved, file_size, limits):
 
 
 def scan_asset_file(resolved, canon_fmt, file_size, limits):
-    return _scan_gltf(resolved, file_size, limits) if canon_fmt == "GLTF" else (
+    return _scan_gltf(resolved, file_size, limits) if canon_fmt in {"GLTF", "VRM", "VRMA"} else (
         _scan_obj(resolved, file_size, limits) if canon_fmt == "OBJ" else ([], 0)
     )

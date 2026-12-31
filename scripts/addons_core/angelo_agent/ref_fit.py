@@ -66,6 +66,12 @@ def score_view(board, view_id, silhouette):
         for key in ("mean", "p95", "max"):
             result[key + "_mm"] = round(measured[key + "_px"] * scale, 3)
         result["centre_offset_mm"] = [round(value * scale, 3) for value in measured["centre_offset_px"]]
+        px_cm2 = (scale * scale) / 100.0
+        miss_cm2 = float(numpy.count_nonzero(reference & (~outline))) * px_cm2
+        exc_cm2 = float(numpy.count_nonzero(outline & (~reference))) * px_cm2
+        result["missing_cm2"] = round(miss_cm2, 4)
+        result["excess_cm2"] = round(exc_cm2, 4)
+        result["total_mismatch_cm2"] = round(miss_cm2 + exc_cm2, 4)
     if depth is not None:
         result["gaps"] = view_outline.gaps(reference, outline, numpy.asarray(depth, dtype=numpy.float32),
                                            board.camera(view_id))

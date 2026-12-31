@@ -139,6 +139,20 @@ class Snapshot:
     w_dent: float = 0.0
     w_ground: str = ""
     w_contacts: tuple = ()
+    sc_applied: bool = False
+    sc_preset: str = ""
+    sc_badge: str = ""
+    sc_fidelity: str = ""
+    sc_amount: float = 0.0
+    sc_density: float = 0.55
+    sc_width_mm: float = 0.45
+    sc_length_mm: float = 45.0
+    sc_direction_deg: float = 0.0
+    sc_spread: float = 0.35
+    sc_curvature: float = 0.25
+    sc_anisotropy: float = 0.88
+    sc_roughness: float = 0.22
+    sc_relief: float = 0.15
 
 
 class PbrPaintCard(kit.BaseCard):
@@ -149,7 +163,7 @@ class PbrPaintCard(kit.BaseCard):
         "layer_vis", "layer_up", "layer_down", "layer_remove",
         "import_brushes", "save_brush_preset", "delete_brush_preset",
         "mat_find_dups", "mat_consolidate", "mat_purge_slots", "mat_select_users", "mat_assign", "mat_set_view",
-        "w_apply_recipe", "w_shell_decay", "w_grow_ivy", "w_bake_atlas", "w_freeze", "w_remove", "w_live_knob",
+        *weather_ui.WEATHERING_SCENE_ACTIONS,
     })
 
     def __init__(self, source):
@@ -190,6 +204,9 @@ class PbrPaintCard(kit.BaseCard):
             self.active_tab = "BRUSH"
         elif tok in ("WEATHERING", "AGE", "DAMAGE"):
             self.active_tab = "WEATHERING"
+        elif tok in ("SCRATCHES", "ANISOTROPIC_SCRATCHES"):
+            self.active_tab = "WEATHERING"
+            self.w_subtab = "SCRATCHES"
         elif tok == "LAYERS":
             self.active_tab = "LAYERS"
         self.open_choice = None
@@ -374,6 +391,7 @@ class PbrPaintCard(kit.BaseCard):
         b.buttons([
             ("mat_purge_slots", None, iface_(MAT_PURGE_BTN), "secondary", True),
             ("mat_select_users", None, iface_(MAT_SELECT_USERS_BTN), "secondary", bool(snap.object_name)),
+            ("open_scratches_subtab", None, iface_("Scratches"), "secondary", True),
             ("done", None, iface_(DONE), "secondary", True),
         ], align="left", height=28)
         b.collapse_button("collapse", False)
@@ -409,6 +427,10 @@ class PbrPaintCard(kit.BaseCard):
             return
         elif action == "tab_select":
             self.active_tab = value if value in ("LAYERS", "BRUSH", "MATERIALS", "WEATHERING") else "LAYERS"
+        elif action == "open_scratches_subtab":
+            self.active_tab = "WEATHERING"
+            self.w_subtab = "SCRATCHES"
+            self.open_choice = None
         elif weather_ui.handle_weathering_act(self, action, value):
             pass
         elif action in ("smart_preset", "tex_res", "mask_source", "blend_mode", "stencil"):
@@ -452,8 +474,10 @@ class PbrPaintCard(kit.BaseCard):
                     self.brush_preset = "ROUND_SOFT"
                     brush_ui.handle_brush_act(self, "reset_brush_preset", None)
                 self.status, self.error = ((kind, title, body), "")
-                if action in ("w_apply_recipe", "w_remove"):
+                if action in ("w_apply_recipe", "w_remove", "w_apply_scratches", "w_remove_scratches"):
                     self._synced_w_obj = None
+                if action == "w_sc_before_toggle":
+                    self.sc_before_active = not self.sc_before_active
             else:
                 self.error, self.status = title, None
         self._version += 1

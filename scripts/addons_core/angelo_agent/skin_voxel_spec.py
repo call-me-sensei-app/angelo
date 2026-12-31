@@ -3,6 +3,7 @@
 """Contracts for Geodesic Voxel Skin Binding, Non-Destructive Skin Weight Layers & Cached Playback (NO_NUMPY_OK)."""
 
 from .action_schema_types import (
+    NULLABLE_POINTER,
     array,
     boolean,
     enum,
@@ -12,12 +13,13 @@ from .action_schema_types import (
     obj,
     text,
 )
+from .weight_inpaint_spec import WEIGHT_TRANSFER_SCHEMA_PROPS
 
 SKIN_LAYERS_PROP = "angelo_skin_layers_v1"
 PLAYBACK_CACHE_PROP = "angelo_playback_cache_v1"
 
 BIND_MODES = ("GEODESIC_VOXEL", "HYBRID_HEAT")
-LAYER_OPS = ("INIT_BASE", "ADD_LAYER", "UPDATE_LAYER", "REMOVE_LAYER", "MIRROR_X", "BAKE_TO_MESH")
+LAYER_OPS = ("INIT_BASE", "ADD_LAYER", "UPDATE_LAYER", "REMOVE_LAYER", "MIRROR_X", "BAKE_TO_MESH", "TRANSFER")
 LAYER_MIX_MODES = ("ADD", "SUBTRACT", "OVERRIDE", "MULTIPLY")
 CACHE_OPS = ("ENABLE_AND_WARM", "ENABLE_BACKGROUND", "STOP_BACKGROUND", "STATUS", "CLEAR_CACHE", "BENCHMARK_PLAYBACK")
 
@@ -40,6 +42,9 @@ SKIN_WEIGHT_LAYER_SCHEMA = obj({
     "bone_name": nullable(text(64)),
     "vertex_indices": nullable(array(integer(0, 1000000), 1, 100000)),
     "weight_value": number(0.0, 1.0, 0.5),
+    "source_object": NULLABLE_POINTER,
+    "armature": NULLABLE_POINTER,
+    **WEIGHT_TRANSFER_SCHEMA_PROPS,
 }, required=("operation",))
 
 PLAYBACK_CACHE_SCHEMA = obj({
@@ -57,8 +62,8 @@ SKIN_VOXEL_SCHEMAS = {
 }
 SKIN_VOXEL_SCENE_KINDS = frozenset({"playback_cache_manage"})
 SKIN_VOXEL_MUTATIONS = {
-    "skin_voxel_bind": ("object", "mesh", "modifiers"),
-    "skin_weight_layer": ("object", "mesh"),
+    "skin_voxel_bind": ("object", "mesh", "modifiers", "vertex_groups"),
+    "skin_weight_layer": ("object", "mesh", "modifiers", "vertex_groups"),
     "playback_cache_manage": ("object",),
 }
 SKIN_VOXEL_GEOMETRY_KEEPS = frozenset(SKIN_VOXEL_SCHEMAS.keys())
@@ -69,7 +74,8 @@ SKIN_VOXEL_NOTES = {
     ),
     "skin_weight_layer": (
         "skin_weight_layer: manages non-destructive skin weight layers (Init Base, Add/Update/Remove Layer, "
-        "L/R X-Mirror, Mute/Solo, and Bake to Mesh vertex groups)."
+        "L/R X-Mirror, Bake) and Robust Weight Transfer via harmonic inpainting (operation='TRANSFER' from "
+        "source_object with Point/Cross-Shell double-wall coupling, Transfer/Inpaint masks, Anatomy Guard & 4-bone cap)."
     ),
     "playback_cache_manage": (
         "playback_cache_manage: pre-warms and caches animated scene/cloth playback frames across timeline "
@@ -85,6 +91,10 @@ def skin_voxel_spec_rules():
             raise ValueError(f"skin_weight_layer {p['operation']} requires layer_name")
         if p["operation"] in {"ADD_LAYER", "UPDATE_LAYER"} and not p.get("bone_name"):
             raise ValueError(f"skin_weight_layer {p['operation']} requires bone_name")
+        if p["operation"] == "TRANSFER" and not p.get("source_object"):
+            raise ValueError("skin_weight_layer TRANSFER requires source_object")
+        if p["operation"] == "TRANSFER" and p.get("source_object") == result.get("target"):
+            raise ValueError("skin_weight_layer TRANSFER source_object must differ from target")
     def _canon_cache(result, _raw):
         p = result["parameters"]
         if p.get("frame_start") is not None and p.get("frame_end") is not None and int(p["frame_end"]) < int(p["frame_start"]):
@@ -93,8 +103,17 @@ def skin_voxel_spec_rules():
 
 
 def skin_voxel_references(operation):
-    if operation.get("kind") == "skin_voxel_bind":
-        arm = operation.get("parameters", {}).get("armature")
+    kind = operation.get("kind")
+    params = operation.get("parameters", {})
+    if kind == "skin_voxel_bind":
+        arm = params.get("armature")
         if isinstance(arm, str) and arm.strip():
             return [arm]
+    if kind == "skin_weight_layer" and params.get("operation") == "TRANSFER":
+        refs = []
+        for k in ("source_object", "armature"):
+            val = params.get(k)
+            if isinstance(val, str) and val.strip():
+                refs.append(val)
+        return refs
     return []

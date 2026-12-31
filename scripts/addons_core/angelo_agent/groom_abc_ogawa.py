@@ -204,6 +204,9 @@ def _transform_points_and_widths(points, widths, coord_preset="ALEMBIC_YUP_CM",
     return out_p.astype("<f4"), np.maximum(out_w, 1e-6).astype("<f4")
 
 
+from .studios.anyhair.cubic_tessellate import tessellate_cubic_strands_5um
+
+
 def write_ue5_groom_abc(filepath, strands_points, curve_counts, *,
                         groom_name="Angelo_Groom",
                         groom_group_id=None,
@@ -215,6 +218,7 @@ def write_ue5_groom_abc(filepath, strands_points, curve_counts, *,
                         ue5_scale=1.0,
                         ue5_offset_cm=(0.0, 0.0, 0.0),
                         export_groups=None,
+                        cubic_bezier=False,
                         verify=False):
     """Write a UE5 Groom v1.5 compliant Ogawa Alembic ``.abc`` archive atomically.
 
@@ -276,6 +280,17 @@ def write_ue5_groom_abc(filepath, strands_points, curve_counts, *,
         guide_all = guide_all[keep_c]
         ruv_all = ruv_all[keep_c]
         n_curves = len(counts_all)
+
+    if cubic_bezier:
+        preset_u = str(coord_preset or "ALEMBIC_YUP_CM").upper()
+        sc_f = (float(ue5_scale) if preset_u == "BLENDER_ZUP_M" else 100.0 * float(ue5_scale))
+        off_u = np.asarray(ue5_offset_cm, dtype=np.float64).reshape(3) * (0.01 if preset_u == "BLENDER_ZUP_M" else 1.0)
+        pts_all, counts_all, w_all, col_all = tessellate_cubic_strands_5um(
+            pts_all, counts_all, w_all, col_all,
+            chord_error_m=5e-6 / max(float(ue5_scale), 1e-4),
+            output_scale=sc_f, output_offset=off_u,
+        )
+        col_all = np.clip(col_all, 0.0, 1.0).astype("<f4")
 
     p_f32, w_f32 = _transform_points_and_widths(
         pts_all, w_all, coord_preset=coord_preset, ue5_scale=ue5_scale, ue5_offset_cm=ue5_offset_cm,

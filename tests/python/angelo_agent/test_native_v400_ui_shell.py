@@ -65,7 +65,7 @@ class StudioRegistryAndProjectionsTests(unittest.TestCase):
 
     def test_v400_extensions_enforce_zero_net_new_floating_cards(self):
         reg = default_registry()
-        self.assertEqual(len(V400_STUDIO_EXTENSIONS), 49)
+        self.assertEqual(len(V400_STUDIO_EXTENSIONS), 62)
         self.assertEqual(
             V400_STUDIO_IDS,
             {
@@ -81,6 +81,8 @@ class StudioRegistryAndProjectionsTests(unittest.TestCase):
                 "puppet_25d", "rig_anim_studio", "gsplat_rig", "weathering", "motion_ref_deck", "cornea_eye", "twist_corrective",
                 "painterly_foliage", "body_jiggle", "blend_compact", "cad_bim_remodel", "subd_cage",
                 "vfx_plate_lens", "vfx_layers_dailies", "vfx_color_projection", "crowd_studio", "painterly_studio",
+                "procedural_motion", "matsynth_pbr", "hair_salon", "hair_semantic_diff", "snow_environment", "level_blockout", "flex_folds", "cine_camera", "camera_flatten", "toumeikan_anime",
+                "pose_gallery_3d", "coupled_airflow", "tailor_craft",
             },
         )
         for ext in reg.extensions():
@@ -121,7 +123,7 @@ class StudioRegistryAndProjectionsTests(unittest.TestCase):
         self.assertLessEqual(len(decoded["intents"]["model"]), 8)
         self.assertLessEqual(len(decoded["intents"]["rig"]), 8)
         self.assertGreaterEqual(len(decoded["studios"]), 25)
-        self.assertEqual(len(decoded["extensions"]), 49)
+        self.assertEqual(len(decoded["extensions"]), 62)
         self.assertGreaterEqual(len(decoded.get("workspace_focus_profiles", [])), 7)
 
         # Cross-DCC palette searches work across Maya/Max/C4D/Houdini/Substance/Plasticity/SketchUp/Revit/Bambu/Peel/MoCap/Wave3/Live2D/VFX.
@@ -159,6 +161,14 @@ class StudioRegistryAndProjectionsTests(unittest.TestCase):
             ("aces", "v30_pipeline"),
             ("procedural crowds", "pro_scene"),
             ("watercolor", "anime_toolkit"),
+            ("matsynth", "pbr_paint"),
+            ("snow tracks", "v30_fluids"),
+            ("probuilder", "game_dev_kit"),
+            ("hair salon", "v27_char"),
+            ("walk cycle", "animator_pack"),
+            ("flex folds", "garment_studio"),
+            ("bloodgrip", "light_mixer"),
+            ("whip pan", "light_mixer"),
         ):
             hits = [c["id"] for c in pal.search_studio_commands(query)]
             self.assertIn(expected_id, hits, f"Query {query!r} missed {expected_id!r} (got {hits})")

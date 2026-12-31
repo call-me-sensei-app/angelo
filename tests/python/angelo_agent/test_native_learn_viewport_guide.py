@@ -361,7 +361,7 @@ class TestHairCardTraceGuideControl(unittest.TestCase):
             with mock.patch.object(ui_text, "is_rtl", return_value=rtl):
                 card = hair_card.HairCard(_FakeSource())
                 plan = card.layout(VIEW, 1280, 900, 1.0, ui)
-                self.assertLessEqual(plan.card[3], 540.0, f"HairCard height {plan.card[3]:.1f} exceeded 540 (rtl={rtl})")
+                self.assertLessEqual(plan.card[3], 640.0, f"HairCard height {plan.card[3]:.1f} exceeded 640 (rtl={rtl})")
                 seg_values = [value for _rect, action, value in plan.hits if action == "trace_guide"]
                 self.assertEqual(seg_values, ["FRONT_BANGS", "SIDE_LOCKS", "BACK_LAYER", "BRAID_PATH", "OFF"])
 

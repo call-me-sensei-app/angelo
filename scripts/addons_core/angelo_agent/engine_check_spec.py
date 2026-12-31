@@ -20,7 +20,7 @@ MAX_SUBJECT = 256
 MAX_VERSION = 24
 MAX_CODE = 64
 MAX_OUTPUT = 1024
-EXTENSIONS = {"FBX": ".fbx", "GLB": ".glb", "PROCEDURAL": ".zip", "VRM": ".vrm", "VRM0": ".vrm"}
+EXTENSIONS = {"FBX": ".fbx", "GLB": ".glb", "PROCEDURAL": ".zip", "VRM": ".vrm", "VRM0": ".vrm", "VRMA": ".vrma"}
 
 _COMMON = {
     "target": {"type": "string", "enum": list(TARGETS)},
@@ -53,10 +53,11 @@ ENGINE_TOOLS = [
          "Export with the engine's preset to output (workspace-relative; default engine/<target>.<ext>; a taken "
          "name gets the next free one), then read it back against the scene. Findings grouped as "
          "angelo_engine_check's. PROCEDURAL exports the active Pose Connector humanoid take and game runtime "
-         "source as a ZIP for a matching skeleton. VRM / VRM0 export a verified VRM 1.0 or VRM 0.x humanoid avatar."),
+         "source as a ZIP for a matching skeleton. VRM / VRM0 export a verified VRM 1.0 or VRM 0.x humanoid avatar; "
+         "VRMA exports a verified VRM Animation (.vrma) clip."),
      "inputSchema": {"type": "object", "properties": dict(
          _COMMON, target={"type": "string", "enum": list(EXPORT_TARGETS)},
-         format={"type": "string", "enum": [*FORMAT_CHOICES, "PROCEDURAL", "VRM", "VRM0"]},
+         format={"type": "string", "enum": [*FORMAT_CHOICES, "PROCEDURAL", "VRM", "VRM0", "VRMA"]},
          selection_only={"type": "boolean"}, output={
          "type": "string", "minLength": 1, "maxLength": MAX_OUTPUT}),
                      "required": ["target"], "additionalProperties": False},
@@ -119,7 +120,7 @@ def validate_engine(name, args):
         return dict(request, fixes=[{"code": code, "subject": subject} for code, subject in chosen])
     if name == EXPORT:
         raw_fmt = args.get("format")
-        special = raw_fmt in ("PROCEDURAL", "VRM", "VRM0")
+        special = raw_fmt in ("PROCEDURAL", "VRM", "VRM0", "VRMA")
         request = _common(dict(args, format="AUTO") if special else args)
         if request["target"] not in EXPORT_TARGETS:
             raise ValueError("For the web use angelo_web_export")
@@ -130,8 +131,11 @@ def validate_engine(name, args):
             default = "engine/" + request["target"].lower() + "-motion.zip"
             return dict(request, format="PROCEDURAL", selection_only=selection,
                         output=_output(args.get("output", default), EXTENSIONS["PROCEDURAL"]))
-        if raw_fmt in ("VRM", "VRM0"):
-            default = "engine/avatar.vrm" if raw_fmt == "VRM" else "engine/avatar-vrm0.vrm"
+        if raw_fmt in ("VRM", "VRM0", "VRMA"):
+            default = (
+                "engine/avatar.vrm" if raw_fmt == "VRM"
+                else ("engine/avatar-vrm0.vrm" if raw_fmt == "VRM0" else "engine/animation.vrma")
+            )
             return dict(request, format=raw_fmt, selection_only=selection,
                         output=_output(args.get("output", default), EXTENSIONS[raw_fmt]))
         from .engine_rules import TARGET_FORMATS

@@ -12,6 +12,13 @@ MOCAP_VID_DOWNLOAD_BTN = n_("Download Video Capture (109 MB + Runtime)")
 MOCAP_VID_RETRY_BTN = n_("Retry Video Capture Download")
 MOCAP_VID_HANDS_TOGGLE = n_("Include Hands (42 joints)")
 MOCAP_VID_FACE_TOGGLE = n_("Include Face, Eyes & Tongue (GLR)")
+MOCAP_VID_FACE_SMOOTH_LABEL = n_("Face Smoothing")
+MOCAP_VID_FACE_SMOOTH_CHOICES = (
+    ("ADAPTIVE", n_("Adaptive")),
+    ("LIGHT", n_("Subtle")),
+    ("STRONG", n_("Strong")),
+    ("NONE", n_("Off")),
+)
 MOCAP_VID_PREVIEW_TOGGLE = n_("Green GNM Body Preview")
 MOCAP_VID_SPRINGS_TOGGLE = n_("Bake Secondary Motion (VRM Springs)")
 MOCAP_VID_CAPTURE_BTN = n_("Capture Video…")
@@ -46,13 +53,17 @@ _TOGGLE_ATTRS = {
 def init_video_state(card) -> None:
     card.mocap_vid_hands = True
     card.mocap_vid_face = True
+    card.mocap_vid_face_smooth = "ADAPTIVE"
     card.mocap_vid_preview = True
     card.mocap_vid_springs = True
     card.mocap_vid_accept_licence = False
     card._video_active = False
 
 
-def handle_video_action(card, action: str) -> bool:
+def handle_video_action(card, action: str, value=None) -> bool:
+    if action == "mocap_vid_face_smooth" and str(value or "").upper() in ("ADAPTIVE", "LIGHT", "STRONG", "NONE"):
+        card.mocap_vid_face_smooth = str(value).upper()
+        return True
     attr = _TOGGLE_ATTRS.get(action)
     if attr is None:
         return False
@@ -74,8 +85,8 @@ def video_version_key(card, state) -> tuple:
         str(getattr(state, "video_face_mesh", "")),
         bool(getattr(state, "gnm_body_ready", False)),
         tuple(getattr(state, "pending_mocap_grants", ()) or ()),
-        card.mocap_vid_hands, card.mocap_vid_face, card.mocap_vid_preview,
-        card.mocap_vid_springs, card.mocap_vid_accept_licence,
+        card.mocap_vid_hands, card.mocap_vid_face, getattr(card, "mocap_vid_face_smooth", "ADAPTIVE"),
+        card.mocap_vid_preview, card.mocap_vid_springs, card.mocap_vid_accept_licence,
     )
 
 
@@ -83,6 +94,7 @@ def collect_video_params(card) -> dict:
     return {
         "mocap_vid_hands": bool(card.mocap_vid_hands),
         "mocap_vid_face": bool(card.mocap_vid_face),
+        "mocap_vid_face_smooth": str(getattr(card, "mocap_vid_face_smooth", "ADAPTIVE")),
         "mocap_vid_preview": bool(card.mocap_vid_preview),
         "mocap_vid_springs": bool(card.mocap_vid_springs),
         "mocap_vid_accept_licence": bool(card.mocap_vid_accept_licence),
@@ -144,13 +156,21 @@ def build_video_tab(card, b, state) -> None:
             ("mocap_vid_download", None, iface_(dl_lbl), "primary",
              card.mocap_vid_accept_licence and not su_running),
         ], align="left", height=26)
-        b.gap(2)
-        b.paragraph(iface_(VID_PACK_HINT), 10.5, kit.MUTED, x=b.pad, leading=1.15)
+        b.caption(iface_(VID_PACK_HINT), 10.5)
         b.gap(3)
 
     b.toggle("toggle_mocap_vid_hands", None, iface_(MOCAP_VID_HANDS_TOGGLE), card.mocap_vid_hands)
     b.gap(2)
     b.toggle("toggle_mocap_vid_face", None, iface_(MOCAP_VID_FACE_TOGGLE), card.mocap_vid_face)
+    if card.mocap_vid_face:
+        b.gap(2)
+        b.paragraph(iface_(MOCAP_VID_FACE_SMOOTH_LABEL), 11.0, kit.MUTED, x=b.pad, leading=1.15)
+        b.segmented(
+            "mocap_vid_face_smooth",
+            [(k, iface_(lbl)) for k, lbl in MOCAP_VID_FACE_SMOOTH_CHOICES],
+            getattr(card, "mocap_vid_face_smooth", "ADAPTIVE"),
+            width=b.inner,
+        )
     b.gap(2)
     b.toggle("toggle_mocap_vid_preview", None, iface_(MOCAP_VID_PREVIEW_TOGGLE), card.mocap_vid_preview)
     b.gap(2)

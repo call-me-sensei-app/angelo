@@ -39,7 +39,7 @@ def _eligible(controller):
 def offer(controller):
     """Post the card once for this load when the chat's newest request was cut off."""
     rows = controller.state["messages"]
-    index = crash_resume.cut_off(rows)
+    index = crash_resume.cut_off(rows, lease_held=crash_resume.lease_owned_here(controller))
     if index is None or getattr(controller, "remote_executor", None) is not None:
         return None
     _close_live_steps(controller, rows, index)
@@ -67,7 +67,8 @@ def stands(controller):
     """Whether Continue is drawn: the offered request is still the newest, cut off, and nothing runs."""
     index = getattr(controller, "continue_offer", None)
     return (index is not None and not getattr(controller, "busy", False) and _eligible(controller)
-            and crash_resume.cut_off(controller.state["messages"]) == index)
+            and crash_resume.cut_off(controller.state["messages"],
+                                     lease_held=crash_resume.lease_owned_here(controller)) == index)
 
 
 def continue_request(controller, ui):

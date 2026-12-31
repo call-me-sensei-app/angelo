@@ -1855,4 +1855,248 @@ kernel void k_pbr_dirty_normals(
   out_normal[idx * 3 + 1] = clamp(0.5f * (-dhy * inv_l) + 0.5f, 0.0f, 1.0f);
   out_normal[idx * 3 + 2] = clamp(0.5f * inv_l + 0.5f, 0.0f, 1.0f);
 }
+
+/* ==================== v4.1.0 SNOW TRACKS HEIGHTFIELD KERNELS ==================== */
+
+struct SnowStampGPU {
+  float start_x, start_y, start_z, radius;
+  float end_x, end_y, end_z, yaw_rad;
+  float pressure, _p0, _p1, _p2;
+};
+
+struct SnowTracksParams {
+  int32_t res;
+  int32_t tile_size;
+  int32_t num_tiles;
+  int32_t num_stamps;
+  int32_t has_base;
+  float center_x;
+  float center_y;
+  float area_size;
+  float wind_x;
+  float wind_y;
+  float refill;
+  float wetness;
+  float repose_scale;
+};
+
+inline float st_ss(float a, float b, float x) {
+  float t = clamp((x - a) / (b - a), 0.0f, 1.0f);
+  return t * t * (3.0f - 2.0f * t);
+}
+
+inline float st_hash2(int32_t x, int32_t y) {
+  uint h = uint(x) * 374761393u + uint(y) * 668265263u;
+  h = (h ^ (h >> 13u)) * 1274126177u;
+  return float((h ^ (h >> 16u)) & 0x00FFFFFFu) / 16777216.0f;
+}
+
+inline float st_wave(float px, float py) {
+  int32_t ix = int32_t(floor(px)), iy = int32_t(floor(py));
+  float fx = px - float(ix), fy = py - float(iy);
+  float ux = fx * fx * (3.0f - 2.0f * fx), uy = fy * fy * (3.0f - 2.0f * fy);
+  float a = st_hash2(ix, iy), b = st_hash2(ix + 1, iy);
+  float c = st_hash2(ix, iy + 1), d = st_hash2(ix + 1, iy + 1);
+  return mix(mix(a, b, ux), mix(c, d, ux), uy) * 2.0f - 1.0f;
+}
+
+inline float st_layered(float px, float py, int32_t oct) {
+  float sum = 0.0f, amp = 0.5f, freq = 1.0f;
+  for (int32_t i = 0; i < oct; ++i) {
+    sum += amp * st_wave(px * freq + 17.3f * float(i), py * freq + 31.7f * float(i));
+    freq *= 2.03f;
+    amp *= 0.5f;
+  }
+  return sum;
+}
+
+inline float st_boot_sole(float qx, float qy) {
+  float tx = qx - 0.006f * (1.0f - qy * 6.0f);
+  float ty = max(0.0f, fabs(qy - 0.062f) - 0.045f);
+  float toe = sqrt(tx * tx + ty * ty) - 0.048f;
+  float hy = max(0.0f, fabs(qy + 0.098f) - 0.018f);
+  float heel = sqrt(qx * qx + hy * hy) - 0.036f;
+  float arch = max(fabs(qx) - 0.027f, fabs(qy + 0.03f) - 0.06f);
+  return min(min(toe, heel), arch);
+}
+
+kernel void k_snow_tracks_press(
+    device const int32_t *tiles [[buffer(0)]],
+    device const SnowStampGPU *stamps [[buffer(1)]],
+    device const float *base_h [[buffer(2)]],
+    device float *state_rgba [[buffer(3)]],
+    constant SnowTracksParams &P [[buffer(4)]],
+    uint3 gid [[thread_position_in_grid]])
+{
+  int32_t ti = int32_t(gid.z);
+  if (ti >= P.num_tiles) return;
+  int32_t lx = int32_t(gid.x), ly = int32_t(gid.y);
+  if (lx >= P.tile_size || ly >= P.tile_size) return;
+  int32_t x = tiles[ti * 2 + 0] * P.tile_size + lx;
+  int32_t y = tiles[ti * 2 + 1] * P.tile_size + ly;
+  if (x < 0 || y < 0 || x >= P.res || y >= P.res) return;
+
+  uint idx = uint(y) * uint(P.res) + uint(x);
+  float px = ((float(x) + 0.5f) / float(P.res) - 0.5f) * P.area_size + P.center_x;
+  float py = ((float(y) + 0.5f) / float(P.res) - 0.5f) * P.area_size + P.center_y;
+  float base = P.has_base ? base_h[idx] : 0.0f;
+  float height = base + state_rgba[idx * 4 + 0];
+  float comp = state_rgba[idx * 4 + 1];
+  float loose = state_rgba[idx * 4 + 2];
+  float wet = state_rgba[idx * 4 + 3];
+  float rough = 0.30f + 1.15f * st_ss(-0.5f, 0.6f, st_layered(px * 3.6f, py * 3.6f, 3)) +
+                0.30f * st_layered(px * 11.0f, py * 11.0f, 3);
+
+  for (int32_t si = 0; si < P.num_stamps; ++si) {
+    SnowStampGPU S = stamps[si];
+    float radius = S.radius;
+    float pres = clamp(S.pressure > 0.0f ? S.pressure : 1.0f, 0.1f, 4.0f);
+    if (radius < 0.0f) {
+      float cs = cos(S.yaw_rad), sn = sin(S.yaw_rad);
+      float dx = px - S.start_x, dy = py - S.start_y;
+      float qx = cs * dx + sn * dy, qy = -sn * dx + cs * dy;
+      if (radius < -1.5f) qx = -qx;
+      float edge = st_boot_sole(qx, qy) + 0.006f * st_wave(px * 13.0f, py * 13.0f) +
+                   0.0012f * st_wave(px * 41.0f, py * 41.0f);
+      float ahead = st_ss(0.0f, 0.16f, qy);
+      float tread = 0.006f * st_ss(0.0f, 0.5f, sin(qy * 260.0f + 2.2f * fabs(qx) * 60.0f)) *
+                    st_ss(0.0f, -0.010f, edge);
+      float floor1 = S.start_z + tread + 0.05f * qy - 0.015f * (pres - 1.0f);
+      if (edge < 0.0f && height > floor1) {
+        float sink = height - floor1;
+        comp = max(comp, st_ss(0.0f, 0.05f, sink) * clamp(pres, 0.5f, 1.5f));
+        height = mix(height, floor1, st_ss(0.0f, -0.016f, edge));
+        wet = max(wet, clamp(P.wetness + 0.25f * sink * 10.0f, 0.0f, 1.0f));
+      } else if (edge < 0.13f && edge > 0.0f) {
+        float outward = edge / (0.026f + 0.022f * ahead);
+        float ragged = 0.25f + 0.55f * min(1.7f, rough * rough) +
+                       0.7f * max(0.0f, st_layered(px * 34.0f, py * 34.0f, 2));
+        ragged *= st_ss(0.13f, 0.035f, edge + 0.03f * st_layered(px * 9.0f, py * 9.0f, 2));
+        height += (0.007f + 0.009f * ahead) * outward * exp(1.0f - outward) * ragged * pres;
+        loose = min(1.0f, loose + 0.60f * exp(-outward * 0.7f) * ragged);
+      }
+      continue;
+    }
+    float wx = S.end_x - S.start_x, wy = S.end_y - S.start_y;
+    float wlen2 = wx * wx + wy * wy;
+    float along = clamp(((px - S.start_x) * wx + (py - S.start_y) * wy) / max(wlen2, 1e-9f), 0.0f, 1.0f);
+    float mx = S.start_x + wx * along, my = S.start_y + wy * along, mz = S.start_z + (S.end_z - S.start_z) * along;
+    float dist = sqrt((px - mx) * (px - mx) + (py - my) * (py - my));
+    dist += 0.06f * st_layered(px * 3.1f, py * 3.1f, 3) * st_ss(0.45f, 0.95f, dist / max(radius, 1e-4f));
+    float moved = sqrt(wlen2), dropped = max(0.0f, S.start_z - S.end_z);
+    float deep = max(0.0f, base - (S.end_z - radius)) * pres;
+    float rd = max(0.0f, radius - deep);
+    float mouth = sqrt(max(1e-6f, radius * radius - rd * rd));
+    if (dist < radius) {
+      float under = mz - sqrt(max(0.0f, radius * radius - dist * dist));
+      if (height > under) {
+        float sink = height - under;
+        comp = max(comp, 0.35f * st_ss(0.0f, 0.06f, sink) * pres);
+        loose *= 0.82f;
+        height = under;
+        wet = max(wet, clamp(P.wetness + 0.18f * sink * 10.0f, 0.0f, 1.0f));
+      }
+    }
+    float outward = (dist - mouth * 0.96f) / (0.012f + mouth * 0.54f);
+    if (outward > 0.0f && outward < 6.0f && deep > 0.002f) {
+      float pile = outward * exp(1.0f - outward) * max(0.0f, rough);
+      float share = deep * moved / (2.0f * mouth) * 0.17f + dropped * 0.26f;
+      height += pile * share;
+      loose = min(1.0f, loose + pile * share * 40.0f);
+    }
+  }
+  state_rgba[idx * 4 + 0] = height - base;
+  state_rgba[idx * 4 + 1] = clamp(comp, 0.0f, 1.0f);
+  state_rgba[idx * 4 + 2] = clamp(loose, 0.0f, 1.0f);
+  state_rgba[idx * 4 + 3] = clamp(wet, 0.0f, 1.0f);
+}
+
+kernel void k_snow_tracks_slump(
+    device const int32_t *tiles [[buffer(0)]],
+    device const float *base_h [[buffer(1)]],
+    device const float *in_state [[buffer(2)]],
+    device float *out_state [[buffer(3)]],
+    constant SnowTracksParams &P [[buffer(4)]],
+    uint3 gid [[thread_position_in_grid]])
+{
+  int32_t ti = int32_t(gid.z);
+  if (ti >= P.num_tiles) return;
+  int32_t lx = int32_t(gid.x), ly = int32_t(gid.y);
+  if (lx >= P.tile_size || ly >= P.tile_size) return;
+  int32_t x = tiles[ti * 2 + 0] * P.tile_size + lx;
+  int32_t y = tiles[ti * 2 + 1] * P.tile_size + ly;
+  if (x < 0 || y < 0 || x >= P.res || y >= P.res) return;
+
+  uint idx = uint(y) * uint(P.res) + uint(x);
+  float cell = P.area_size / float(P.res);
+  float px = ((float(x) + 0.5f) / float(P.res) - 0.5f) * P.area_size + P.center_x;
+  float py = ((float(y) + 0.5f) / float(P.res) - 0.5f) * P.area_size + P.center_y;
+  float h_here = (P.has_base ? base_h[idx] : 0.0f) + in_state[idx * 4 + 0];
+  float c_here = in_state[idx * 4 + 1], l_here = in_state[idx * 4 + 2];
+  const int32_t dx[8] = {1, -1, 0, 0, 1, -1, 1, -1};
+  const int32_t dy[8] = {0, 0, 1, -1, 1, -1, -1, 1};
+  const float ds[8] = {1.0f, 1.0f, 1.0f, 1.0f, 1.41421356f, 1.41421356f, 1.41421356f, 1.41421356f};
+  float gained = 0.0f;
+  for (int32_t k = 0; k < 8; ++k) {
+    int32_t nx = clamp(x + dx[k], 0, P.res - 1), ny = clamp(y + dy[k], 0, P.res - 1);
+    uint nidx = uint(ny) * uint(P.res) + uint(nx);
+    float h_there = (P.has_base ? base_h[nidx] : 0.0f) + in_state[nidx * 4 + 0];
+    float drop = h_there - h_here;
+    float firm = max(c_here, in_state[nidx * 4 + 1]);
+    float loose = st_ss(0.15f, 0.7f, max(l_here, in_state[nidx * 4 + 2])) * (1.0f - firm);
+    float holds = 0.8f + 0.55f * st_ss(-0.4f, 0.4f,
+        st_layered((px + float(dx[k]) * cell * 0.5f) * 3.5f + 9.0f,
+                   (py + float(dy[k]) * cell * 0.5f) * 3.5f + 9.0f, 3));
+    float lim = ((holds + 2.2f * firm * firm) * (1.0f - loose) + 0.72f * loose) * P.repose_scale * cell * ds[k];
+    float slides = max(0.0f, fabs(drop) - lim) * 0.12f;
+    gained += (drop >= 0.0f ? slides : -slides);
+  }
+  out_state[idx * 4 + 0] = in_state[idx * 4 + 0] + gained;
+  out_state[idx * 4 + 1] = c_here;
+  out_state[idx * 4 + 2] = clamp(l_here + fabs(gained) * 90.0f, 0.0f, 1.0f);
+  out_state[idx * 4 + 3] = in_state[idx * 4 + 3];
+}
+
+kernel void k_snow_tracks_refill(
+    device const int32_t *tiles [[buffer(0)]],
+    device const float *in_state [[buffer(1)]],
+    device float *out_state [[buffer(2)]],
+    constant SnowTracksParams &P [[buffer(3)]],
+    uint3 gid [[thread_position_in_grid]])
+{
+  int32_t ti = int32_t(gid.z);
+  if (ti >= P.num_tiles) return;
+  int32_t lx = int32_t(gid.x), ly = int32_t(gid.y);
+  if (lx >= P.tile_size || ly >= P.tile_size) return;
+  int32_t x = tiles[ti * 2 + 0] * P.tile_size + lx;
+  int32_t y = tiles[ti * 2 + 1] * P.tile_size + ly;
+  if (x < 0 || y < 0 || x >= P.res || y >= P.res) return;
+
+  uint idx = uint(y) * uint(P.res) + uint(x);
+  float cell = P.area_size / float(P.res);
+  float px = ((float(x) + 0.5f) / float(P.res) - 0.5f) * P.area_size + P.center_x;
+  float py = ((float(y) + 0.5f) / float(P.res) - 0.5f) * P.area_size + P.center_y;
+  float tr = in_state[idx * 4 + 0], tg = in_state[idx * 4 + 1], tb = in_state[idx * 4 + 2], ta = in_state[idx * 4 + 3];
+  float around = 0.0f;
+  for (int32_t k = 0; k < 8; ++k) {
+    float a = float(k) * 0.78539816f;
+    int32_t nx = clamp(int32_t(rint(float(x) + cos(a) * 3.0f)), 0, P.res - 1);
+    int32_t ny = clamp(int32_t(rint(float(y) + sin(a) * 3.0f)), 0, P.res - 1);
+    around += in_state[(uint(ny) * uint(P.res) + uint(nx)) * 4 + 0] * 0.125f;
+  }
+  float shelter = 0.0f;
+  for (int32_t s = 1; s <= 5; ++s) {
+    float dp = (float(s) * 0.035f) / cell;
+    int32_t nx = clamp(int32_t(rint(float(x) - P.wind_x * dp)), 0, P.res - 1);
+    int32_t ny = clamp(int32_t(rint(float(y) - P.wind_y * dp)), 0, P.res - 1);
+    shelter = max(shelter, in_state[(uint(ny) * uint(P.res) + uint(nx)) * 4 + 0] - tr);
+  }
+  float fill = P.refill * (0.35f + 5.0f * st_ss(0.0f, 0.09f, shelter)) * (1.0f + 0.6f * st_wave(px * 5.0f, py * 5.0f));
+  tr = mix(tr, around, min(0.6f, P.refill * 2.4f));
+  tr += (tr < 0.0f) ? min(-tr, fill * 0.085f) : -min(tr, P.refill * tr * 0.55f);
+  out_state[idx * 4 + 0] = tr;
+  out_state[idx * 4 + 1] = max(0.0f, tg - P.refill * 1.4f);
+  out_state[idx * 4 + 2] = max(0.0f, tb - P.refill * 1.5f);
+  out_state[idx * 4 + 3] = max(P.wetness, ta - P.refill * 0.8f);
+}
 )MSL";

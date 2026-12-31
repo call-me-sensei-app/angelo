@@ -166,8 +166,7 @@ class LookCard(kit.BaseCard):
             b.paragraph(iface_(ISO), 12.5, x=b.pad + 2 * b.s)
             b.gap(4)
             b.segmented("iso", [(str(n), str(n)) for n in ISOS], str(self.iso))
-            b.gap(6)
-            b.paragraph(iface_(STOPS, stops="%+.1f" % self.stops()), 12, kit.MUTED)
+            b.caption(iface_(STOPS, stops="%+.1f" % self.stops()), 12)
         if self.error:
             b.gap(10)
             b.notice(ERROR, self.error)

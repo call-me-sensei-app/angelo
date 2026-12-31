@@ -57,6 +57,7 @@ NOT_A_GRANT = {
         "angelo.char_extremity_detail", "angelo.char_foot_contact_setup", "angelo.char_foot_contact_bake",
         "angelo.hair_dynamics_setup", "angelo.hair_dynamics_add_collider",
         "angelo.hair_dynamics_hand_sweep_test", "angelo.hair_dynamics_remove",
+        "angelo.hair_dynamics_cosserat_bake", "angelo.hair_dynamics_cosserat_reset",
         "angelo.char_frame_preset", "angelo.char_proportion_sculpt",
         "angelo.char_skin_reduce", "angelo.garment_fit_map", "angelo.garment_textile_bake",
         "angelo.hair_colorway_switch", "angelo.hair_custom_shapekeys", "angelo.hair_flow_checker",
@@ -71,21 +72,26 @@ NOT_A_GRANT = {
         "angelo.anim_pivot_roll_key", "angelo.anim_pivot_session_bake", "angelo.anim_pivot_session_cancel",
         "angelo.cloth_to_bones", "angelo.full_to_phone_model",
         "angelo.garment_generate_undersleeve", "angelo.garment_bake_arm_correctives",
+        "angelo.char_coupled_recipe", "angelo.anime_face_curves", "angelo.garment_multitier_skirt",
+        "angelo.garment_costume_trim", "angelo.rig_secondary_chains", "angelo.weight_transfer",
+        "angelo.jolt_bake_world", "angelo.jolt_restore_cache", "angelo.jolt_reset_rest",
+        "angelo.hair_guide_cage_build", "angelo.hair_guide_cage_adjust", "angelo.hair_guide_cage_toggle_group",
     ), _SCENE),
     **dict.fromkeys((
         "angelo.export_groom_abc", "angelo.char_export_measure_csv", "angelo.char_foot_contact_export",
         "angelo.hair_colorway_batch_export", "angelo.hair_hm_export_maps", "angelo.hair_turnaround_compare",
-        "angelo.hair_vrchat_export", "angelo.image_to_pbr_export",
+        "angelo.hair_vrchat_export", "angelo.image_to_pbr_export", "angelo.hair_guide_cage_4view",
     ), _EXPORT),
     "angelo.image_to_pbr_pick": _IMPORT,
     "angelo.motion_ref_deck_add_file": _IMPORT,
     "angelo.motion_ref_deck_overlay": _INPUT,
     "angelo.scene_qa_baseline_accept": _LOCAL,
     "angelo.scene_qa_baseline_clear": _NARROWS,
+    "angelo.jolt_free_cache": _NARROWS,
     **dict.fromkeys((
         "angelo.char_measure", "angelo.scene_qa_clearance", "angelo.scene_qa_run",
-        "angelo.scene_qa_sweep", "angelo.server_offload_probe",
-        "angelo.clothing_rom_check", "angelo.reference_camera_check",
+        "angelo.scene_qa_sweep", "angelo.server_offload_probe", "angelo.jolt_inspect_world",
+        "angelo.clothing_rom_check", "angelo.reference_camera_check", "angelo.ipc_inspect_mesh",
     ), _INSPECTS),
     "angelo.macro_save_last": _LOCAL,
     "angelo.semantic_asset_reindex": _LOCAL,
@@ -98,6 +104,8 @@ NOT_A_GRANT = {
     "angelo.blockout_video_render": _EXPORT,   # Render passes under require_write_path, no provider call.
     "angelo.hair_dynamics_bake": ("bakes strand Hair Dynamics to disk inside Angelo Sim Cache "
                                   "(checked by require_write_path); no provider, account, consent or setting"),
+    "angelo.ipc_bake_modifier": ("bakes Cloth/Soft Body modifier via Exact IPC to .bphys point cache on disk "
+                                 "(checked by require_write_path) or shape keys; no provider, account, consent or setting"),
     # 2.1.0 attachment markup (v210-agent-ux).
     "angelo.markup_picture": ("opens the picture viewer on a picture of the chat (a chip's, the newest, or the 3D view "
                               "captured into the chat's own pictures): no file outside the chat, no consent, no spend"),
@@ -227,7 +235,9 @@ NOT_A_GRANT = {
         "angelo.garment_stylized_folds", "angelo.garment_extract_patterns", "angelo.garment_pattern_edit",
         "angelo.garment_auto_arrange", "angelo.garment_measure_ease", "angelo.garment_diagnose",
         "angelo.garment_live_drape", "angelo.garment_flat_retopo", "angelo.garment_procedural_shell",
-        "angelo.deformable_simulate", "angelo.deformable_reset", "angelo.wrinkle_tension_maps",
+        "angelo.garment_tailor_seam_modal",
+        "angelo.deformable_simulate", "angelo.deformable_reset",
+        "angelo.ipc_free_cache", "angelo.ipc_restore_cache", "angelo.wrinkle_tension_maps",
         # v2.5.0 Character Modeling Precision Pack (doc/angelo/char_precision.rst): undoable mesh/shape-key edits & read-only audit.
         "angelo.retopo_surface_draw", "angelo.retopo_insert_loop", "angelo.retopo_extend_strip",
         "angelo.mesh_set_flow", "angelo.mesh_flow_connect", "angelo.mesh_smart_extrude",
@@ -283,10 +293,10 @@ NOT_A_GRANT = {
         "angelo.motion_prompt_strip_remove", "angelo.motion_prompt_sequence_generate",
         "angelo.motion_preview_mannequin", "angelo.motion_apply_preview_to_rig",
         "angelo.realtime_fur", "angelo.remove_realtime_fur", "angelo.restyle_realtime_fur",
-        "angelo.surface_effect", "angelo.vrm_auto_setup", "angelo.vrm_list_op", "angelo.vrm_make_mtoon",
+        "angelo.surface_effect", "angelo.vrm_auto_setup", "angelo.vrm_bake_springs", "angelo.vrm_create_humanoid", "angelo.vrm_list_op", "angelo.vrm_make_mtoon",
         # v3.2.0 3DGS editing/relighting, node-graph co-authoring, visual 3D diff & Scene QA navigation: undoable scene ops.
         "angelo.gsplat_crop", "angelo.gsplat_relight", "angelo.gsplat_composite",
-        "angelo.mesh_to_gsplat", "angelo.node_graph_coauthor_tidy", "angelo.visual_3d_diff",
+        "angelo.mesh_to_gsplat", "angelo.node_graph_arrange", "angelo.node_graph_coauthor_tidy", "angelo.visual_3d_diff",
         "angelo.scene_qa_select", "angelo.scene_qa_jump_frame",
         # v4.0.0 Animated Mesh-to-3DGS & Triangle-Bound Splat Studio: undoable scene ops.
         "angelo.gsplat_mesh_to_animated", "angelo.gsplat_bind_to_mesh",
@@ -338,6 +348,9 @@ NOT_A_GRANT = {
     "angelo.ref_board_audit_sheet": ("writes a 5-view character pre-review audit JSON sheet to the user-chosen path "
                                      "(checked by owned_paths.require_writable) or returns it in memory; no account, "
                                      "consent, spend or setting"),
+    "angelo.visual_diagnostic_sheet": ("captures a read-only turnaround or B&W silhouette PNG contact sheet to the "
+                                       "user-chosen or project path (checked by owned_paths.require_writable) and "
+                                       "optionally shows it in the Image Editor; no account, consent, spend or setting"),
     "angelo.uv_inspect": ("turns on the UV editor's inspection overlay (doc/angelo/uv_inspect.rst), switching to the "
                           "UV Editing workspace when none is open (leaving Director without saving the startup "
                           "preference); reads UVs, writes no data, file, account or setting"),
@@ -389,6 +402,7 @@ NOT_A_GRANT = {
         "angelo.arch_cad_pick_file",    # Picks a local STEP/IGES/DXF/DWG/3DM/IFC file for the CAD & Architecture card.
         "angelo.import_cad",            # Imports a local STEP/IGES/DXF/DWG/3DM file chosen by the person (undoable).
         "angelo.import_vrm",            # Imports a local VRM 1.0/0.x avatar file chosen by the person (undoable).
+        "angelo.import_vrma",           # Imports a local VRM 1.0 Animation (.vrma) file chosen by the person (undoable).
         "angelo.face_audio_lipsync",    # Reads a local WAV/VSE audio track to key ARKit-52 lip-sync curves (undoable).
         "angelo.semantic_asset_search", # Searches local/studio asset index and pulls matched file into scene (undoable).
         "angelo.open_angelo_scene",     # Opens or unpacks a local SHA-256 verified .angelo file or multi-scene bundle chosen by the person.
@@ -440,6 +454,7 @@ NOT_A_GRANT = {
     'angelo.delete_conversation': 'moves a chat to Recently Deleted; its saved options go with it and grant nothing while it is there',
     'angelo.rename_conversation': "changes a chat's title only; its options are untouched",
     'angelo.restore_conversation': 'brings a deleted chat back with the options the person had given it (approval level, Fast, model): their own earlier grant restored as it was, never a wider one',
+    'angelo.inherit_chat': 'starts a fresh chat on the open document carrying only bounded, redacted historical context from the current chat; carries no approvals, script consent, folder grants, or native session and arms RecoveryBarrier before any scene edit',
     'angelo.project_brief': "saves the person's edits of a chat's Project Brief from its own dialog; the brief is context, not a permission",
     'asset.angelo_drag': 'starts the drag of Media Studio items the person pressed on, as the Asset Browser drags assets',
     'asset.angelo_media_drop': ("hands a drop of Media Studio items to angelo.media_drop or media_drop_ui, which put "
@@ -719,6 +734,12 @@ NOT_GRANT_STATE = {
     "new_chat_model.FILE_NAME": ("the person's latest explicit model choice per connection for new chats "
                                  "(new-chat-model.json): validated against the connection's live offered catalog; "
                                  "grants no account, permission or spend authority"),
+    "document_continuity.FILE_NAME": ("bounded ledger of Angelo's own verified .blend saves (document-saves.json, "
+                                      "keyed by hashed canonical path and document id): distinguishes multi-chat "
+                                      "Blender atomic-save inode rotation from external file replacement; grants "
+                                      "no account, permission, script consent, or write root"),
+    "document_continuity.LOCK_FILE": ("cross-process advisory lock file (document-saves.lock) serializing "
+                                      "document-saves.json updates; holds no data and grants nothing"),
     "third_party_mcp.DISMISSED_FILENAME": ("which detected third-party Blender MCP add-ons the person has already "
                                            "dismissed the one-time notice for (third_party_mcp.save_dismissed): only "
                                            "suppresses the corner warning card, never grants access or modifies add-ons"),
@@ -771,7 +792,7 @@ NOT_GRANT_STATE = {
         "snapshot_store.LOCK_NAME", "version_carry_over.LOCK", "version_carry_over.NOTE_NAME",
         "data_migration.NOTE_NAME", "moved_state_notice.NOTE_NAME", "moved_state_notice.RECORD",
         "state_migration.NOTE_NAME", "state_migration.MARKER", "state_paths.CARRY_OVER_RECORD",
-        "session_kept.OWED", "fab_browser_diagnostics.NAME",
+        "session_kept.OWED", "session_kept.INDEX_LOCK", "fab_browser_diagnostics.NAME",
         "fab_browser_profile_allocation.PROFILE_LOCK", "fab_browser_profile_session_windows.PROFILE_LOCK",
         "endpoint_catalog.FILE_NAME",
         # Every GUI Angelo's flock on its state folder, with its pid, start time and hidden session id: the person's
@@ -799,6 +820,10 @@ NOT_GRANT_STATE = {
         "checkpoint_pack_pending.FOLDER",
         "checkpoint_scene_map.FOLDER",
         "path:recovered-",
+        "studios/airflow/spec.FLOW_VIEW_OBJ_PREFIX",
+        "studios/tailor/spec.FINISHED_VIEW_MOD_NAME",
+        "studios/tailor/spec.FINISHED_VIEW_NG_PREFIX",
+        "studios/tailor/spec.FINISHED_VIEW_SOLIDIFY_NAME",
         "worker_paths.CHAT_ID",
         "worker_pool.SCRATCH",
         "worker_process.STATE",
@@ -944,6 +969,12 @@ _X_PATH_RULE = "a name only given to a path rule (where a file would go), never 
 _FAB_CHROME_PROBE = "fab_browser_profile_session_windows.WindowsProfileLease._inactive_observation"
 NOT_STATE = {
     "openpbr_spec.POM_GROUP_PREFIX": _X_NOT_FILE,
+    "studios/parametric_character/coupled_cascade.HAIR_HUE_NODE_NAME": _X_NOT_FILE,
+    "studios/parametric_character/spec.SECONDARY_CHAIN_BONE_PREFIX": _X_NOT_FILE,
+    "path:angelo-gc-4view-": "ephemeral TemporaryDirectory prefix for rendering 4-view Hair Guide Cage tiles before PNG assembly; no grant state",
+    **dict.fromkeys(("path:.bphys", "path:angelo-ipc-cache", "path:blendcache_",
+                     "path:angelo-jolt-cache", "path:_jolt", "path:_000001_00.bphys"),
+                    "Blender point-cache .bphys file suffix/folder written under require_write_path for Exact IPC / Jolt baking; no grant state"),
     **dict.fromkeys(("animator_tools_math.REPATH_CURVE_PREFIX", "animator_tools_math.TEMP_PIVOT_PREFIX",
                      "animator_pivot_session.COLLECTION_PREFIX", "animator_pivot_session.CON_LOC_NAME",
                      "animator_pivot_session.CON_ROT_NAME", "animator_pivot_session.OUT_LOC_NAME",
@@ -986,6 +1017,7 @@ NOT_STATE = {
                      "studios/crowd_studio/spec.CROWD_NODE_GROUP_PREFIX",
                      "studios/crowd_studio/spec.CROWD_BANK_PREFIX"), _X_NOT_FILE),
     **dict.fromkeys(("gpu_sim_native_bridge._LIB_PATH", "deformable_native_ctypes._LIB_PATH",
+                     "jolt_physics_ctypes._LIB_PATH",
                      "studios/treegen/native._LIB_PATH",
                      "server_pool_worker.HEADLESS_SCRIPT",
                      "component_packs_manifest.DEFAULT_MANIFEST_PATH", "fracture_damage_presets.ASSET_REL_PATH",
@@ -1006,8 +1038,8 @@ NOT_STATE = {
         "path:converted.dxf", "path:frame_", "path:game_preflight_report.json",
         "path:guide_", "path:%s_%s.png", "path:manifest.json", "path:raw_", "path:tile_", "path:wb_", "path:wedge_dag_",
         "v300_commit_helpers.DEEP_EXR_CAMERA_CHAN_NAME", "v300_commit_helpers.DEEP_EXR_MANIFEST_NAME",
-        "path:Angelo_Exports", "path:.checkpoint.json", "path:.csv", "path:.md", "path:.provenance.json",
-        "path:.vrm", "path:LICENSE.md", "path:image.png", "path:in", "path:input.dwg", "path:input.dxf",
+        "path:Angelo_Exports", "path:blendcache_jolt", "path:.checkpoint.json", "path:.csv", "path:.md", "path:.provenance.json",
+        "path:.vrm", "path:.vrma", "path:LICENSE.md", "path:image.png", "path:tex_", "path:in", "path:input.dwg", "path:input.dxf",
         "path:out", "path:shot", "path:stage.glb",
         "path:.angelo_exp_", "path:.i2pbr_", "path:.json.tmp", "path:.mtl", "path:.mtlx.tmp",
         "path:.m4a", "path:.txt", "path:AngeloHairVRChatSetup.cs", "path:_ORM.png",

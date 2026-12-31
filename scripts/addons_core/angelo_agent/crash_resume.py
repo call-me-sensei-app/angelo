@@ -94,7 +94,18 @@ def close_open(rows, keep=None):
     return changed
 
 
-def cut_off(rows, alive=None, token=None):
+def lease_owned_here(controller):
+    """True when THIS process actually holds the OS kernel lease on ``controller``'s chat file
+    (cross-platform: macOS/Linux flock + Windows LockFileEx). A crash releases the kernel lease
+    automatically, proving any foreign ``open_turn`` owner is dead even if the OS reused its PID."""
+    store = getattr(controller, "store", None)
+    writer = getattr(store, "_writer", None)
+    if writer is None:
+        return False
+    return "_lease" in vars(writer)
+
+
+def cut_off(rows, alive=None, token=None, *, lease_held=False):
     """The index of the newest request when it was cut off by a process that has ended, else None."""
     token, alive = TOKEN if token is None else token, _alive if alive is None else alive
     requests = _requests(rows)
@@ -104,7 +115,9 @@ def cut_off(rows, alive=None, token=None):
     marker = rows[index].get(OPEN)
     if not isinstance(marker, dict):
         return None
-    if marker.get("run") == token["run"] or alive(marker.get("pid")):
+    if marker.get("run") == token["run"]:
+        return None
+    if not lease_held and alive(marker.get("pid")):
         return None
     return index
 

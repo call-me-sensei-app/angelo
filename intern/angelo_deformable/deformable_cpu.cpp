@@ -1064,7 +1064,7 @@ static void compute_physics_gradient_cpu(
         gs = d * keff;
       } else {
         float dist = len3(d);
-        if (dist <= 1e-6f) continue;
+        if (dist <= s_rest || dist <= 1e-6f) continue;
         gs = d * (keff * (dist - s_rest) / dist);
       }
       add_v3(st.grad.data(), a, -gs);
@@ -2353,7 +2353,7 @@ ANGELO_DEF_API int32_t angelo_def_set_cloth_aniso(
     if (tri_ortho && st.num_tris > 0) {
       st.tri_ortho.assign(tri_ortho, tri_ortho + n4);
       st.use_tri_ortho = 1;
-    } else if (tri_ortho == nullptr && stitch_rest == nullptr && stitch_scale == nullptr && bend_nonlinear <= 0.0f) {
+    } else if (tri_ortho == nullptr && bend_nonlinear < -0.5f) {
       st.use_tri_ortho = 0;
     }
     if (stitch_rest && st.num_stitches > 0) {

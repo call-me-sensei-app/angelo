@@ -352,19 +352,21 @@ def export_scene_glb(filepath):
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_suffix(".tmp.glb")
     kwargs = _build_gltf_export_kwargs(tmp)
-    try:
-        bpy.ops.export_scene.gltf(**kwargs)
-    except TypeError:
+    from .engine_export_state import suppress_camera_flatten
+    with suppress_camera_flatten():
         try:
-            rna = bpy.ops.export_scene.gltf.get_rna_type()
-            supported = set(rna.properties.keys()) if hasattr(rna, "properties") else None
-        except Exception:
-            supported = None
-        if supported:
-            bpy.ops.export_scene.gltf(**_build_gltf_export_kwargs(tmp, supported_props=supported))
-        else:
-            minimal = {"filepath": str(tmp), "export_format": "GLB", "export_yup": True, "use_visible": True}
-            bpy.ops.export_scene.gltf(**minimal)
+            bpy.ops.export_scene.gltf(**kwargs)
+        except TypeError:
+            try:
+                rna = bpy.ops.export_scene.gltf.get_rna_type()
+                supported = set(rna.properties.keys()) if hasattr(rna, "properties") else None
+            except Exception:
+                supported = None
+            if supported:
+                bpy.ops.export_scene.gltf(**_build_gltf_export_kwargs(tmp, supported_props=supported))
+            else:
+                minimal = {"filepath": str(tmp), "export_format": "GLB", "export_yup": True, "use_visible": True}
+                bpy.ops.export_scene.gltf(**minimal)
     if tmp.is_file():
         from . import shared_replace
         shared_replace.replace(tmp, target)

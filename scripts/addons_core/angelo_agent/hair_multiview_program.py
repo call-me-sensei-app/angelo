@@ -208,11 +208,27 @@ def apply_hair_turnaround_compare(context, operation):
     depsgraph = context.view_layer.depsgraph
     ref_sc = _ref_scene(context)
 
-    targets = []
+    from .studios.hair_salon import guide_cage_scene as gcsn
+    live_sc = _live_scene(context)
+    targets, used_live_targets = [], False
     for ref in p.get("target_objects") or ():
         o = context.resolve(ref)
-        _mesh(context, o, readonly=True)
-        targets.append(o)
+        if o.type == "EMPTY" and (o.get("angelo_hair_guide_cage_v1") or o.get("angelo_hair_salon_v1")):
+            is_cage = bool(o.get("angelo_hair_guide_cage_v1"))
+            _kids = gcsn.owned_children_in_scene(o, context.scene) if is_cage else [c for c in o.children if gcsn.is_in_scene(c, context.scene)]
+            owned_meshes = [c for c in _kids if c.type == "MESH" and c.get(WALL_TAG) and not c.hide_viewport]
+            if not owned_meshes and live_sc is not None:
+                orig_o = (getattr(context, "originals", None) or {}).get(ref) or live_sc.objects.get(gcsn.logical_root_name(o.name))
+                if orig_o is not None:
+                    _lkids = gcsn.owned_children_in_scene(orig_o, live_sc) if is_cage else [c for c in orig_o.children if gcsn.is_in_scene(c, live_sc)]
+                    owned_meshes = [c for c in _lkids if c.type == "MESH" and c.get(WALL_TAG) and not c.hide_viewport]
+                    used_live_targets = used_live_targets or bool(owned_meshes)
+            if not owned_meshes:
+                raise RefusalError(f"Hair root '{o.name}' has no visible lock meshes to compare (emit_mode may be GUIDES_ONLY)", code="VALIDATION")
+            targets.extend(owned_meshes)
+        else:
+            _mesh(context, o, readonly=True)
+            targets.append(o)
     ctx_objs = []
     for ref in p.get("context_objects") or ():
         o = context.resolve(ref)
@@ -227,8 +243,8 @@ def apply_hair_turnaround_compare(context, operation):
     if out_dir is not None:
         require_write_path(out_dir, forbid_symlinks=True)
 
-    eval_targets, fallback_dg = targets, None
-    live_sc = _live_scene(context)
+    eval_targets = targets
+    fallback_dg = live_sc.view_layers[0].depsgraph if (used_live_targets and live_sc is not None) else None
     if not eval_targets and live_sc is not None:
         fallback_dg = live_sc.view_layers[0].depsgraph
         staged_orig_uids = {
@@ -265,12 +281,21 @@ def apply_hair_turnaround_compare(context, operation):
 
 
 def _resolve_required_live_objs(stage, live_scene, resolve_live, refs, label):
+    from .studios.hair_salon import guide_cage_scene as gcsn
     out = []
     for r in refs:
         obj = resolve_live(stage, live_scene, r)
         if obj is None:
             raise RefusalError(f"Turnaround compare {label} {r!r} could not be resolved in live scene at commit", code="STALE_DEPENDENCY")
-        out.append(obj)
+        if label == "target" and obj.type == "EMPTY" and (obj.get("angelo_hair_guide_cage_v1") or obj.get("angelo_hair_salon_v1")):
+            is_cage = bool(obj.get("angelo_hair_guide_cage_v1"))
+            _kids = gcsn.owned_children_in_scene(obj, live_scene) if is_cage else [c for c in obj.children if gcsn.is_in_scene(c, live_scene)]
+            owned = [c for c in _kids if c.type == "MESH" and c.get(WALL_TAG) and not c.hide_viewport]
+            if not owned:
+                raise RefusalError(f"Hair root '{obj.name}' has no visible lock meshes to compare at commit", code="VALIDATION")
+            out.extend(owned)
+        else:
+            out.append(obj)
     return out
 
 

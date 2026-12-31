@@ -67,7 +67,7 @@ set(WITH_HYDRA                     OFF CACHE BOOL "" FORCE)
 # Keep MaterialX ON because precompiled libusd_ms.so enables usdMtlx and expects materialx/libraries.
 set(WITH_MATERIALX                 ON  CACHE BOOL "" FORCE)
 set(WITH_BULLET                    ON  CACHE BOOL "" FORCE)
-set(WITH_JOLT                      OFF CACHE BOOL "" FORCE)
+set(WITH_JOLT                      ON  CACHE BOOL "" FORCE)
 set(WITH_CODEC_FFMPEG              ON  CACHE BOOL "" FORCE)
 set(WITH_DRACO                     ON  CACHE BOOL "" FORCE)
 set(WITH_MESHOPTIMIZER             ON  CACHE BOOL "" FORCE)

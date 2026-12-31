@@ -641,25 +641,47 @@ ccl_device Spectrum volume_transmittance(KernelGlobals kg,
   const float shade_offset = path_state_rng_1D(kg, rng_state, PRNG_VOLUME_SHADE_OFFSET);
   const float step_size = ray_length / float(samples);
 
-  if (N == 1) {
-    /* Only compute the biased estimator. */
-    Spectrum tau_k = zero_spectrum();
-    for (int i = 0; i < k; i++) {
-      const float shade_t = min(t.max, t.min + (shade_offset + i) * step_size);
-      sd->P = ray->P + ray->D * shade_t;
-      tau_k += volume_shader_eval_extinction<shadow>(kg, state, sd, path_visibility, path_flag);
-    }
-    /* OneAPI has some problem with exp(-0 * FLT_MAX). */
-    return is_zero(tau_k) ? one_spectrum() : exp(-tau_k * step_size);
+  /* Hoist single static volume setup out of the N*k stepping loop while keeping a single
+   * svm_eval_nodes call site for both N == 1 and N > 1 (avoids duplicating shader IR on GPU). */
+  const VolumeStack entry0 = volume_stack_read<shadow>(state, 0);
+  if (entry0.shader == SHADER_NONE) {
+    return one_spectrum();
   }
+
+  const VolumeStack entry1 = volume_stack_read<shadow>(state, 1);
+  bool single_static_volume = false;
+  if (entry1.shader == SHADER_NONE) {
+    const int cached_shader_flag = kernel_data_fetch(shaders, (entry0.shader & SHADER_MASK)).flags;
+    uint cached_object_flag = 0;
+    if (entry0.object != OBJECT_NONE) {
+      cached_object_flag = kernel_data_fetch(object_flag, entry0.object);
+      if (shadow && !(kernel_data_fetch(objects, entry0.object).visibility & path_visibility)) {
+        return one_spectrum();
+      }
+    }
+    if ((cached_object_flag & SD_OBJECT_HAS_VOLUME_MOTION) == 0) {
+      single_static_volume = true;
+      sd->object = entry0.object;
+      sd->shader = entry0.shader;
+      sd->shader_flag = cached_shader_flag;
+      sd->object_flag = cached_object_flag;
+#  ifdef __OBJECT_MOTION__
+      if (entry0.object != OBJECT_NONE) {
+        shader_setup_object_transforms(kg, sd, sd->time);
+      }
+#  endif
+    }
+  }
+
+  const uint32_t eval_path_flag = path_flag | PATH_RAY_EXTINCTION;
 
   /* Estimations of optical thickness. */
   Spectrum tau_j[2];
   tau_j[0] = zero_spectrum();
   tau_j[1] = zero_spectrum();
   Spectrum tau_j_1 = zero_spectrum();
-
   Spectrum T_k = zero_spectrum();
+
   for (int n = 0; n < N; n++) {
     Spectrum tau_k = zero_spectrum();
     for (int i = 0; i < k; i++) {
@@ -667,12 +689,68 @@ ccl_device Spectrum volume_transmittance(KernelGlobals kg,
       const float shade_t = min(t.max, t.min + (shade_offset + step) * step_size);
       sd->P = ray->P + ray->D * shade_t;
 
-      const Spectrum tau = step_size * volume_shader_eval_extinction<shadow>(
-                                           kg, state, sd, path_visibility, path_flag);
+      sd->num_closure = 0;
+      sd->num_closure_left = 0;
+      sd->runtime_flag = SR_IS_VOLUME_SHADER_EVAL | (sd->runtime_flag & ~SR_CLOSURE_FLAG);
 
-      tau_k += tau * N;
-      tau_j[step % 2] += tau * 2.0f;
-      tau_j_1 += tau;
+      for (int v = 0;; v++) {
+        if (!single_static_volume) {
+          const VolumeStack entry = volume_stack_read<shadow>(state, v);
+          if (entry.shader == SHADER_NONE) {
+            break;
+          }
+          sd->object = entry.object;
+          sd->shader = entry.shader;
+          sd->shader_flag = kernel_data_fetch(shaders, (sd->shader & SHADER_MASK)).flags;
+          sd->object_flag = 0;
+          if (sd->object != OBJECT_NONE) {
+            sd->object_flag = kernel_data_fetch(object_flag, sd->object);
+            if (shadow && !(kernel_data_fetch(objects, sd->object).visibility & path_visibility)) {
+              continue;
+            }
+#  ifdef __OBJECT_MOTION__
+            shader_setup_object_transforms(kg, sd, sd->time);
+            volume_shader_motion_blur(kg, sd);
+#  endif
+          }
+        }
+
+#  ifdef __OSL__
+        if (kernel_data.kernel_features & KERNEL_FEATURE_OSL_SHADING) {
+          osl_eval_nodes<SHADER_TYPE_VOLUME>(kg, state, sd, path_visibility, eval_path_flag);
+        }
+        else
+#  endif
+        {
+#  ifdef __SVM__
+          svm_eval_nodes<KERNEL_FEATURE_NODE_MASK_VOLUME, SHADER_TYPE_VOLUME>(
+              kg, state, sd, nullptr, path_visibility, eval_path_flag);
+#  endif
+        }
+
+        if (single_static_volume) {
+          break;
+        }
+      }
+
+      const Spectrum extinction = (sd->runtime_flag & SR_EXTINCTION) ?
+                                      sd->closure_transparent_extinction :
+                                      zero_spectrum();
+
+      if (N == 1) {
+        tau_k += extinction;
+      }
+      else {
+        const Spectrum tau = step_size * extinction;
+        tau_k += tau * N;
+        tau_j[step % 2] += tau * 2.0f;
+        tau_j_1 += tau;
+      }
+    }
+
+    if (N == 1) {
+      /* OneAPI has some problem with exp(-0 * FLT_MAX). */
+      return is_zero(tau_k) ? one_spectrum() : exp(-tau_k * step_size);
     }
     T_k += exp(-tau_k);
   }

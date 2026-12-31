@@ -56,26 +56,49 @@ def mark_staged_tree_edited(block):
     return node_edit_spec.is_edited(block)
 
 
-def resolve_patch_tree(context, obj, p):
+def resolve_patch_tree(context, obj, p, *, layout_only=False):
     dom = p["domain"]
     if dom == "COMPOSITOR":
-        tree = getattr(context.scene, "compositing_node_group", None)
+        want_ng = p.get("node_group")
+        seeded = context.extras.get("v330_compositor_seeded") or []
+        active_idx = int(context.extras.get("v330_compositor_active_index", 0) or 0)
+        picked = None
+        if seeded:
+            if want_ng:
+                picked = next((e for e in seeded if e["orig_name"] == want_ng or e["name"] == want_ng), None)
+            elif 0 <= active_idx < len(seeded):
+                picked = seeded[active_idx]
+            else:
+                picked = seeded[0]
+        if picked is not None:
+            tree = picked["tree"]
+            context.extras["v330_compositor"] = {"tree": tree, "effect_index": picked["index"], "effect_name": picked["name"]}
+            return tree, False
+        from . import compositor_stack
+        existing_groups = compositor_stack.groups(context.scene)
+        tree = next((g for g in existing_groups if not want_ng or g.name == want_ng), None)
         if tree is None:
-            tree = context.track_id(bpy.data.node_groups.new(name=p.get("node_group") or "AngeloCompositor", type="CompositorNodeTree"))
+            if layout_only:
+                raise RefusalError("No existing compositor node tree found to arrange", code="VALIDATION")
+            tree = context.track_id(bpy.data.node_groups.new(name=want_ng or "AngeloCompositor", type="CompositorNodeTree"))
         elif tree not in context.owned_ids:
             tree = context.track_id(tree.copy())
-        context.scene.compositing_node_group = tree
-        context.extras["v330_compositor"] = True
+        context.extras["v330_compositor"] = {"tree": tree, "effect_index": None, "effect_name": want_ng or ""}
         return tree, False
     if dom == "WORLD":
         w = context.scene.world
         if w is None:
+            if layout_only:
+                raise RefusalError("No existing World node tree found to arrange", code="VALIDATION")
             w = context.track_id(bpy.data.worlds.new(name="AngeloWorld"))
             context.scene.world = w
         elif w not in context.owned_ids:
             w = context.track_id(w.copy())
             context.scene.world = w
-        w.use_nodes = True
+        if getattr(w, "node_tree", None) is None:
+            if layout_only:
+                raise RefusalError("World has no editable node tree to arrange", code="VALIDATION")
+            w.use_nodes = True
         if w.node_tree is not None:
             context.owned_ids.add(w.node_tree)
         return w.node_tree, mark_staged_tree_edited(w)
@@ -83,16 +106,25 @@ def resolve_patch_tree(context, obj, p):
         if obj is None or obj.type != "LIGHT":
             raise RefusalError("LIGHT patch requires a LIGHT object", code="VALIDATION")
         context.require_private(obj.data)
-        obj.data.use_nodes = True
+        if getattr(obj.data, "node_tree", None) is None:
+            if layout_only:
+                raise RefusalError("Light has no editable node tree to arrange", code="VALIDATION")
+            obj.data.use_nodes = True
         if obj.data.node_tree is not None:
             context.owned_ids.add(obj.data.node_tree)
         return obj.data.node_tree, False
     if dom == "GEOMETRY":
         if obj is None:
             raise RefusalError("GEOMETRY patch requires a staged target object", code="VALIDATION")
-        mod = (obj.modifiers.get(p["modifier"]) if p.get("modifier") else next((m for m in obj.modifiers if m.type == "NODES"), None)) or obj.modifiers.new(name=p.get("modifier") or "GeometryNodes", type="NODES")
+        mod = obj.modifiers.get(p["modifier"]) if p.get("modifier") else next((m for m in obj.modifiers if m.type == "NODES"), None)
+        if mod is None:
+            if layout_only:
+                raise RefusalError("No existing Geometry Nodes modifier found to arrange", code="VALIDATION")
+            mod = obj.modifiers.new(name=p.get("modifier") or "GeometryNodes", type="NODES")
         ng = mod.node_group
         if ng is None:
+            if layout_only:
+                raise RefusalError("Geometry Nodes modifier has no node group to arrange", code="VALIDATION")
             src_ng = bpy.data.node_groups.get(p["node_group"]) if p.get("node_group") else None
             ng = (src_ng if src_ng in context.owned_ids else context.track_id(src_ng.copy())) if src_ng is not None else context.track_id(bpy.data.node_groups.new(name=p.get("node_group") or f"{obj.name}_GN", type="GeometryNodeTree"))
             mod.node_group = ng
@@ -113,11 +145,13 @@ def resolve_patch_tree(context, obj, p):
         if mat is None and want in bpy.data.materials:
             src_m = bpy.data.materials[want]
             mat = src_m if src_m in context.owned_ids else context.track_id(src_m.copy())
-            if hasattr(obj.data, "materials"):
+            if not layout_only and hasattr(obj.data, "materials"):
                 obj.data.materials.append(mat)
     else:
         mat = obj.active_material
     if mat is None:
+        if layout_only:
+            raise RefusalError("No existing material node tree found to arrange", code="VALIDATION")
         mat = context.track_id(bpy.data.materials.new(name=want or "AngeloMat"))
         if hasattr(obj.data, "materials"):
             obj.data.materials.append(mat)
@@ -129,7 +163,10 @@ def resolve_patch_tree(context, obj, p):
             if sl.material == mat:
                 sl.material = clone
         mat = clone
-    mat.use_nodes = True
+    if getattr(mat, "node_tree", None) is None:
+        if layout_only:
+            raise RefusalError("Material has no editable node tree to arrange", code="VALIDATION")
+        mat.use_nodes = True
     if mat.node_tree is not None:
         context.owned_ids.add(mat.node_tree)
     return mat.node_tree, mark_staged_tree_edited(mat)

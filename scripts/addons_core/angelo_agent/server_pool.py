@@ -10,7 +10,7 @@ import tempfile
 import threading
 import time
 
-from . import app_launch, owned_paths, protocol, worker_channel
+from . import app_launch, external_cli_protocol, owned_paths, protocol, worker_channel
 from .server_pool_worker import (
     DEFAULT_HARD_WORKER_RSS_MB,
     DEFAULT_IDLE_REAP_SECONDS,
@@ -246,7 +246,7 @@ class WarmServerWorker:
         req_error = None
         try:
             answer = client.request(req, timeout=float(timeout))
-        except protocol.FrameError as exc:
+        except external_cli_protocol.FrameError as exc:
             req_error = ServerPoolError(str(exc), code="PAYLOAD_TOO_LARGE")
         except OSError as exc:
             req_error = exc

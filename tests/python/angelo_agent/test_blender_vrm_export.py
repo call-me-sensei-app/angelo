@@ -31,15 +31,20 @@ from angelo_agent import (  # noqa: E402
     engine_export_files,
     vrm_export,
     vrm_glb,
+    vrm_humanoid,
+    vrm_overlay,
     vrm_props,
+    vrm_sandbox,
     vrm_spec,
+    vrm_spring_bake,
     vrm_ui,
     vrm_verify,
+    vrm_vrma_import,
 )
 
 OUT = Path(os.environ.get("ANGELO_QA_DIR") or Path(tempfile.gettempdir(), "angelo-vrm-export-qa"))
 OUT.mkdir(parents=True, exist_ok=True)
-WORK = Path(tempfile.mkdtemp(prefix="angelo-vrm-e2e-"))
+WORK = Path(tempfile.mkdtemp(prefix="angelo-vrm-e2e-")).resolve()
 checks, details = {}, {}
 
 
@@ -504,6 +509,355 @@ def test_translated_armature_rigid_child_external_thumb_and_bake_pose():
     hand_posed_pos = (worlds_p[hand_ni_p][0][3], worlds_p[hand_ni_p][1][3], worlds_p[hand_ni_p][2][3])
     shift = math.dist(hand_posed_pos, hand_rest_pos)
     assert shift > 0.30, f"bake_pose=True did not move hand: {hand_rest_pos} vs {hand_posed_pos} (dist={shift})"
+    return True
+
+
+@case
+def test_create_vrm_humanoid_starter_and_vrma_import_roundtrip():
+    # 1. Create canonical 55-bone VRM Humanoid starter via operator on an empty scene.
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    _ensure_registered()
+    assert "FINISHED" in bpy.ops.angelo.vrm_create_humanoid(name="StarterVRM", height=1.70)
+    starter = bpy.data.objects.get("StarterVRM")
+    assert starter is not None and starter.type == "ARMATURE"
+    assert len(starter.data.bones) == 55
+    assert starter.data.angelo_vrm.humanoid.hips == "hips"
+    assert starter.data.angelo_vrm.humanoid.leftIndexDistal == "leftIndexDistal"
+    assert len(starter.data.angelo_vrm.colliders) >= 4
+    val_rep = vrm_export.validate_vrm(bpy.context, starter)
+    # Only warning/error allowed on an unskinned bare starter is vrm_no_meshes.
+    non_mesh_errs = [f for f in val_rep["findings"] if f["severity"] == "error" and f["code"] != "vrm_no_meshes"]
+    assert not non_mesh_errs, val_rep
+
+    # 2. Export a .vrma clip from an animated rolled armature (with hips travel + arm raise),
+    # then import it back onto the canonical VRM Humanoid starter AND into an empty scene!
+    arm_src, _body, _glasses, _mat, _thumb = _build_full_vrm_character(facing_plus_y=False)
+    vrm_export.auto_setup_vrm(bpy.context, arm_src)
+    bpy.context.scene.frame_start = 1
+    bpy.context.scene.frame_end = 10
+    pb_arm = arm_src.pose.bones["leftUpperArm"]
+    pb_arm.rotation_mode = "XYZ"
+    pb_arm.rotation_euler = (0.0, 0.0, 0.0)
+    pb_arm.keyframe_insert(data_path="rotation_euler", frame=1)
+    pb_arm.rotation_euler = (0.0, 0.0, 0.85)
+    pb_arm.keyframe_insert(data_path="rotation_euler", frame=10)
+    pb_hips = arm_src.pose.bones["hips"]
+    pb_hips.location = (0.0, 0.0, 0.0)
+    pb_hips.keyframe_insert(data_path="location", frame=1)
+    pb_hips.location = (0.0, 0.25, 0.0)
+    pb_hips.keyframe_insert(data_path="location", frame=10)
+
+    vrma_path = str(WORK / "roundtrip_wave.vrma")
+    exp_rep = vrm_export.export_vrma(bpy.context.window_manager.windows[0], vrma_path, armature=arm_src)
+    assert exp_rep["verified"] and exp_rep["verdict"] == "clean", exp_rep
+
+    # Import onto empty scene -> auto-creates a 55-bone VRM Humanoid armature and keys Blender 5.3 Action/ChannelBag.
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    _ensure_registered()
+    assert "FINISHED" in bpy.ops.angelo.import_vrma(filepath=vrma_path, frame_start=1, create_armature_if_missing=True)
+    imp_arm = next((o for o in bpy.data.objects if o.type == "ARMATURE"), None)
+    assert imp_arm is not None and len(imp_arm.data.bones) == 55
+    assert imp_arm.animation_data is not None and imp_arm.animation_data.action is not None
+    bpy.context.scene.frame_set(1)
+    bpy.context.view_layer.update()
+    hand_f1 = (imp_arm.matrix_world @ imp_arm.pose.bones["leftHand"].head).copy()
+    bpy.context.scene.frame_set(10)
+    bpy.context.view_layer.update()
+    hand_f10 = (imp_arm.matrix_world @ imp_arm.pose.bones["leftHand"].head).copy()
+    assert (hand_f10 - hand_f1).length > 0.25, f"Imported VRMA did not animate arm: {hand_f1} -> {hand_f10}"
+    return True
+
+
+@case
+def test_mtoon_import_roundtrip_and_live_viewport_shader():
+    arm, body, _glasses, mat_toon, thumb = _build_full_vrm_character(facing_plus_y=False)
+    vrm_export.auto_setup_vrm(bpy.context, arm)
+    # Configure rich custom MToon parameters + embedded matcap texture.
+    mcfg = mat_toon.angelo_vrm_mtoon
+    mcfg.use_custom = True
+    mcfg.enabled = True
+    mcfg.shade_color = (0.45, 0.32, 0.52)
+    mcfg.shading_shift = -0.18
+    mcfg.shading_toony = 0.92
+    mcfg.gi_equalization = 0.75
+    mcfg.rim_color = (0.85, 0.60, 0.40)
+    mcfg.rim_fresnel_power = 4.0
+    mcfg.outline_mode = "worldCoordinates"
+    mcfg.outline_width = 0.0035
+    mcfg.matcap_texture = thumb
+    # Build live viewport MToon shader and verify dual EEVEE NPR + Cycles Toon outputs.
+    bpy.context.view_layer.objects.active = body
+    body.active_material_index = 0
+    assert "FINISHED" in bpy.ops.angelo.vrm_make_mtoon()
+    nt_nodes = mat_toon.node_tree.nodes
+    assert any(n.type == "GROUP" and n.get("angelo_npr_stylized_group") for n in nt_nodes), "Expected AngeloNPRStylized group"
+    assert any(n.type == "BSDF_TOON" for n in nt_nodes), "Expected Cycles Toon BSDF fallback"
+    targets = {n.target for n in nt_nodes if n.type == "OUTPUT_MATERIAL"}
+    assert "EEVEE" in targets and "CYCLES" in targets, targets
+
+    win = bpy.context.window_manager.windows[0]
+    vrm1_path = str(WORK / "mtoon_rt_v1.vrm")
+    vrm0_path = str(WORK / "mtoon_rt_v0.vrm")
+    assert vrm_export.export_vrm(win, vrm1_path, spec_version="1.0")["verified"]
+    assert vrm_export.export_vrm(win, vrm0_path, spec_version="0.0")["verified"]
+
+    # Re-import BOTH VRM 1.0 and VRM 0.x via angelo.import_vrm and verify lossless MToon hydration + live shader + clean re-export!
+    for label, path in (("1.0", vrm1_path), ("0.0", vrm0_path)):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        _ensure_registered()
+        assert "FINISHED" in bpy.ops.angelo.import_vrm(filepath=path, build_mtoon_shaders=True)
+        imp_mat = bpy.data.materials.get("AnimeSkinToon")
+        assert imp_mat is not None, f"Missing AnimeSkinToon after VRM {label} import"
+        icfg = imp_mat.angelo_vrm_mtoon
+        assert icfg.use_custom and icfg.enabled and not icfg.unlit, f"VRM {label} MToon not hydrated"
+        assert abs(icfg.shade_color[0] - 0.45) < 0.03, (label, tuple(icfg.shade_color))
+        assert abs(icfg.shading_shift - (-0.18)) < 0.03, (label, icfg.shading_shift)
+        assert abs(icfg.shading_toony - 0.92) < 0.03, (label, icfg.shading_toony)
+        assert abs(icfg.rim_color[0] - 0.85) < 0.03, (label, tuple(icfg.rim_color))
+        assert icfg.outline_mode == "worldCoordinates", (label, icfg.outline_mode)
+        assert abs(icfg.outline_width - 0.0035) < 0.0005, (label, icfg.outline_width)
+        assert icfg.matcap_texture is not None and icfg.matcap_texture.packed_file is not None, f"VRM {label} matcap lost"
+        assert icfg.matcap_texture.filepath == "", f"Temp path leaked into matcap image: {icfg.matcap_texture.filepath!r}"
+        assert any(n.type == "GROUP" and n.get("angelo_npr_stylized_group") for n in imp_mat.node_tree.nodes)
+        # Clean re-export proves zero path leaks and preserved MToon parameters!
+        re_out = str(WORK / f"mtoon_reexport_{label}.vrm")
+        re_rep = vrm_export.export_vrm(bpy.context.window_manager.windows[0], re_out, spec_version="1.0")
+        assert re_rep["verified"] and re_rep["verdict"] == "clean", (label, re_rep)
+    return True
+
+
+@case
+def test_expression_preview_gizmos_and_per_joint_springs():
+    arm, body, _glasses, _mat, _thumb = _build_full_vrm_character(facing_plus_y=False)
+    vrm_export.auto_setup_vrm(bpy.context, arm)
+    cfg = arm.data.angelo_vrm
+
+    # 1. Live expression preview sliders drive shape keys and export guards rest morph weights!
+    expr_happy = next((e for e in cfg.expressions if e.name == "happy"), None)
+    assert expr_happy is not None and len(expr_happy.binds) > 0
+    expr_happy.preview_weight = 0.75
+    kb_smile = body.data.shape_keys.key_blocks.get(expr_happy.binds[0].shape_key)
+    assert kb_smile is not None and kb_smile.value > 0.3, f"Preview slider did not drive shape key: {kb_smile.value}"
+
+    out_guard = str(WORK / "preview_guard.vrm")
+    rep_g = vrm_export.export_vrm(bpy.context.window_manager.windows[0], out_guard, spec_version="1.0")
+    assert rep_g["verified"] and rep_g["verdict"] == "clean", rep_g
+    # Rest weights in exported GLB must be 0.0 while live scene preview state is restored afterwards!
+    doc_g, _ = vrm_glb.parse_glb(Path(out_guard).read_bytes())
+    for mesh_doc in doc_g.get("meshes") or ():
+        assert all(abs(w) < 1e-6 for w in (mesh_doc.get("weights") or ())), mesh_doc.get("weights")
+    assert kb_smile.value > 0.3, "Export mutated live preview shape key without restoring"
+    assert "FINISHED" in bpy.ops.angelo.vrm_list_op(action="RESET_EXPR_PREVIEW")
+    assert abs(expr_happy.preview_weight) < 1e-6 and abs(kb_smile.value) < 1e-6
+
+    # 2. 3D viewport collider / spring joint / eye-offset gizmo batch generation.
+    cfg.show_gizmos = True
+    batches = vrm_overlay.collect_armature_gizmo_batches(arm)
+    assert len(batches) >= 2 and all(len(pts) > 0 and len(pts) % 2 == 0 for _col, pts in batches)
+    cfg.show_gizmos = False
+
+    # 3. Per-joint SpringBone overrides: split joints, taper stiffness/hitRadius, export -> re-import -> bake.
+    hair_idx = next(i for i, sp in enumerate(cfg.springs) if sp.root_bone == "Hair_Back_01")
+    assert "FINISHED" in bpy.ops.angelo.vrm_list_op(action="POPULATE_SPRING_JOINTS", index=hair_idx)
+    sp = cfg.springs[hair_idx]
+    assert len(sp.joints) == 2 and sp.joints[0].bone == "Hair_Back_01" and sp.joints[1].bone == "Hair_Back_02"
+    sp.joints[0].stiffness, sp.joints[0].hit_radius = 2.1, 0.045
+    sp.joints[1].stiffness, sp.joints[1].hit_radius = 0.35, 0.012
+
+    out_pj = str(WORK / "per_joint_springs.vrm")
+    rep_pj = vrm_export.export_vrm(bpy.context.window_manager.windows[0], out_pj, spec_version="1.0")
+    assert rep_pj["verified"] and rep_pj["verdict"] == "clean", rep_pj
+    doc_pj, _ = vrm_glb.parse_glb(Path(out_pj).read_bytes())
+    sb_pj = next(s for s in doc_pj["extensions"]["VRMC_springBone"]["springs"] if s["name"] == sp.name)
+    assert abs(sb_pj["joints"][0]["stiffness"] - 2.1) < 1e-4
+    assert abs(sb_pj["joints"][1]["stiffness"] - 0.35) < 1e-4
+    assert abs(sb_pj["joints"][1]["hitRadius"] - 0.012) < 1e-4
+
+    # Deterministic per-joint spring bake works cleanly.
+    bake_res = vrm_spring_bake.bake_vrm_springs(bpy.context.scene, arm, frame_start=1, frame_end=6, preroll_s=0.1)
+    assert bake_res.get("baked") and bake_res.get("spring_bones", 0) >= 2, bake_res
+
+    # Re-import preserves per-joint SpringBone overrides!
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    _ensure_registered()
+    imp_pj = vrm_sandbox.import_vrm_file(out_pj, bpy.context)
+    imp_arm = bpy.data.objects[imp_pj["armature"]]
+    imp_sp = next(s for s in imp_arm.data.angelo_vrm.springs if s.name == "Hair_Back_01")
+    assert len(imp_sp.joints) == 2
+    assert abs(imp_sp.joints[0].stiffness - 2.1) < 1e-4 and abs(imp_sp.joints[1].stiffness - 0.35) < 1e-4
+    return True
+
+
+@case
+def test_spring_bake_humanoid_protection_and_action_layers():
+    arm, _body, _glasses, _mat, _thumb = _build_full_vrm_character(facing_plus_y=False)
+    vrm_export.auto_setup_vrm(bpy.context, arm)
+    cfg = arm.data.angelo_vrm
+    # Deliberately add a bad spring targeting the humanoid 'head' bone to verify humanoid protection!
+    bad_sp = cfg.springs.add()
+    bad_sp.name, bad_sp.root_bone = "BadHeadSpring", "head"
+    pb_head = arm.pose.bones["head"]
+    pb_head.rotation_mode = "QUATERNION"
+    pb_head.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
+    pb_head.keyframe_insert(data_path="rotation_quaternion", frame=1)
+    pb_head.rotation_quaternion = (0.96, 0.28, 0.0, 0.0)
+    pb_head.keyframe_insert(data_path="rotation_quaternion", frame=10)
+    # Key outside bake range [3, 6] on hair bone to verify REPLACE_RANGE preserves outside keys!
+    pb_h1 = arm.pose.bones["Hair_Back_01"]
+    pb_h1.rotation_mode = "QUATERNION"
+    pb_h1.rotation_quaternion = (0.8, 0.6, 0.0, 0.0)
+    pb_h1.keyframe_insert(data_path="rotation_quaternion", frame=1)
+
+    res_rep = vrm_spring_bake.bake_vrm_springs(
+        bpy.context.scene, arm, frame_start=3, frame_end=6, preroll_s=0.1, bake_mode="REPLACE_RANGE",
+    )
+    assert res_rep.get("baked"), res_rep
+    assert "head" in (res_rep.get("skipped_humanoid_bones") or ()), res_rep
+    bpy.context.scene.frame_set(1)
+    bpy.context.view_layer.update()
+    assert abs(pb_h1.rotation_quaternion[1] - 0.6) < 1e-3, f"Outside-range key clobbered: {tuple(pb_h1.rotation_quaternion)}"
+
+    # NEW_LAYER creates an isolated SpringBones layer on the Action!
+    res_lay = vrm_spring_bake.bake_vrm_springs(
+        bpy.context.scene, arm, frame_start=1, frame_end=5, preroll_s=0.1, bake_mode="NEW_LAYER",
+    )
+    assert res_lay.get("baked") and res_lay.get("bake_mode") == "NEW_LAYER", res_lay
+    act = arm.animation_data.action
+    assert any(ly.name == "SpringBones" for ly in act.layers), [ly.name for ly in act.layers]
+    return True
+
+
+@case
+def test_vrma_transactional_safety_rotated_rig_and_rest_skeleton():
+    arm, body, _glasses, _mat, _thumb = _build_full_vrm_character(facing_plus_y=False)
+    vrm_export.auto_setup_vrm(bpy.context, arm)
+    # Pose frame 0 heavily + animate expression + eye LookAt, then export VRMA and verify rest pose stays clean!
+    bpy.context.scene.frame_start = 1
+    bpy.context.scene.frame_end = 6
+    pb_arm = arm.pose.bones["leftUpperArm"]
+    pb_arm.rotation_mode = "XYZ"
+    pb_arm.rotation_euler = (0.0, 0.0, 0.7)
+    pb_arm.keyframe_insert(data_path="rotation_euler", frame=1)
+    pb_arm.rotation_euler = (0.0, 0.0, 0.2)
+    pb_arm.keyframe_insert(data_path="rotation_euler", frame=6)
+    kb_smile = body.data.shape_keys.key_blocks.get("mouthSmileLeft")
+    if kb_smile is not None:
+        kb_smile.value = 0.0
+        kb_smile.keyframe_insert(data_path="value", frame=1)
+        kb_smile.value = 0.85
+        kb_smile.keyframe_insert(data_path="value", frame=6)
+
+    vrma_p = str(WORK / "posed_frame0.vrma")
+    exp = vrm_export.export_vrma(bpy.context.window_manager.windows[0], vrma_p, armature=arm, export_expressions=True)
+    assert exp["verified"], exp
+    # Verify STASH preserves existing Action in NLA!
+    prev_act = arm.animation_data.action
+    assert prev_act is not None
+    imp = vrm_vrma_import.import_vrma_file(vrma_p, bpy.context, armature=arm, frame_start=1, action_mode="STASH")
+    assert imp["bones_keyed"] >= 1, imp
+    nla_acts = [st.action for tr in arm.animation_data.nla_tracks for st in tr.strips]
+    assert prev_act in nla_acts, f"Previous action not stashed in NLA: {nla_acts}"
+
+    # Verify rotated armature (180 deg Z) imports cleanly without inverting or failing!
+    arm.rotation_euler = (0.0, 0.0, math.pi)
+    bpy.context.view_layer.update()
+    imp_rot = vrm_vrma_import.import_vrma_file(vrma_p, bpy.context, armature=arm, frame_start=1, action_mode="REPLACE")
+    assert imp_rot["bones_keyed"] >= 1, imp_rot
+    return True
+
+
+@case
+def test_metadata_baseline_preview_pose_props_and_multi_avatar():
+    arm, body, glasses, mat_toon, thumb = _build_full_vrm_character(facing_plus_y=False)
+    vrm_export.auto_setup_vrm(bpy.context, arm)
+    cfg = arm.data.angelo_vrm
+    cfg.model_name = "AuditAvatar"
+    cfg.version = "2.5"
+    cfg.authors = "Alice, Bob"
+    cfg.copyright_info = "Copyright 2026"
+    cfg.contact_info = "hello@example.com"
+    cfg.references = "https://example.com/ref"
+    cfg.third_party_licenses = "MIT"
+    cfg.other_permission_url = "https://example.com/perm"
+    cfg.thumbnail = thumb
+
+    # Baseline-preserving expression preview: pre-existing unrelated shape key must NOT be zeroed!
+    kb_unrelated = body.data.shape_keys.key_blocks.get("eyeBlinkLeft")
+    if kb_unrelated is not None:
+        kb_unrelated.value = 0.42
+    expr_happy = next(e for e in cfg.expressions if e.name == "happy")
+    expr_happy.preview_weight = 0.8
+    assert kb_unrelated is None or abs(kb_unrelated.value - 0.42) < 1e-4, "Preview zeroed unrelated shape key!"
+    vrm_props.reset_expression_previews(arm.data)
+    assert kb_unrelated is None or abs(kb_unrelated.value - 0.42) < 1e-4, "Reset zeroed unrelated shape key!"
+
+    # Reactive MToon slider update syncs viewport shader in-place!
+    mat_toon.angelo_vrm_mtoon.use_custom = True
+    mat_toon.angelo_vrm_mtoon.enabled = True
+    mat_toon.angelo_vrm_mtoon.alpha_mode = "MASK"
+    mat_toon.angelo_vrm_mtoon.alpha_cutoff = 0.33
+    mat_toon.angelo_vrm_mtoon.base_color_factor = (0.9, 0.7, 0.6, 1.0)
+    vrm_export.build_mtoon_viewport_material(mat_toon)
+    mat_toon.angelo_vrm_mtoon.shading_shift = 0.25  # Triggers _on_mtoon_prop_update -> sync_mtoon_viewport_material!
+
+    # Export with bake_pose=True and verify bone-parented Glasses follows posed head!
+    pb_head = arm.pose.bones["head"]
+    pb_head.rotation_mode = "XYZ"
+    pb_head.rotation_euler = (0.5, 0.0, 0.0)
+    bpy.context.view_layer.update()
+    out_meta = str(WORK / "audit_meta_v1.vrm")
+    rep = vrm_export.export_vrm(bpy.context.window_manager.windows[0], out_meta, spec_version="1.0", bake_pose=True)
+    assert rep["verified"], rep
+
+    # Import TWO copies into the same scene to verify .001 multi-avatar isolation & full metadata hydration!
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    _ensure_registered()
+    imp1 = vrm_sandbox.import_vrm_file(out_meta, bpy.context)
+    imp2 = vrm_sandbox.import_vrm_file(out_meta, bpy.context)
+    assert imp1["armature"] != imp2["armature"], (imp1["armature"], imp2["armature"])
+    arm2 = bpy.data.objects[imp2["armature"]]
+    c2 = arm2.data.angelo_vrm
+    assert c2.model_name == "AuditAvatar", c2.model_name
+    assert c2.version == "2.5", c2.version
+    assert "Alice" in c2.authors and "Bob" in c2.authors, c2.authors
+    assert c2.copyright_info == "Copyright 2026", c2.copyright_info
+    assert c2.contact_info == "hello@example.com", c2.contact_info
+    assert c2.thumbnail is not None and c2.thumbnail.packed_file is not None
+    return True
+
+
+@case
+def test_vrm_studio_ops_live_end_to_end():
+    from angelo_agent.studios.vrm_studio.ops import apply_vrm_studio_ops
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    _ensure_registered()
+    ctx = bpy.context
+    # 1. CREATE_HUMANOID -> INSPECT -> VALIDATE -> SET_METADATA -> EXPORT_VRM (dry_run)
+    r_create = apply_vrm_studio_ops(ctx, {
+        "kind": "vrm_studio_ops", "target": None,
+        "parameters": {"operation": "CREATE_HUMANOID", "name": "StudioRig", "height": 1.72},
+    })
+    assert r_create["ok"] and r_create["measured"]["bone_count"] == 55, r_create
+    r_insp = apply_vrm_studio_ops(ctx, {
+        "kind": "vrm_studio_ops", "target": None,
+        "parameters": {"operation": "INSPECT", "armature": "StudioRig"},
+    })
+    assert r_insp["ok"] and r_insp["measured"]["vrma_ready"] and not r_insp["measured"]["vrm_ready"], r_insp
+    r_meta = apply_vrm_studio_ops(ctx, {
+        "kind": "vrm_studio_ops", "target": None,
+        "parameters": {"operation": "SET_METADATA", "armature": "StudioRig", "title": "StudioAvatar", "authors": "Angelo"},
+    })
+    assert r_meta["ok"] and "title" in r_meta["measured"]["updated_fields"], r_meta
+    r_val = apply_vrm_studio_ops(ctx, {
+        "kind": "vrm_studio_ops", "target": None,
+        "parameters": {"operation": "VALIDATE", "armature": "StudioRig"},
+    })
+    assert r_val["ok"] and r_val["measured"]["vrma_ready"], r_val
+    r_dry = apply_vrm_studio_ops(ctx, {
+        "kind": "vrm_studio_ops", "target": None,
+        "parameters": {"operation": "EXPORT_VRM", "armature": "StudioRig", "dry_run": True},
+    })
+    assert r_dry["ok"] and r_dry["measured"]["dry_run"] is True, r_dry
     return True
 
 

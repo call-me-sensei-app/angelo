@@ -150,7 +150,7 @@ def open_card(context, paths, event):
     scope.take([hit])
     drop = Drop(path, window, area, region, scope.scene, point, across, rotation, hit, paths, layer=layer)
     preview = Preview(path)
-    card = PhotoDropCard(facts(path, hit, paths), tuple(spot) if spot is not None else None, drop.run, len(paths),
+    card = PhotoDropCard(facts(path, hit, paths, scene=scope.scene), tuple(spot) if spot is not None else None, drop.run, len(paths),
                          area.session_uid, preview.painter, preview.release, busy=_chat_busy,
                          scope_of=connection_access.scope_of)   # The key its model row shows (start_job checks it).
     card_host.request(card, scope=scope)
@@ -206,17 +206,37 @@ def _decal_pictures(paths):
     return bool(paths) and all(Path(p).suffix.lower() in EXTENSIONS for p in paths)
 
 
-def facts(path, obj, paths=()):
+def _pose_armature(obj, scene=None):
+    """Find the rigged character armature for ``obj`` (direct ARMATURE, Armature modifier, or parent), else None."""
+    if obj is not None:
+        if obj.type == 'ARMATURE':
+            return obj
+        if obj.type == 'MESH':
+            for mod in getattr(obj, "modifiers", ()):
+                if mod.type == 'ARMATURE' and getattr(mod, "object", None) is not None:
+                    return mod.object
+            if getattr(obj, "parent", None) is not None and obj.parent.type == 'ARMATURE':
+                return obj.parent
+    if scene is not None:
+        act = getattr(bpy.context, "active_object", None)
+        if act is not None and act != obj:
+            return _pose_armature(act, scene=None)
+    return None
+
+
+def facts(path, obj, paths=(), scene=None):
     from . import studio, ui
     from .studio_generation import MODEL_REFERENCE_MIMES
     from .studio_state import model_options
     models = model_options("3D", ui.generation_connections(), ui.generation_health())
     preferred = [_studio_choice(studio)] + list(_last_model)
     mime = photo_type(path)
+    p_arm = _pose_armature(obj, scene=scene)
     return choices.Facts(name=Path(path).name, model_photo=mime in MODEL_REFERENCE_MIMES, chat_photo=bool(mime),
                          models=models, model=choices.choose(models, [k for k in preferred if k]),
                          chat_busy=_chat_busy(), target=_target(obj), decal_target=_decal_target(obj),
-                         decal_photo=_decal_pictures(paths or [path]), several=len(paths) > 1)
+                         decal_photo=_decal_pictures(paths or [path]), several=len(paths) > 1,
+                         pose_target=(p_arm.name if p_arm is not None else ""))
 
 
 def _studio_choice(studio):
@@ -252,6 +272,8 @@ class Drop:
         self.window, self.area, self.region = window.session_uid, area.session_uid, region.session_uid
         self.scene_name, self.scene_uid = scene.name, int(scene.session_uid)
         self.target = _target(hit)
+        p_arm = _pose_armature(hit, scene=scene)
+        self.pose_arm_uid = p_arm.session_uid if p_arm is not None else 0
         from . import live_target
         self.target_held = live_target.object_ref(hit) if self.target else (lambda: None)   # By identity (W-20).
         self.layer_held = live_target.view_layer_ref(layer or window.view_layer)   # Every choice acts there (W-20).
@@ -268,6 +290,8 @@ class Drop:
                 self.attach()
             elif action == choices.DECAL:
                 self.decals(card)
+            elif action == choices.POSE_RIG:
+                self.pose_rig()
             else:
                 self.in_scene(action)
         except (OSError, ValueError, RuntimeError, KeyError, GenerationError) as error:
@@ -288,6 +312,30 @@ class Drop:
                                                        area, region, self._leave_edit_mode, layer)
         if status == decal_picture_ops.PARTLY_PLACED:
             card.warning = text   # The placed ones stay (one Undo step): the card says how many, the row is done.
+
+    def pose_rig(self):
+        """Lift a 3D body & hand pose from the dropped photo onto the target rigged character."""
+        from . import v260_card_ctx
+        from .studios.mocap_studio.blender.ops import apply_mocap_studio_ops
+
+        window, area, region = self._drop_view()
+        layer = self._layer(window)
+        arm = next((o for o in layer.objects if o.session_uid == self.pose_arm_uid and o.type == 'ARMATURE'), None)
+        if arm is None:
+            arm = next((o for o in layer.objects if o.type == 'ARMATURE'), None)
+        if arm is None:
+            raise ValueError(n_("Select or drop onto a rigged character to lift a pose from this photo"))
+        live_ctx = v260_card_ctx.LiveCardContext(window.scene, layer)
+        rec = apply_mocap_studio_ops(
+            live_ctx,
+            {"kind": "mocap_studio_ops", "target": None, "parameters": {
+                "operation": "PHOTO_TO_POSE",
+                "args": {"filepath": str(self.path), "target": arm.name, "include_hands": True, "lock_ground": True},
+            }},
+        )
+        if not rec.get("ok"):
+            raise RuntimeError(str(rec.get("message") or rec.get("error") or n_("Could not lift pose from photo")))
+        v260_card_ctx.push_undo(n_("Pose character from photo"))
 
     def _drop_view(self):
         """The window, 3D view and region the photo was dropped in, found again by identity, still showing the scene

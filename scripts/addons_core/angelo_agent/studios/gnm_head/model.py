@@ -747,6 +747,17 @@ def merge_gnm_params(params, *, explicit_zero=False):
     for k in ("age", "gender_spectrum", "jaw_width", "cheekbone_height", "nose_bridge", "brow_ridge", "lip_fullness", "head_width", "head_yaw_deg", "head_pitch_deg"):
         if k in params and params[k] is not None and (explicit_zero or k in ("head_yaw_deg", "head_pitch_deg") or abs(float(params[k])) > 1e-6 or preset == "NEUTRAL_ADULT"):
             merged[k] = float(params[k])
+    raw_beta = params.get("identity_beta")
+    if isinstance(raw_beta, (list, tuple, np.ndarray)) and len(raw_beta) > 0:
+        clean_beta = []
+        for val in raw_beta[:128]:
+            try:
+                fv = float(val)
+            except (TypeError, ValueError):
+                fv = 0.0
+            clean_beta.append(float(np.clip(fv, -3.5, 3.5)) if math.isfinite(fv) else 0.0)
+        if clean_beta:
+            merged["identity_beta"] = clean_beta
     return preset, merged
 
 
@@ -834,8 +845,14 @@ def build_gnm_head_data(params, pack_path=None, *, explicit_zero=False):
 def solve_photo_identity_gauss_newton(landmarks_2d):
     """Pure-NumPy Gauss-Newton solver fitting normalized 2D facial landmarks -> disentangled GNM identity params."""
     pts = np.asarray(landmarks_2d, dtype=np.float64)
-    if pts.ndim != 2 or pts.shape[0] < 6 or pts.shape[1] != 2:
+    if pts.ndim != 2 or pts.shape[0] < 6 or pts.shape[1] < 2:
         return dict(PRESET_PARAMS["NEUTRAL_ADULT"]), 0.0
+    pts = pts[:, :2]
+    if pts.shape[0] >= 468:
+        # Canonical MediaPipe 468/478 FaceMesh -> [eye_l, eye_r, nose, mouth_l, mouth_r, chin, jaw_l, jaw_r]
+        eye_l = 0.5 * (pts[362] + pts[263])
+        eye_r = 0.5 * (pts[33] + pts[133])
+        pts = np.stack([eye_l, eye_r, pts[1], pts[291], pts[61], pts[152], pts[361], pts[132]], axis=0)
 
     eye_l, eye_r, nose, mouth_l, mouth_r, chin = pts[:6]
     iod = max(1e-4, float(np.linalg.norm(eye_r - eye_l)))

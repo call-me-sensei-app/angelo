@@ -718,6 +718,12 @@ set(GLSL_SRC
   shaders/material/gpu_shader_material_squeeze.bsl.hh
   shaders/material/gpu_shader_material_subsurface_scattering.bsl.hh
   shaders/material/gpu_shader_material_tangent.bsl.hh
+  shaders/material/gpu_shader_material_tex_angelo_cloth.bsl.hh
+  shaders/material/gpu_shader_material_tex_angelo_earth.bsl.hh
+  shaders/material/gpu_shader_material_tex_angelo_scratches.bsl.hh
+  shaders/material/gpu_shader_material_tex_angelo_snow.bsl.hh
+  shaders/material/gpu_shader_material_tex_angelo_solid.bsl.hh
+  shaders/material/gpu_shader_material_tex_angelo_tools.bsl.hh
   shaders/material/gpu_shader_material_tex_brick.bsl.hh
   shaders/material/gpu_shader_material_tex_checker.bsl.hh
   shaders/material/gpu_shader_material_tex_environment.bsl.hh

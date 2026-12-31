@@ -26,7 +26,7 @@ from .safe_math_ast import compile_expr
 
 MOD_INPUT_OPS = ("SET_INPUTS", "INSPECT", "ATTACH_GROUP", "APPLY_STACK")
 PATCH_DOMAINS = ("MATERIAL", "WORLD", "LIGHT", "GEOMETRY", "COMPOSITOR")
-PATCH_STEP_OPS = ("add", "link", "unlink", "set", "remove", "zone_add", "group_create", "socket_item_add", "socket_item_remove")
+PATCH_STEP_OPS = ("add", "link", "unlink", "set", "remove", "zone_add", "group_create", "socket_item_add", "socket_item_remove", "layout")
 ZONE_TYPES = ("REPEAT", "SIMULATION", "FOREACH")
 IMAGE_OPS = ("NEW", "LOAD", "PACK", "UNPACK", "RESIZE", "FLIP", "INVERT", "ROTATE", "SAVE_AS", "UDIM_TILE")
 IMAGE_FORMATS = ("PNG", "JPEG", "OPEN_EXR", "TIFF", "WEBP")
@@ -85,6 +85,8 @@ _PATCH_STEP = obj({
     "socket_type": nullable(text(32)),
     "item_index": nullable(integer(0, 256)),
     "location": nullable(array(number(-1e4, 1e4), 2, 2)),
+    "frames": boolean(False),
+    "reroutes": boolean(False),
 }, required=("op",))
 
 NODE_GRAPH_PATCH_SCHEMA = obj({
@@ -92,6 +94,7 @@ NODE_GRAPH_PATCH_SCHEMA = obj({
     "material": nullable(text(64)),
     "modifier": nullable(text(64)),
     "node_group": nullable(text(64)),
+    "auto_layout": boolean(True),
     "steps": array(_PATCH_STEP, 1, 64),
 }, required=("domain", "steps"))
 
@@ -258,7 +261,7 @@ V330_NODES_SCENE_MUTATIONS = {
 V330_NODES_SCENE_GEOMETRY_KEEPS = frozenset(V330_NODES_SCENE_SCHEMAS)
 V330_NODES_SCENE_NOTES = {
     "modifier_input_set": "Inspect/set GN modifier inputs by display name or Socket_n, attach GN groups, or apply modifier stacks.",
-    "node_graph_patch": "Provenance-free structural graph patching across Material, World, Light, Geometry Nodes, and Compositor.",
+    "node_graph_patch": "Provenance-free structural graph patching across Material, World, Light, Geometry Nodes, and Compositor (auto-distributes nodes left-to-right without overlap by default via auto_layout=true or explicit op='layout').",
     "material_pbr_setup": "Unified Principled PBR builder accepting scalars or workspace image paths with deterministic node names.",
     "image_manage": "Workspace-sandboxed image NEW/LOAD/PACK/UNPACK/RESIZE/FLIP/INVERT/ROTATE/SAVE_AS (overwrite=false default)/UDIM_TILE.",
     "attribute_fill": "Create/convert/remove/fill mesh attributes via UNIFORM, GRADIENT, CAVITY, VERTEX_GROUP, SELECTOR_MAP, or =expr.",

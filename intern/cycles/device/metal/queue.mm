@@ -384,6 +384,8 @@ void MetalDeviceQueue::init_execution()
   if (mtlCommandBuffer_) {
     synchronize();
   }
+
+  debug_init_execution();
 }
 
 void MetalDeviceQueue::load_image_info()

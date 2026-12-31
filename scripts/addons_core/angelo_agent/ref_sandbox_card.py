@@ -36,18 +36,31 @@ from .ref_sandbox_spec import (
     TOP_POSE_CHOICES,
     WIND_DIR_CHOICES,
 )
+from .studios.pose_library.pose_bank_data import (
+    POSE_BANK_CATEGORIES,
+    POSE_BANK_CATEGORY_LABELS,
+    get_starter_pose,
+    starter_pose_choices,
+)
 from .ui_text import iface_, is_rtl, join, language, n_
 
 KIND = "ref_sandbox"
 WIDTH = 382
 
 TITLE = n_("Reference Studio")
-SUBTITLE = n_("Zero-setup hand poses, live pose-coupled clothing folds, Notan & Line Art study.")
+SUBTITLE = n_("Zero-setup 3D pose gallery (84 poses), rigged hands, live cloth folds, Notan, Line Art & Depth packs.")
 CHIP_ZERO_SETUP = n_("Ready · 1 click spawns mannequin")
 CHIP_ACTIVE_STAGE = n_("Active: {name}")
 CHIP_FOLDS_SAVED = n_("{count} saved folds")
 SUBJECT_LABEL = n_("Subject")
 POSE_LABEL = n_("Pose Preset")
+POSE_CAT_LABEL = n_("Pose Category")
+POSE_BLEND_LABEL = n_("Pose Blend")
+SPAWN_POSE_BTN = n_("Spawn Mannequin")
+RANDOM_POSE_BTN = n_("Random Pose")
+MIRROR_POSE_BTN = n_("Mirror L/R")
+EXPORT_PACK_BTN = n_("Export Ref Pack")
+EXPORT_MULTI_BTN = n_("3-Angle Pack")
 GARMENT_LABEL = n_("Garment")
 STYLE_LABEL = n_("Hand Style")
 MODEL_LABEL = n_("Hands")
@@ -87,7 +100,8 @@ DONE = n_("Done")
 
 TOP_GARMENT_CHOICES = tuple((k, GARMENT_SHORTCUTS[k]["label"]) for k in TOP_GARMENT_KEYS)
 BOTTOM_GARMENT_CHOICES = tuple((k, GARMENT_SHORTCUTS[k]["label"]) for k in BOTTOM_GARMENT_KEYS)
-CLOTH_VIEW_BUTTONS = (("FRONT", n_("Front")), ("BACK", n_("Back")), ("LEFT", n_("Left")), ("RIGHT", n_("Right")))
+POSE_CAT_CHOICES = (("ALL", n_("All Categories (84)")),) + tuple((k, n_(POSE_BANK_CATEGORY_LABELS[k])) for k in POSE_BANK_CATEGORIES)
+CLOTH_VIEW_BUTTONS = (("FRONT", n_("Front")), ("THREE_QUARTER", "3/4"), ("SIDE", n_("Side")), ("BACK", n_("Back")))
 HAND_VIEW_BUTTONS = (("PALM", n_("Palm")), ("BACK", n_("Back")), ("THUMB", n_("Thumb")), ("PINKY", n_("Pinky")))
 
 SLIDER_SPECS = {
@@ -104,6 +118,7 @@ SLIDER_SPECS = {
     "limb_front": ("limb_front", -45.0, 155.0, 10.0),
     "limb_side": ("limb_side", 0.0, 135.0, 10.0),
     "limb_bend": ("limb_bend", 0.0, 135.0, 10.0),
+    "pose_blend": ("pose_blend", 0.1, 1.0, 0.1),
 }
 
 NOTICE_MAP = {"done": "success", "needs_you": "warn", "failed": "error"}
@@ -133,8 +148,9 @@ class RefSandboxCard(kit.BaseCard):
     kind, modal, priority, cancel_action, outside_dismisses = KIND, False, 30, "done", False
     drag_action = "move"
     scene_actions = frozenset({
-        "stage", "upload_garment", "use_selected", "apply_pose", "limb_pose", "live_pull",
-        "redrape", "save_fold", "apply_look", "view_preset", "capture_png",
+        "stage", "upload_garment", "use_selected", "apply_pose", "mirror_pose", "random_pose",
+        "limb_pose", "live_pull", "redrape", "save_fold", "apply_look", "view_preset",
+        "capture_png", "export_pack", "export_multi_pack",
     })
 
     def __init__(self, source):
@@ -143,6 +159,8 @@ class RefSandboxCard(kit.BaseCard):
         self.curl_scale, self.finger, self.joint, self.finger_flex, self.finger_spread = 1.0, "index", "MCP", 0.0, 0.0
         self._finger_override_active = False
         self.garment, self.cut, self.fit, self.body_pose = "SHIRT", "MENS", "REGULAR", "STAND"
+        self.pose_category, self.pose_id, self.pose_blend, self.pose_mirror = "STANDING", "contrapposto_classic", 1.0, False
+        self._rand_counter = 1
         self.active_limb, self.limb_front, self.limb_side, self.limb_bend = "R_ARM", 0.0, 0.0, 0.0
         self.stiffness, self.creases, self.skirt_length, self.unbutton_top = 0.5, 0.5, 0.5, 0
         self.wind_speed, self.wind_dir = 0.0, "FRONT"
@@ -167,6 +185,7 @@ class RefSandboxCard(kit.BaseCard):
             self.subject, self.hand_mode, self.hand_side, self.hand_style, self.hand_pose,
             self.curl_scale, self.finger, self.joint, self.finger_flex, self.finger_spread,
             self.garment, self.cut, self.fit, self.body_pose, self.active_limb,
+            self.pose_category, self.pose_id, self.pose_blend, self.pose_mirror,
             self.limb_front, self.limb_side, self.limb_bend, self.stiffness, self.creases,
             self.skirt_length, self.unbutton_top, self.wind_speed, self.wind_dir,
             self.shading, self.shadow_threshold, self.line_width_mm, self.lighting,
@@ -234,6 +253,36 @@ class RefSandboxCard(kit.BaseCard):
             ("stage", None, iface_(SPAWN_HAND_BTN), "primary", True),
             ("apply_pose", None, iface_(APPLY_POSE_BTN), "secondary", bool(snap.hand_armature or snap.armature_name)),
         ], align="left", height=30)
+
+    def _build_poses(self, b, snap):
+        b.paragraph(iface_(CUT_LABEL), 11.5, kit.MUTED, leading=1.2)
+        b.gap(2)
+        b.segmented("cut", [(k, iface_(l)) for k, l in CUT_CHOICES], self.cut, width=b.inner)
+        b.gap(3)
+        b.paragraph(iface_(POSE_CAT_LABEL), 11.5, kit.MUTED, leading=1.2)
+        b.gap(2)
+        self._choice(b, "pose_category", POSE_CAT_CHOICES, self.pose_category)
+        b.gap(3)
+        b.paragraph(iface_(POSE_LABEL), 11.5, kit.MUTED, leading=1.2)
+        b.gap(2)
+        p_choices = starter_pose_choices(self.pose_category)
+        cur_p = self.pose_id if any(k == self.pose_id for k, _ in p_choices) else (p_choices[0][0] if p_choices else "contrapposto_classic")
+        b.choice(
+            "pose_id", p_choices, cur_p, "choice_open",
+            open=lambda: not self.fold.folded and self.open_choice == "pose_id", close_action="choice_close",
+        )
+        b.gap(3)
+        b.slider("slider", "pose_blend", iface_(POSE_BLEND_LABEL), self.pose_blend, 0.1, 1.0, unit="")
+        b.gap(4)
+        b.buttons([
+            ("stage", None, iface_(SPAWN_POSE_BTN), "primary", True),
+            ("apply_pose", None, iface_(APPLY_POSE_BTN), "secondary", bool(snap.armature_name)),
+        ], align="left", height=29)
+        b.gap(3)
+        b.buttons([
+            ("random_pose", None, iface_(RANDOM_POSE_BTN), "secondary", True),
+            ("mirror_pose", None, iface_(MIRROR_POSE_BTN), "secondary", bool(snap.armature_name)),
+        ], align="left", height=26)
 
     def _build_clothing(self, b, snap):
         g_choices = TOP_GARMENT_CHOICES if self.subject == "TOPS" else BOTTOM_GARMENT_CHOICES
@@ -338,6 +387,8 @@ class RefSandboxCard(kit.BaseCard):
 
         if self.subject == "HANDS":
             self._build_hands(b, snap)
+        elif self.subject == "POSES":
+            self._build_poses(b, snap)
         else:
             self._build_clothing(b, snap)
 
@@ -366,6 +417,11 @@ class RefSandboxCard(kit.BaseCard):
                 ("apply_look", None, iface_(SHADE_LABEL), "secondary", True),
                 ("capture_png", None, iface_(CAPTURE_BTN), "secondary", True),
             ], align="left", height=28)
+            b.gap(3)
+            b.buttons([
+                ("export_pack", None, iface_(EXPORT_PACK_BTN), "secondary", True),
+                ("export_multi_pack", None, iface_(EXPORT_MULTI_BTN), "secondary", True),
+            ], align="left", height=26)
             b.gap(2)
 
         b.gap(5)
@@ -382,6 +438,8 @@ class RefSandboxCard(kit.BaseCard):
             "finger_spread": self.finger_spread, "finger_override_active": self._finger_override_active,
             "garment": self.garment, "cut": self.cut,
             "fit": self.fit, "body_pose": self.body_pose, "active_limb": self.active_limb,
+            "pose_category": self.pose_category, "pose_id": self.pose_id,
+            "pose_blend": self.pose_blend, "pose_mirror": self.pose_mirror,
             "limb_front": self.limb_front, "limb_side": self.limb_side, "limb_bend": self.limb_bend,
             "stiffness": self.stiffness,
             "creases": self.creases, "skirt_length": self.skirt_length, "unbutton_top": self.unbutton_top,
@@ -439,6 +497,34 @@ class RefSandboxCard(kit.BaseCard):
                 if self.active_limb not in dict(LIMB_BOTTOM_CHOICES):
                     self.active_limb = "R_LEG"
             self.open_choice = None
+        elif action == "pose_category":
+            self.pose_category = str(value)
+            opts = starter_pose_choices(self.pose_category)
+            if opts and not any(k == self.pose_id for k, _ in opts):
+                self.pose_id = opts[0][0]
+            self.open_choice = None
+        elif action == "pose_id":
+            self.pose_id = str(value)
+            self.pose_mirror = False
+            self.open_choice = None
+            if snap.armature_name:
+                self._dispatch("apply_pose", host)
+        elif action == "mirror_pose":
+            self.pose_mirror = not self.pose_mirror
+            self.open_choice = None
+            if snap.armature_name:
+                self._dispatch("apply_pose", host)
+        elif action == "random_pose":
+            opts = starter_pose_choices(self.pose_category)
+            if opts:
+                self._rand_counter += 1
+                self.pose_id = opts[(self._rand_counter * 7 + len(self.pose_id)) % len(opts)][0]
+                self.pose_mirror = False
+            self.open_choice = None
+            if snap.armature_name:
+                self._dispatch("apply_pose", host)
+            else:
+                self._dispatch("stage", host)
         elif action in ("hand_mode", "hand_side", "hand_style", "hand_pose", "finger", "joint",
                         "garment", "cut", "fit", "body_pose", "active_limb", "wind_dir", "shading", "lighting"):
             setattr(self, action, str(value))

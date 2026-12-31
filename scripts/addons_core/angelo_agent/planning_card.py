@@ -311,7 +311,7 @@ def draw_chip(view, state, controller, x, y, width, height=40):
         if right - pill - 6 < text_x + 16:   # Narrow chip: + > This chat carries the pill instead of clipping it.
             continue
         right -= pill + 6
-        view.shape(right, pill_y, pill, pill_h, tk.TEAL_SOFT, pill_h / 2)
+        view.shape(right, pill_y, pill, pill_h, tk.RAISED, pill_h / 2)
         view.text(label, right + 8, pill_y + (max(2, (pill_h - 11) / 2 + 1) if compact else 7), 11, tk.TEAL)
         state["hits"].append(((right, pill_y, pill, pill_h), action, value))
     view.text(view.elide(title, max(8, right - text_x - 6), 12), text_x, y + (height / 2 - 4 if compact else 15), 12)

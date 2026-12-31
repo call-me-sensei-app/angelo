@@ -10,6 +10,7 @@ import math
 import numpy as np
 
 from .._shared.fcurve_io import write_fcurve_samples
+from .camera_flatten_math import CAMERA_FLATTEN_META_PROP
 from .layers_math import simulate_hair_spring_track
 from .rig_helpers import (
     PUPPET_META_PROP,
@@ -85,10 +86,19 @@ def bake_turn_preview(context, target_obj, params: dict) -> dict:
         meta_p["preview_action"] = action_name
         target_obj[PUPPET_META_PROP] = json.dumps(meta_p)
     else:
+        from .camera_flatten_ops import resolve_camera_flatten_primary
         meta_vc = safe_json_prop(target_obj, VIEW_CHEAT_META_PROP)
+        fl_prim = resolve_camera_flatten_primary(scene, target_obj)
+        meta_fl = safe_json_prop(fl_prim, CAMERA_FLATTEN_META_PROP) if fl_prim is not None else None
         if meta_vc is not None and isinstance(meta_vc.get("head_center"), list):
             center = target_obj.matrix_world @ Vector(meta_vc["head_center"])
             dist = max(0.65, max(meta_vc.get("head_radii") or [0.14]) * 4.8)
+        elif meta_fl is not None and isinstance(meta_fl.get("head_center_world"), list):
+            center = Vector(meta_fl["head_center_world"])
+            dist = max(0.55, max(meta_fl.get("head_radii_world") or [0.14]) * 4.2)
+        elif meta_fl is not None and isinstance(meta_fl.get("head_center"), list) and fl_prim is not None:
+            center = fl_prim.matrix_world @ Vector(meta_fl["head_center"])
+            dist = max(0.55, max(meta_fl.get("head_radii") or [0.14]) * 4.2)
         elif target_obj is not None:
             center = target_obj.matrix_world.translation.copy()
             dist = 1.6
@@ -100,10 +110,13 @@ def bake_turn_preview(context, target_obj, params: dict) -> dict:
         if params.get("camera_object"):
             cam_obj, _ = ensure_scene_camera(scene, params["camera_object"], center, dist=dist)
         else:
-            pname = f"{target_obj.name if target_obj else 'Angelo'}_PreviewCam"[:60]
+            owner_nm = fl_prim.name if (meta_vc is None and fl_prim is not None) else (target_obj.name if target_obj else "Angelo")
+            pname = f"{owner_nm[:48]}_PreviewCam"
             cam_obj = scene.objects.get(pname)
             if cam_obj is None:
                 cam_obj = bpy.data.objects.new(pname, bpy.data.cameras.new(pname))
+                if meta_fl is not None and meta_vc is None:
+                    cam_obj.data.lens = 20.0  # Showcase wide-angle camera flattening clearly during orbit!
                 scene.collection.objects.link(cam_obj)
             if meta_vc is not None:
                 if "original_camera" not in meta_vc and meta_vc.get("camera_object") != cam_obj.name:
@@ -117,6 +130,14 @@ def bake_turn_preview(context, target_obj, params: dict) -> dict:
                 meta_vc["camera_object"] = cam_obj.name
                 meta_vc["preview_action"] = f"{cam_obj.name}_2DCheatOrbit"
                 target_obj[VIEW_CHEAT_META_PROP] = json.dumps(meta_vc)
+            if meta_fl is not None and fl_prim is not None:
+                if "original_camera" not in meta_fl and scene.camera is not None and scene.camera != cam_obj:
+                    meta_fl["original_camera"] = scene.camera.name
+                meta_fl["preview_camera"] = cam_obj.name
+                meta_fl["preview_action"] = f"{cam_obj.name}_2DCheatOrbit"
+                fl_prim[CAMERA_FLATTEN_META_PROP] = json.dumps(meta_fl)
+                if meta_fl.get("use_active_camera", True):
+                    scene.camera = cam_obj
         preview_cam_name = cam_obj.name
         xs, ys, zs, rxs, rzs = [], [], [], [], []
         for fr, yw, pt in zip(frames, yaw, pitch):

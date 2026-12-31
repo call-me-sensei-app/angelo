@@ -78,8 +78,8 @@ def draw(window, region, cx, cy, radius, scale):
     _rects.pop(pointer, None)
     if found is None:
         return
+    from . import card_kit as kit
     from .card_host import _View
-    from .card_kit import AMBER, PANEL, TEXT
     from .chat_view import elide, measure
     view = _View()
     text = found[2]
@@ -95,8 +95,8 @@ def draw(window, region, cx, cy, radius, scale):
     _key, shown, width = _size
     x = cx + radius + gap if left else cx - radius - gap - width
     y = cy - height / 2
-    view.shape(x, y, width, height, PANEL, 12 * scale)
-    view.text(shown, x + pad, y + 10 * scale, 12 * scale, TEXT)
+    view.shape(x, y, width, height, kit.PANEL, 12 * scale)
+    view.text(shown, x + pad, y + 10 * scale, 12 * scale, kit.TEXT)
     dot = 8 * scale
-    view.shape(cx + radius / 2, cy + radius / 2, dot, dot, AMBER, dot / 2)
+    view.shape(cx + radius / 2, cy + radius / 2, dot, dot, kit.AMBER, dot / 2)
     _rects[pointer] = (region.x + x, region.y + y, width, height)

@@ -326,33 +326,34 @@ def _draw():
         return   # Shown since the last watch (twice a second): never Angelo beside the chat.
     started = time.perf_counter()
     import gpu
-    from . import canvas_controls, chat_toggle, chat_view, marble_draw
+    from . import canvas_controls, chat_toggle, chat_view, marble_draw, ui_tokens
     from .marble_wait import Pose
     scale = chat_view.ui_scale()
     cx, cy, radius = corner((region.width, region.height), insets(area.regions, region), scale, side(window))
     _places[pointer] = (area.session_uid, region.x + cx, region.y + cy, radius)
     hover, pressed = pointer in _hover, pointer in _pressed
     diameter = 2 * radius
-    gpu.state.blend_set('ALPHA')
-    round_button.draw(cx, cy, radius, scale, hover, pressed)
-    pose = Pose(0.0, LOOK if hover else 0.0, eye_open(time.monotonic(), _blink), 0.0)
-    global last_error
-    if last_error is None:
-        try:
-            marble_draw.draw_still(cx, cy, MARK * scale, pose)
-        except Exception as error:   # Local: marble_draw._failed would stop the chat's own wait animation.
-            last_error = str(error)
-            print("Angelo: chat launcher draw:", error)
-    from . import launcher_waiting
-    from .chat_guard import call
-    call("The hidden approval indicator", launcher_waiting.draw, window, region, cx, cy, radius, scale)
-    if hover:
-        if _view is None:
-            from . import card_host
-            _view = card_host._View()
-        canvas_controls.tip(_view, (cx - radius, cy - radius, diameter, diameter), chat_toggle.button_text(), scale,
-                            region.width, region.height)
-    gpu.state.blend_set('NONE')
+    with ui_tokens.themed():
+        gpu.state.blend_set('ALPHA')
+        round_button.draw(cx, cy, radius, scale, hover, pressed)
+        pose = Pose(0.0, LOOK if hover else 0.0, eye_open(time.monotonic(), _blink), 0.0)
+        global last_error
+        if last_error is None:
+            try:
+                marble_draw.draw_still(cx, cy, MARK * scale, pose)
+            except Exception as error:   # Local: marble_draw._failed would stop the chat's own wait animation.
+                last_error = str(error)
+                print("Angelo: chat launcher draw:", error)
+        from . import launcher_waiting
+        from .chat_guard import call
+        call("The hidden approval indicator", launcher_waiting.draw, window, region, cx, cy, radius, scale)
+        if hover:
+            if _view is None:
+                from . import card_host
+                _view = card_host._View()
+            canvas_controls.tip(_view, (cx - radius, cy - radius, diameter, diameter), chat_toggle.button_text(), scale,
+                                region.width, region.height)
+        gpu.state.blend_set('NONE')
     spent = time.perf_counter() - started
     draws += 1
     draw_seconds += spent

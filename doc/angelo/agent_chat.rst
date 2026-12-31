@@ -732,12 +732,12 @@ Composer
   is revoked, a running turn stops, its memory is stale (``restart``) so the agent observes the scene again, and a
   lead's worker batch ends and its workers stop as for another file (``worker_ending.reloaded``; Restore and Undo
   restore end them too: nothing built before the content changed merges). Another file is another document and
-  invalidates the chat as before: a file with another id or none (saved before Angelo kept one, or by another
-  program after a conflicting append), the same id at another path (a Finder copy, the file a Save As left
-  behind, the original moved or renamed) and every unsaved file (File > New, whatever its home file
-  carries). When the chat's own path comes back with the same id in a file that cannot confirm it (a file system
-  that reports no file number, or a file rewritten by another tool such as a checkout or a sync), the chat is not
-  told it changed: it waits for its file and asks "{file} changed outside Angelo since this chat last worked on
+  invalidates the chat as before: a file with another stamped id (or conflicting scene ids), the same id at another
+  path (a Finder copy, the file a Save As left behind, the original moved or renamed) and every new unsaved file
+  (File > New, whatever its home file carries; an Auto Save / ``quit.blend`` recovery receipt rebinds the chat it
+  came from, see below). When the chat's own path comes back with the same id in a file that cannot confirm it (a
+  file system that reports no file number, or a file rewritten by another tool such as a checkout or a sync), the chat
+  is not told it changed: it waits for its file and asks "{file} changed outside Angelo since this chat last worked on
   it. Continue this chat with it?" with Continue. Whatever the outcome (rebound, asked, or changed), a successful
   load ends a lead's worker batch and stops its workers once, before the chat's fate is decided, so a Continue never
   resumes anything built before the load; a failed load ends nothing. When that stop itself fails, the chat says so,
@@ -752,11 +752,49 @@ Composer
   that registers ``ui.document_load_pre`` alone (``headless_main._register``) tells every chat at ``load_pre``, as
   before, so no chat is left undecided. ``test_native_document_identity`` and
   ``test_native_document_identity_breakit`` cover each.
+* **Crash continuity and session inheritance** (``document_continuity``, ``session_inherit``, ``session_inherit_payload``,
+  ``session_inherit_paths``, ``session_inherit_ui``):
+  * Opening a ``.blend`` file that has not yet been saved in Angelo (no ``_angelo_document_id`` on disk) never
+    modifies the scene on Open. If Angelo crashes before the person saves, or on ``File > Revert``, reopening the
+    exact same unstamped file (same canonical path — NFC-normalized on macOS, ``\\?\`` / ``\\?\UNC\``-normalized on
+    Windows — and matching OS ``file_identity`` and ``[size, mtime_ns]`` generation, with no conflicting stored ID
+    and no Angelo save record stamping that earlier ID) rebinds automatically and keeps the chat visible under
+    **This file** in the Conversations popover even after another chat stamps the file. If an earlier chat had a
+    stamped ID (`stamped=True`), an unstamped replacement at that path never auto-rebinds even if the ledger rotated.
+    If the unstamped file at that path was rewritten externally or sits on a filesystem without a file number, the
+    chat offers ``CHANGED`` with **Continue** (and **Continue in new chat**) instead of stranding the person.
+  * Every real Angelo save records its verified predecessor-chain entry in ``<state>/document-saves.json`` under a
+    cross-process metadata lock via ``owned_replace`` (with ``fsync`` and strict 128-bit Windows file-ID support),
+    so saving a ``.blend`` in one chat never causes other chats for that same file to show a false "changed outside
+    Angelo" prompt after Blender's atomic rename rotates the inode; any external modification resets the verified
+    predecessor chain so unrelated histories cannot bridge through a later Angelo save, and **Save As** isolates the
+    destination ledger from the source file's chain.
+  * The open document's 32-hex identity, stamped bit, and original file identity are synced to native C++
+    (``_bpy._angelo_saved.set_document_id``) so Auto Save and ``quit.blend`` write link-safe, owner-only receipts
+    into Angelo's private ``<state>/recovery-docs/`` directory (never shared ``/tmp``), stamped with the descriptor's
+    verified identity across macOS, Windows, and Linux. **Recover Auto Save**, **Recover Last Session**, and Windows
+    crash-dialog temp-file relaunch read that receipt during ``load_post`` (``_bpy._angelo_saved.recovered_document``,
+    guarded by RAII scoping and main-thread confinement), rebinding unstamped ``.blend`` files and clearing temp
+    paths for recovered untitled scenes so ``Ctrl+S`` never saves over ``/tmp``.
+  * **Continue in new chat** (``angelo.inherit_chat``, ``session_inherit.inherit_into_new_chat``) is available from
+    the Conversations popover (right under **New chat**), the live non-persisted recovery banner shown on waiting,
+    unsaved, and switched chats (alongside **Recover Auto Save…**), notice cards, Chat Settings, the Chats menu, and
+    chat bar :menuselection:`+ --> Share --> Apps and settings --> Continue in new chat`. It starts a fresh chat bound
+    to the open file, preserves narrow ``READ_ONLY`` / ``ASK`` and effort settings without widening or carrying
+    grants, carries a single bounded, audience-filtered, handle/path/secret-scrubbed ``model_notice`` with a collapsed
+    **Details** summary on an ``info`` card, persists ``state["session_handoff"]`` (supporting chained ``A -> B -> C``
+    handoffs and ``context_rebase``), and arms a durable ``RecoveryBarrier.arm_inherit`` that survives restarts and
+    read-only or failed turns until a live scene read tool runs.
+  ``test_native_session_continuity`` and ``test_native_row_audience`` cover these Python contracts; C++ receipt and
+  recovery-flag wiring across ``wm_files.cc``, ``wm_init_exit.cc``, ``creator_args.cc``, and ``bpy_angelo_saved.cc``
+  is syntax/compile-checked for both POSIX/macOS and ``#ifdef WIN32`` paths.
 * Each chat saves the file it works on with its conversation (``document_file``: the id, the path and its scene's
   name as the file holds it; host-only, never sent to a model). After a relaunch, a chat that holds work about a
   file other than the open one waits for it instead of binding to the startup document: its composer says "This
-  chat works on {file}. Open that file to continue, or start a new chat." (or, for a file never saved, that it
-  can't be opened again), its requests, voice and Restore are refused, and opening that file binds it as a reopen
+  chat works on {file}. Open that file to continue, or continue in a new chat." (or, for a file never saved, "This
+  chat's file was never saved. Recover Auto Save or continue in a new chat."), its requests, voice and Restore are
+  refused, a live non-persisted recovery banner offers **Continue in new chat**, **Recover Auto Save…**, and **New
+  chat**, and opening that file binds it as a reopen
   does. When the open file carries its file's id but is another file, the chat asks "This chat worked on {old}.
   Continue it with {new}?" with Continue (``document_offer``); only that click moves it to the open file. The two
   files are named so they can be told apart (their names, else as many trailing folders as it takes, cut from the

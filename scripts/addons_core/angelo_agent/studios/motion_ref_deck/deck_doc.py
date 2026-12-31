@@ -184,6 +184,60 @@ def _finite_float(val, default, *, lo=None, hi=None):
     return v
 
 
+_ANNOT_TOOLS = frozenset({"FREEHAND", "LINE", "ARROW", "ARC", "TRAJECTORY", "TEXT"})
+MAX_HOLD_FRAMES = 500
+MAX_ONION_FRAMES = 12
+MIN_STROKE_WIDTH = 0.5
+MAX_STROKE_WIDTH = 20.0
+MAX_TEXT_ANNOT_CHARS = 48
+
+
+def _sanitize_text_note(raw_text):
+    """Strip control characters and bound frame-pinned beat notes cleanly."""
+    cleaned = "".join(ch if ord(ch) >= 32 else " " for ch in str(raw_text or ""))
+    return " ".join(cleaned.split())[:MAX_TEXT_ANNOT_CHARS]
+
+
+def _sanitize_annotation(raw):
+    if not isinstance(raw, dict):
+        return None
+    aid = str(raw.get("id") or "").strip()[:48]
+    pts = raw.get("points")
+    if not aid or not isinstance(pts, list):
+        return None
+    tool = str(raw.get("tool") or "FREEHAND").upper()
+    if tool not in _ANNOT_TOOLS:
+        tool = "FREEHAND"
+    clean_pts = []
+    for p in pts[:256]:
+        if isinstance(p, (list, tuple)) and len(p) == 2:
+            clean_pts.append([
+                _finite_float(p[0], 0.5, lo=0.0, hi=1.0),
+                _finite_float(p[1], 0.5, lo=0.0, hi=1.0),
+            ])
+    if not clean_pts:
+        return None
+    col = raw.get("color_rgba")
+    if isinstance(col, (list, tuple)) and len(col) == 4:
+        clean_col = [_finite_float(c, 1.0, lo=0.0, hi=1.0) for c in col]
+    else:
+        clean_col = [1.0, 0.85, 0.15, 1.0]
+    rec = {
+        "id": aid,
+        "tool": tool,
+        "frame": max(0, int(raw.get("frame") or 0)),
+        "hold_frames": max(1, min(MAX_HOLD_FRAMES, int(raw.get("hold_frames") or 1))),
+        "onion_before": max(0, min(MAX_ONION_FRAMES, int(raw.get("onion_before") or 0))),
+        "onion_after": max(0, min(MAX_ONION_FRAMES, int(raw.get("onion_after") or 0))),
+        "color_rgba": clean_col,
+        "stroke_width": _finite_float(raw.get("stroke_width"), 2.5, lo=MIN_STROKE_WIDTH, hi=MAX_STROKE_WIDTH),
+        "points": clean_pts,
+    }
+    if tool == "TEXT" or raw.get("text") is not None:
+        rec["text"] = _sanitize_text_note(raw.get("text"))
+    return rec
+
+
 def _sanitize_clip(raw):
     if not isinstance(raw, dict):
         return None
@@ -196,8 +250,9 @@ def _sanitize_clip(raw):
         pan = [0.0, 0.0]
     annots = []
     for a in (raw.get("annotations") or ())[:MAX_ANNOTATIONS_PER_CLIP]:
-        if isinstance(a, dict) and a.get("id") and isinstance(a.get("points"), list):
-            annots.append(a)
+        sa = _sanitize_annotation(a)
+        if sa is not None:
+            annots.append(sa)
     fps_v = _finite_float(raw.get("fps"), 24.0, lo=0.0, hi=1000.0)
     spd_v = _finite_float(raw.get("speed"), 1.0, lo=0.05, hi=4.0)
     zoom_v = _finite_float(raw.get("zoom"), 1.0, lo=0.25, hi=8.0)
@@ -209,6 +264,10 @@ def _sanitize_clip(raw):
     out_f = int(raw["out_frame"]) if raw.get("out_frame") is not None else None
     if out_f is not None and out_f < in_f:
         out_f = in_f
+    guide_mode = str(raw.get("guide_mode") or "NONE").upper()
+    if guide_mode not in ("NONE", "THIRDS", "CENTER_CROSS", "DYNAMIC_SYMMETRY", "PLUMB_LINE"):
+        guide_mode = "NONE"
+    plumb_x = _finite_float(raw.get("plumb_x"), 0.5, lo=0.0, hi=1.0)
     return {
         "id": cid[:48],
         "label": str(raw.get("label") or cid)[:64],
@@ -228,6 +287,9 @@ def _sanitize_clip(raw):
         "loop_mode": str(raw.get("loop_mode") or "LOOP").upper(),
         "flip_h": bool(raw.get("flip_h", False)),
         "flip_v": bool(raw.get("flip_v", False)),
+        "grayscale": bool(raw.get("grayscale", False)),
+        "guide_mode": guide_mode,
+        "plumb_x": plumb_x,
         "zoom": zoom_v,
         "pan_xy": pan_xy,
         "tags": [str(t).strip()[:32] for t in (raw.get("tags") or ()) if str(t).strip()][:16],
@@ -312,11 +374,14 @@ def total_clips(doc):
     return sum(len(b.get("clips") or ()) for b in doc.get("boards") or ())
 
 
-def get_board(doc, board_id=None):
-    bid = str(board_id or doc.get("active_board_id") or "")
+def get_board(doc, board_id=None, *, strict=False):
+    explicit = str(board_id or "").strip()
+    bid = explicit or str(doc.get("active_board_id") or "")
     for b in doc.get("boards") or ():
         if b.get("id") == bid:
             return b
+    if strict and explicit:
+        return None
     return doc["boards"][0]
 
 
@@ -385,6 +450,13 @@ def add_clip(doc, board, clip_record):
         "loop_mode": str(clip_record.get("loop_mode") or "LOOP").upper(),
         "flip_h": bool(clip_record.get("flip_h", False)),
         "flip_v": bool(clip_record.get("flip_v", False)),
+        "grayscale": bool(clip_record.get("grayscale", False)),
+        "guide_mode": (
+            str(clip_record.get("guide_mode") or "NONE").upper()
+            if str(clip_record.get("guide_mode") or "NONE").upper() in ("NONE", "THIRDS", "CENTER_CROSS", "DYNAMIC_SYMMETRY", "PLUMB_LINE")
+            else "NONE"
+        ),
+        "plumb_x": _finite_float(clip_record.get("plumb_x"), 0.5, lo=0.0, hi=1.0),
         "zoom": _finite_float(clip_record.get("zoom"), 1.0, lo=0.25, hi=8.0),
         "pan_xy": [
             _finite_float(pan_raw[0], 0.0, lo=-4.0, hi=4.0),

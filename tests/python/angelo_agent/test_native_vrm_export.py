@@ -18,12 +18,17 @@ sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 from angelo_agent import (  # noqa: E402
     vrm_builder,
     vrm_builder_v0,
+    vrm_coords,
     vrm_glb,
+    vrm_humanoid,
     vrm_mapping,
+    vrm_materials,
     vrm_math,
+    vrm_overlay,
     vrm_spec,
     vrm_validate,
     vrm_verify,
+    vrm_vrma_import,
 )
 
 # Minimal valid 1x1 RGBA PNG bytes for embedded thumbnail tests.
@@ -632,6 +637,472 @@ class TestVrmAuditRegressions(unittest.TestCase):
         left_arm_col = next(c for c in cols if c["bone"] == "左腕")
         self.assertGreater(left_arm_col["tail"][0], 0.1)  # Horizontal +X, NOT -Y!
         self.assertEqual(left_arm_col["tail"][1], 0.0)
+
+
+class TestVrmParityUpgrades(unittest.TestCase):
+    def test_canonical_vrm_humanoid_plan_and_colliders(self):
+        full = vrm_humanoid.plan_vrm_humanoid_bones(height=1.80, include_fingers=True, include_face_bones=True)
+        self.assertEqual(len(full), 55)
+        self.assertEqual(tuple(b["name"] for b in full), vrm_spec.HUMANOID_BONE_NAMES)
+        by_name = {b["name"]: b for b in full}
+        # Exact T-pose: upper arm horizontal (zero Z slope) and height scaled accurately to 1.80 m.
+        self.assertAlmostEqual(by_name["head"]["tail"][2], 1.80, places=4)
+        self.assertAlmostEqual(by_name["leftUpperArm"]["head"][2], by_name["leftUpperArm"]["tail"][2], places=6)
+        self.assertAlmostEqual(by_name["rightUpperArm"]["head"][2], by_name["rightUpperArm"]["tail"][2], places=6)
+        # Ancestry validates cleanly against vrm_validate.
+        facts = {
+            "armature": "VRM_Humanoid",
+            "bone_names": [b["name"] for b in full],
+            "parent_map": {b["name"]: b["parent"] for b in full},
+            "bone_heads": {b["name"]: b["head"] for b in full},
+            "bone_tails": {b["name"]: b["tail"] for b in full},
+            "humanoid": {b["name"]: b["name"] for b in full},
+            "meta": vrm_spec.DEFAULT_META,
+            "meshes": [{"name": "Body", "triangles": 100, "material_count": 1, "has_uv": True,
+                        "max_influences": 4, "shape_keys": [], "skinned": True}],
+            "expressions": {},
+            "springs": [],
+            "colliders": vrm_humanoid.default_starter_colliders(height=1.80),
+            "armature_scale": (1.0, 1.0, 1.0),
+            "unit_scale": 1.0,
+            "facing_y": -1.0,
+            "height_m": 1.80,
+        }
+        rep = vrm_validate.validate_vrm_facts(facts, "1.0")
+        self.assertTrue(rep["valid"], rep)
+        self.assertEqual(rep["verdict"], "clean", rep)
+        # Optional toggles cleanly drop fingers and face bones while keeping required core bones.
+        minimal = vrm_humanoid.plan_vrm_humanoid_bones(include_fingers=False, include_face_bones=False)
+        self.assertEqual(len(minimal), 22)
+        self.assertTrue(all(req in {b["name"] for b in minimal} for req in vrm_spec.VRM0_HUMANOID_REQUIRED))
+
+    def test_vrma_parser_and_exact_retarget_math(self):
+        # Build a synthetic VRMA 1.0 GLB with rotated rest pose, hips translation, CUBICSPLINE rotation, and expression track.
+        bin_data = bytearray()
+        # Non-trivial rest rotations on hips & spine to verify rest-pose invariance.
+        q_hips_rest = (0.0, 0.0, math.sin(0.2), math.cos(0.2))
+        q_spine_rest = (math.sin(0.15), 0.0, 0.0, math.cos(0.15))
+        # Target normalized delta: 45 deg yaw about Y (+Z -> +X in glTF).
+        ang = math.pi * 0.25
+        q_delta_norm = (0.0, math.sin(ang * 0.5), 0.0, math.cos(ang * 0.5))
+        # Compute exact VRMA local rotation that produces q_delta_norm on spine:
+        # R_norm = R_parent_world * R_local * R_node_world^T => R_local = R_parent_world^T * R_norm * R_node_world
+        r_hips_w = vrm_math.quat_to_mat3(q_hips_rest)
+        r_spine_l_rest = vrm_math.quat_to_mat3(q_spine_rest)
+        r_spine_w = vrm_vrma_import._m3_mul(r_hips_w, r_spine_l_rest)
+        r_norm_target = vrm_math.quat_to_mat3(q_delta_norm)
+        r_local_anim = vrm_vrma_import._m3_mul(
+            vrm_vrma_import._m3_mul(vrm_vrma_import._m3_transpose(r_hips_w), r_norm_target), r_spine_w,
+        )
+        q_spine_anim = vrm_math.mat3_to_quat(r_local_anim)
+
+        def add_acc(acc_type, rows):
+            w = vrm_glb.TYPE_COMPONENTS[acc_type]
+            buf = bytearray(len(rows) * w * 4)
+            fmt = "<" + ("f" * w)
+            for i, row in enumerate(rows):
+                struct.pack_into(fmt, buf, i * w * 4, *row)
+            bv = vrm_glb.append_buffer_view(doc, bin_data, buf)
+            idx = len(doc["accessors"])
+            doc["accessors"].append({"bufferView": bv, "componentType": 5126, "count": len(rows), "type": acc_type})
+            return idx
+
+        doc = {
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": [0, 2]}],
+            "nodes": [
+                {"name": "Hips", "translation": [0.0, 0.90, 0.0], "rotation": list(q_hips_rest), "children": [1]},
+                {"name": "Spine", "translation": [0.0, 0.12, 0.0], "rotation": list(q_spine_rest)},
+                {"name": "ExprHappy", "translation": [0.0, 0.0, 0.0]},
+            ],
+            "accessors": [],
+            "bufferViews": [],
+            "buffers": [{}],
+            "animations": [],
+        }
+        t_acc = add_acc("SCALAR", [(0.0,), (0.5,)])
+        # CUBICSPLINE layout: [in_tangent, value, out_tangent] per keyframe (6 vec4 rows for 2 keys).
+        zero4 = (0.0, 0.0, 0.0, 0.0)
+        rot_cubic_acc = add_acc("VEC4", [zero4, q_spine_rest, zero4, zero4, tuple(q_spine_anim), zero4])
+        hips_t_acc = add_acc("VEC3", [(0.0, 0.90, 0.0), (0.0, 1.05, 0.20)])
+        expr_t_acc = add_acc("VEC3", [(0.0, 0.0, 0.0), (0.85, 0.0, 0.0)])
+        doc["animations"].append({
+            "name": "JumpSmile",
+            "samplers": [
+                {"input": t_acc, "output": rot_cubic_acc, "interpolation": "CUBICSPLINE"},
+                {"input": t_acc, "output": hips_t_acc, "interpolation": "LINEAR"},
+                {"input": t_acc, "output": expr_t_acc, "interpolation": "STEP"},
+            ],
+            "channels": [
+                {"sampler": 0, "target": {"node": 1, "path": "rotation"}},
+                {"sampler": 1, "target": {"node": 0, "path": "translation"}},
+                {"sampler": 2, "target": {"node": 2, "path": "translation"}},
+            ],
+        })
+        doc = vrm_builder.apply_vrma_extension(doc, {"hips": "Hips", "spine": "Spine"}, expression_nodes={"happy": 2})
+        raw = vrm_glb.build_glb(doc, bin_data)
+        parsed = vrm_vrma_import.parse_vrma_bytes(raw)
+        self.assertEqual(parsed["human_bones"], {"hips": 0, "spine": 1})
+        self.assertEqual(parsed["expressions"], {"happy": 2})
+        self.assertAlmostEqual(parsed["hips_rest_height"], 0.90, places=5)
+        anim = parsed["animations"][0]
+        self.assertEqual(anim["name"], "JumpSmile")
+        self.assertAlmostEqual(anim["expression_tracks"]["happy"]["keys"][1][1], 0.85, places=5)
+
+        # Verify normalized rotation recovers exact 45-deg glTF Y rotation -> 45-deg Blender Z rotation.
+        q_k1 = anim["bone_tracks"]["spine"]["rotation"][1][1]
+        r_norm = vrm_vrma_import.compute_vrma_normalized_rotation(
+            parsed["node_parent_rot"][1], q_k1, parsed["node_world_rot"][1],
+        )
+        r_bl = vrm_vrma_import.gltf_rot_to_blender_rot(r_norm, target_facing_plus_y=False)
+        # Apply onto an arbitrary rolled target bone and verify R_rest * R_basis * R_rest^T == r_bl.
+        tgt_rest = vrm_math.quat_to_mat3((math.sin(0.3), math.sin(0.1), 0.0, math.cos(0.3)))
+        qw, qx, qy, qz = vrm_vrma_import.target_bone_basis_quat_wxyz(r_bl, tgt_rest)
+        r_basis = vrm_math.quat_to_mat3((qx, qy, qz, qw))
+        r_world_check = vrm_vrma_import._m3_mul(vrm_vrma_import._m3_mul(tgt_rest, r_basis), vrm_vrma_import._m3_transpose(tgt_rest))
+        for r in range(3):
+            for c in range(3):
+                self.assertAlmostEqual(r_world_check[r][c], r_bl[r][c], places=5)
+        # Verify hips translation (0, +0.15 up, +0.20 +Z fwd in glTF) maps to (0, -0.20 -Y fwd, +0.15 +Z up in Blender) * height_scale.
+        loc = vrm_vrma_import.target_hips_basis_loc(
+            (0.0, 1.05, 0.20), (0.0, 0.90, 0.0), parsed["node_parent_rot"][0],
+            vrm_vrma_import._MAT3_IDENT, height_scale=1.2, target_facing_plus_y=False,
+        )
+        self.assertAlmostEqual(loc[0], 0.0, places=5)
+        self.assertAlmostEqual(loc[1], -0.24, places=5)
+        self.assertAlmostEqual(loc[2], 0.18, places=5)
+        # Quaternion continuity must flip antipodal sign.
+        cont = vrm_vrma_import.ensure_quat_continuity([(1.0, 0.0, 0.0, 0.0), (-0.98, 0.0, 0.0, -0.2)])
+        self.assertGreater(cont[1][0], 0.0)
+
+    def test_mtoon_vrm0_vrm1_roundtrip_and_npr_mapping(self):
+        # Exact mathematical invertibility of mtoon1_to_vrm0_params <-> vrm0_to_mtoon1_params.
+        for s1, t1, g1 in ((-0.1, 0.85, 0.9), (0.25, 0.5, 0.4), (-0.4, 0.95, 0.0), (0.0, 1.0, 1.0)):
+            s0, t0, ind0 = vrm_spec.mtoon1_to_vrm0_params(s1, t1, g1)
+            rs1, rt1, rg1 = vrm_spec.vrm0_to_mtoon1_params(s0, t0, ind0)
+            self.assertAlmostEqual(rs1, s1, places=5)
+            self.assertAlmostEqual(rt1, t1, places=5)
+            self.assertAlmostEqual(rg1, g1, places=5)
+
+        # VRM 1.0 MToon parse + embedded auxiliary texture extraction.
+        bin_data = bytearray()
+        doc = {"asset": {"version": "2.0"}, "accessors": [], "bufferViews": [], "buffers": [{}], "images": [], "textures": []}
+        _, base_ti = vrm_glb.append_image_bytes(doc, bin_data, TINY_PNG, "image/png", "BaseTex")
+        _, matcap_ti = vrm_glb.append_image_bytes(doc, bin_data, TINY_PNG, "image/png", "MatCapTex")
+        mat_doc = {
+            "name": "AnimeSkin",
+            "pbrMetallicRoughness": {"baseColorTexture": {"index": base_ti}},
+            "extensions": {
+                "VRMC_materials_mtoon": {
+                    "specVersion": "1.0",
+                    "shadeColorFactor": [0.62, 0.48, 0.55],
+                    "shadingShiftFactor": -0.15,
+                    "shadingToonyFactor": 0.92,
+                    "giEqualizationFactor": 0.8,
+                    "parametricRimColorFactor": [0.9, 0.7, 0.6],
+                    "parametricRimFresnelPowerFactor": 4.5,
+                    "parametricRimLiftFactor": 0.1,
+                    "rimLightingMixFactor": 0.65,
+                    "shadeMultiplyTexture": {"index": base_ti},  # Same as baseColorTexture -> omitted from auxiliary override
+                    "matcapTexture": {"index": matcap_ti},
+                    "outlineWidthMode": "worldCoordinates",
+                    "outlineWidthFactor": 0.003,
+                    "outlineColorFactor": [0.1, 0.05, 0.08],
+                    "outlineLightingMixFactor": 0.75,
+                }
+            },
+        }
+        p1 = vrm_spec.parse_vrm1_mtoon_material(mat_doc)
+        self.assertTrue(p1["enabled"] and not p1["unlit"])
+        self.assertAlmostEqual(p1["shadingShiftFactor"], -0.15, places=5)
+        self.assertIsNone(p1["textures"]["shade_texture"])
+        self.assertEqual(p1["textures"]["matcap_texture"], matcap_ti)
+        extracted = vrm_glb.extract_glb_texture_bytes(doc, bin_data, matcap_ti)
+        self.assertIsNotNone(extracted)
+        self.assertEqual(extracted[0], TINY_PNG)
+        self.assertEqual(extracted[2], "MatCapTex")
+
+        # VRM 0.x MToon parse (inverse of vrm_builder_v0._materials).
+        s0, t0, ind0 = vrm_spec.mtoon1_to_vrm0_params(-0.15, 0.92, 0.8)
+        mp0 = {
+            "name": "AnimeSkin",
+            "shader": "VRM/MToon",
+            "renderQueue": 2002,
+            "floatProperties": {
+                "_ShadeShift": s0, "_ShadeToony": t0, "_IndirectLightIntensity": ind0,
+                "_RimFresnelPower": 4.5, "_RimLift": 0.1, "_RimLightingMix": 0.65,
+                "_OutlineWidthMode": 1.0, "_OutlineWidth": 0.3, "_OutlineLightingMix": 0.75, "_BlendMode": 0.0,
+            },
+            "vectorProperties": {
+                "_ShadeColor": [vrm_spec.linear_to_srgb(0.62), vrm_spec.linear_to_srgb(0.48), vrm_spec.linear_to_srgb(0.55), 1.0],
+                "_RimColor": [0.9, 0.7, 0.6, 1.0],
+                "_OutlineColor": [vrm_spec.linear_to_srgb(0.1), vrm_spec.linear_to_srgb(0.05), vrm_spec.linear_to_srgb(0.08), 1.0],
+            },
+            "textureProperties": {"_MainTex": base_ti, "_ShadeTexture": base_ti, "_SphereAdd": matcap_ti},
+        }
+        p0 = vrm_spec.parse_vrm0_mtoon_material(mp0, base_tex_idx=base_ti)
+        self.assertAlmostEqual(p0["shadingShiftFactor"], -0.15, places=4)
+        self.assertAlmostEqual(p0["shadingToonyFactor"], 0.92, places=4)
+        self.assertAlmostEqual(p0["shadeColorFactor"][0], 0.62, places=3)
+        self.assertEqual(p0["outlineWidthMode"], "worldCoordinates")
+        self.assertAlmostEqual(p0["outlineWidthFactor"], 0.003, places=5)
+        self.assertEqual(p0["textures"]["matcap_texture"], matcap_ti)
+        self.assertEqual(vrm_spec.parse_vrm0_mtoon_material({"shader": "VRM/UnlitTexture"})["unlit"], True)
+        self.assertEqual(vrm_spec.parse_vrm0_mtoon_material({"shader": "VRM_USE_GLTFSHADER"})["enabled"], False)
+
+        npr = vrm_spec.mtoon_to_npr_params(p1)
+        self.assertGreater(npr["rim_strength"], 0.5)
+        self.assertGreater(npr["shadow_threshold"], 0.5)
+        self.assertLess(npr["shadow_softness"], 0.05)
+
+    def test_vrm_overlay_wireframe_and_per_joint_springs(self):
+        sph = vrm_overlay.sphere_wireframe_segments((0.0, 0.0, 1.5), 0.10, segments=12)
+        self.assertEqual(len(sph), 3 * 12 * 2)
+        cap = vrm_overlay.capsule_wireframe_segments((0.1, 0.0, 1.3), (0.4, 0.0, 1.3), 0.04, segments=12)
+        self.assertGreater(len(cap), len(sph))
+        self.assertEqual(len(cap) % 2, 0)
+        cap_zero = vrm_overlay.capsule_wireframe_segments((0.0, 0.0, 1.0), (0.0, 0.0, 1.0), 0.05, segments=10)
+        self.assertEqual(len(cap_zero), 3 * 10 * 2)
+        ch = vrm_overlay.crosshair_segments((0.0, -0.05, 1.56), size=0.04)
+        self.assertEqual(len(ch), 6)
+        self.assertEqual(vrm_overlay.vrm_vec_to_blender((0.1, 0.2, 0.3)), (0.1, -0.3, 0.2))
+
+        # Per-joint SpringBone overrides emit distinct stiffness/hitRadius per node in VRMC_springBone.
+        raw_glb, payload = _build_synthetic_glb()
+        doc, bin_data = vrm_glb.parse_glb(raw_glb)
+        doc["nodes"].append({"name": "Hair_02", "translation": [0.0, -0.1, 0.0]})
+        hair1_idx = next(i for i, n in enumerate(doc["nodes"]) if n.get("name") == "Hair_01")
+        doc["nodes"][hair1_idx].setdefault("children", []).append(len(doc["nodes"]) - 1)
+        payload["springs"] = [{
+            "name": "HairTaper",
+            "root_bone": "Hair_01",
+            "bones": ["Hair_01", "Hair_02"],
+            "joints": [
+                {"bone": "Hair_01", "stiffness": 2.0, "drag_force": 0.3, "gravity_power": 0.05, "gravity_dir": [0, -1, 0], "hit_radius": 0.04},
+                {"bone": "Hair_02", "stiffness": 0.4, "drag_force": 0.6, "gravity_power": 0.25, "gravity_dir": [0, -1, 0], "hit_radius": 0.015},
+            ],
+            "collider_groups": ["Head"],
+        }]
+        doc, bin_data, tail_map = vrm_glb.normalize_vrm_glb(
+            doc, bin_data, yaw_radians=0.0, leaf_bone_tails={"Hair_02": (0.0, 1.35, -0.12)},
+        )
+        doc, bin_data = vrm_builder.apply_vrm1_extensions(doc, bin_data, payload, tail_map=tail_map)
+        joints = doc["extensions"]["VRMC_springBone"]["springs"][0]["joints"]
+        self.assertEqual(len(joints), 3)  # hair_01, hair_02, + synthetic tail
+        self.assertAlmostEqual(joints[0]["stiffness"], 2.0, places=5)
+        self.assertAlmostEqual(joints[0]["hitRadius"], 0.04, places=5)
+        self.assertAlmostEqual(joints[1]["stiffness"], 0.4, places=5)
+        self.assertAlmostEqual(joints[1]["hitRadius"], 0.015, places=5)
+        self.assertAlmostEqual(joints[2]["stiffness"], 0.4, places=5)
+
+
+class TestVrmAuditReleaseGates(unittest.TestCase):
+    def test_vrm_coords_reversibility_and_multi_group_parsing(self):
+        vec = (0.12, -0.34, 0.56)
+        for plus_y in (False, True):
+            bl = vrm_coords.vrm1_vec_to_blender(vec, facing_plus_y=plus_y)
+            rt = vrm_coords.blender_vec_to_vrm1(bl, facing_plus_y=plus_y)
+            for a, b in zip(vec, rt):
+                self.assertAlmostEqual(a, b, places=6)
+        v0 = vrm_coords.vrm1_vec_to_vrm0(vec)
+        v1 = vrm_coords.vrm0_vec_to_vrm1(v0)
+        for a, b in zip(vec, v1):
+            self.assertAlmostEqual(a, b, places=6)
+        self.assertEqual(vrm_coords.parse_collider_groups("Head, Neck , Body, Head"), ("Head", "Neck", "Body"))
+        self.assertEqual(vrm_coords.parse_collider_groups(""), ())
+
+    def test_vrma_parent_scale_lookat_cubicspline_and_int16_accessors(self):
+        def _add_acc(doc, bin_data, acc_type, rows, comp_type=5126, normalized=False):
+            w = vrm_glb.TYPE_COMPONENTS[acc_type]
+            if comp_type == 5126:
+                buf = bytearray(len(rows) * w * 4)
+                fmt = "<" + ("f" * w)
+                for i, r in enumerate(rows):
+                    struct.pack_into(fmt, buf, i * w * 4, *r)
+            elif comp_type == 5122:
+                buf = bytearray(len(rows) * w * 2)
+                fmt = "<" + ("h" * w)
+                for i, r in enumerate(rows):
+                    struct.pack_into(fmt, buf, i * w * 2, *r)
+            else:
+                raise ValueError(comp_type)
+            bv = vrm_glb.append_buffer_view(doc, bin_data, buf)
+            idx = len(doc["accessors"])
+            acc = {"bufferView": bv, "componentType": comp_type, "count": len(rows), "type": acc_type}
+            if normalized:
+                acc["normalized"] = True
+            doc["accessors"].append(acc)
+            return idx
+
+        # 1. Parent scale 0.01 + hips translation delta -10 -> exact -0.1 m travel (NOT -10.0 m) + lookAt rotation + INT16 quat!
+        bin_data = bytearray()
+        doc = {
+            "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0, 2]}],
+            "nodes": [
+                {"name": "RootScaled", "scale": [0.01, 0.01, 0.01], "children": [1]},
+                {"name": "Hips", "translation": [0.0, 100.0, 0.0]},
+                {"name": "LookAt", "rotation": [0.0, 0.0, 0.0, 1.0]},
+            ],
+            "accessors": [], "bufferViews": [], "buffers": [{}], "animations": [],
+        }
+        t_acc = _add_acc(doc, bin_data, "SCALAR", [(0.0,), (1.0,)])
+        hips_t = _add_acc(doc, bin_data, "VEC3", [(0.0, 100.0, 0.0), (0.0, 90.0, 0.0)])
+        s15, c15 = math.sin(math.radians(15.0)), math.cos(math.radians(15.0))
+        q_i16 = (0, int(round(s15 * 32767)), 0, int(round(c15 * 32767)))
+        look_r = _add_acc(doc, bin_data, "VEC4", [(0, 0, 0, 32767), q_i16], comp_type=5122, normalized=True)
+        doc["animations"].append({
+            "name": "ScaledWalk",
+            "samplers": [
+                {"input": t_acc, "output": hips_t, "interpolation": "LINEAR"},
+                {"input": t_acc, "output": look_r, "interpolation": "LINEAR"},
+            ],
+            "channels": [
+                {"sampler": 0, "target": {"node": 1, "path": "translation"}},
+                {"sampler": 1, "target": {"node": 2, "path": "rotation"}},
+            ],
+        })
+        doc = vrm_builder.apply_vrma_extension(doc, {"hips": "Hips"}, look_at_node=2)
+        raw = vrm_glb.build_glb(doc, bin_data)
+        parsed = vrm_vrma_import.parse_vrma_bytes(raw)
+        self.assertAlmostEqual(parsed["hips_rest_height"], 1.0, places=5)
+        loc = vrm_vrma_import.target_hips_basis_loc(
+            (0.0, 90.0, 0.0), (0.0, 100.0, 0.0),
+            parsed["node_parent_lin"][1], vrm_vrma_import._MAT3_IDENT,
+            height_scale=1.0, target_facing_plus_y=False,
+        )
+        self.assertAlmostEqual(loc[2], -0.1, places=5)
+        self.assertIsNotNone(parsed["animations"][0]["look_at_track"])
+        look_k1 = parsed["animations"][0]["look_at_track"]["keys"][1][1]
+        self.assertAlmostEqual(look_k1[1], s15, places=3)
+
+        # 2. Malformed 2-key CUBICSPLINE with 2 output rows fails BOTH parse_vrma_bytes and verify_vrma_file!
+        bad_bin = bytearray()
+        bad_doc = {
+            "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": "Hips"}],
+            "accessors": [], "bufferViews": [], "buffers": [{}], "animations": [],
+        }
+        bt = _add_acc(bad_doc, bad_bin, "SCALAR", [(0.0,), (1.0,)])
+        br = _add_acc(bad_doc, bad_bin, "VEC4", [(0.0, 0.0, 0.0, 1.0), (0.0, 0.0, 0.0, 1.0)])
+        bad_doc["animations"].append({
+            "name": "BrokenCubic",
+            "samplers": [{"input": bt, "output": br, "interpolation": "CUBICSPLINE"}],
+            "channels": [{"sampler": 0, "target": {"node": 0, "path": "rotation"}}],
+        })
+        bad_doc = vrm_builder.apply_vrma_extension(bad_doc, {"hips": "Hips"})
+        bad_raw = vrm_glb.build_glb(bad_doc, bad_bin)
+        with self.assertRaises(ValueError):
+            vrm_vrma_import.parse_vrma_bytes(bad_raw)
+        with tempfile.TemporaryDirectory() as tmp:
+            bp = os.path.join(tmp, "bad_cubic.vrma")
+            Path(bp).write_bytes(bad_raw)
+            rb = vrm_verify.verify_vrma_file(bp)
+            self.assertFalse(rb["verified"])
+
+        # 3. Facial/expression-only VRMA passes verify_vrma_file!
+        f_bin = bytearray()
+        f_doc = {
+            "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": "ExprHappy", "translation": [0.0, 0.0, 0.0]}],
+            "accessors": [], "bufferViews": [], "buffers": [{}], "animations": [],
+        }
+        ft = _add_acc(f_doc, f_bin, "SCALAR", [(0.0,), (0.5,)])
+        fv = _add_acc(f_doc, f_bin, "VEC3", [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)])
+        f_doc["animations"].append({
+            "name": "SmileOnly",
+            "samplers": [{"input": ft, "output": fv, "interpolation": "LINEAR"}],
+            "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}],
+        })
+        f_doc = vrm_builder.apply_vrma_extension(f_doc, {}, expression_nodes={"happy": 0})
+        with tempfile.TemporaryDirectory() as tmp:
+            fp = os.path.join(tmp, "facial.vrma")
+            Path(fp).write_bytes(vrm_glb.build_glb(f_doc, f_bin))
+            rb = vrm_verify.verify_vrma_file(fp)
+            self.assertTrue(rb["verified"], rb)
+
+    def test_mtoon_spec_defaults_nonuniform_morph_normals_and_png_encoding(self):
+        parsed_min = vrm_spec.parse_vrm1_mtoon_material({
+            "name": "Min", "extensions": {"VRMC_materials_mtoon": {"specVersion": "1.0"}},
+        })
+        self.assertEqual(tuple(parsed_min["shadeColorFactor"]), (0.0, 0.0, 0.0))
+        self.assertAlmostEqual(parsed_min["shadingShiftFactor"], 0.0, places=5)
+        self.assertAlmostEqual(parsed_min["shadingToonyFactor"], 0.9, places=5)
+        self.assertFalse(parsed_min["shadeUsesBaseTexture"])
+
+        p0 = vrm_spec.parse_vrm0_mtoon_material({
+            "shader": "VRM/MToon",
+            "floatProperties": {"_OutlineWidthMode": 2.0, "_OutlineWidth": 0.4},
+            "vectorProperties": {"_RimColor": [0.5, 0.5, 0.5, 1.0]},
+        })
+        self.assertEqual(p0["outlineWidthMode"], "screenCoordinates")
+        self.assertAlmostEqual(p0["outlineWidthFactor"], 0.002, places=6)
+        self.assertAlmostEqual(p0["parametricRimColorFactor"][0], vrm_spec.srgb_to_linear(0.5), places=4)
+
+        bin_data = bytearray()
+        n_base = (0.0, 0.0, 1.0)
+        n_tgt = (0.6, 0.0, 0.8)
+        dn = (n_tgt[0] - n_base[0], n_tgt[1] - n_base[1], n_tgt[2] - n_base[2])
+        doc = {
+            "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0, 1]}],
+            "nodes": [
+                {"name": "ScaledMesh", "mesh": 0, "skin": 0, "scale": [2.0, 1.0, 1.0]},
+                {"name": "Hips", "scale": [2.0, 1.0, 1.0]},
+            ],
+            "skins": [{"joints": [1]}],
+            "meshes": [{"name": "M", "primitives": [{"attributes": {}, "targets": [{}]}]}],
+            "accessors": [], "bufferViews": [], "buffers": [{}],
+        }
+        for key, vals, is_tgt in (("POSITION", [(0.0, 0.0, 0.0)], False), ("NORMAL", [n_base], False), ("NORMAL", [dn], True)):
+            buf = struct.pack("<3f", *vals[0])
+            bv = vrm_glb.append_buffer_view(doc, bin_data, buf)
+            idx = len(doc["accessors"])
+            doc["accessors"].append({"bufferView": bv, "componentType": 5126, "count": 1, "type": "VEC3"})
+            if is_tgt:
+                doc["meshes"][0]["primitives"][0]["targets"][0][key] = idx
+            else:
+                doc["meshes"][0]["primitives"][0]["attributes"][key] = idx
+        doc, bin_data, _ = vrm_glb.normalize_vrm_glb(doc, bin_data, yaw_radians=0.0)
+        prim = doc["meshes"][0]["primitives"][0]
+        nb_out = vrm_glb.read_accessor_floats(doc, bin_data, prim["attributes"]["NORMAL"])[0]
+        dn_out = vrm_glb.read_accessor_floats(doc, bin_data, prim["targets"][0]["NORMAL"])[0]
+        end_out = (nb_out[0] + dn_out[0], nb_out[1] + dn_out[1], nb_out[2] + dn_out[2])
+        exp_len = math.sqrt(0.3 * 0.3 + 0.8 * 0.8)
+        exp_n = (0.3 / exp_len, 0.0, 0.8 / exp_len)
+        dot = max(-1.0, min(1.0, sum(a * b for a, b in zip(end_out, exp_n))))
+        err_deg = math.degrees(math.acos(dot))
+        self.assertLess(err_deg, 0.01, f"Nonuniform morph normal error too high: {err_deg} deg")
+
+        png_bytes = vrm_materials.encode_rgba_png(2, 2, [1.0] * 16)
+        self.assertTrue(png_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertIn(b"IEND", png_bytes)
+
+    def test_vrm_studio_ops_discovery_and_headless_format_wiring(self):
+        from angelo_agent import (
+            action_schemas,
+            agent_discovery_guides,
+            v330_asset_io_spec,
+            v330_tools_registry,
+            worker_export,
+            worker_import,
+        )
+        self.assertIn("vrm_studio_ops", action_schemas.OPERATION_SCHEMAS)
+        for q in ("vrm", "vrma", "mtoon", "springbone"):
+            res = v330_tools_registry.execute_catalog_search({"query": q, "scope": "ACTION", "limit": 5})
+            kinds = [m["kind"] for m in res["matches"]]
+            self.assertEqual(kinds[0], "vrm_studio_ops", f"Query {q!r} returned {kinds}")
+            feat = agent_discovery_guides.search_feature_catalog(q, limit=5)
+            self.assertEqual(feat["matches"][0]["id"], "vrm_export", q)
+            self.assertIn("vrm_studio_ops", feat["matches"][0]["agent"], q)
+            guide_text = agent_discovery_guides.render_guide(q)
+            self.assertIn("vrm_studio_ops", guide_text, q)
+        self.assertEqual(worker_import.resolve_import_format("char.vrm"), "VRM")
+        self.assertEqual(worker_import.resolve_import_format("walk.vrma"), "VRMA")
+        self.assertEqual(worker_export.resolve_request(None, "VRM"), (None, "VRM", ".vrm"))
+        self.assertEqual(worker_export.resolve_request(None, "VRM0"), (None, "VRM0", ".vrm"))
+        self.assertEqual(worker_export.resolve_request(None, "VRMA"), (None, "VRMA", ".vrma"))
+        self.assertEqual(v330_asset_io_spec.infer_asset_format("a.vrm", "VRM0", allowed_formats=v330_asset_io_spec.ASSET_EXPORT_FORMATS), "VRM0")
+        self.assertEqual(v330_asset_io_spec.infer_asset_format("a.vrma", allowed_formats=v330_asset_io_spec.ASSET_IMPORT_FORMATS), "VRMA")
 
 
 if __name__ == "__main__":

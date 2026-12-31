@@ -418,29 +418,70 @@ def commit_v260_mograph_effects(stage, live_scene, undo_journal=None):
     vl = live_scene.view_layers[0]
     for grp in stage.extras.get("v260_voronoi_shards") or ():
         src = originals.get(grp["source_handle"]) or aliases.get(grp["source_handle"])
+        src_mats = [s.material for s in getattr(src, "material_slots", ()) if getattr(s, "material", None)] if src else []
         prev_act = vl.objects.active
+        c_objs, c_meshes, c_acts = [], [], []
+        h_prev = (src.name, bool(src.hide_viewport), bool(src.hide_render)) if (src is not None and grp.get("hide_source")) else None
+        if undo_journal is not None:
+            def _rb_shards(objs=c_objs, meshes=c_meshes, acts=c_acts, hp=h_prev):
+                for nm in reversed(objs):
+                    ob = bpy.data.objects.get(nm)
+                    if ob is not None:
+                        act = ob.animation_data.action if ob.animation_data else None
+                        bpy.data.objects.remove(ob, do_unlink=True)
+                        if act is not None and act.users == 0:
+                            bpy.data.actions.remove(act)
+                for an in reversed(acts):
+                    a = bpy.data.actions.get(an)
+                    if a is not None and a.users == 0:
+                        bpy.data.actions.remove(a)
+                for mn in reversed(meshes):
+                    me = bpy.data.meshes.get(mn)
+                    if me is not None and me.users == 0:
+                        bpy.data.meshes.remove(me)
+                if hp is not None and (so0 := bpy.data.objects.get(hp[0])) is not None:
+                    so0.hide_viewport, so0.hide_render = hp[1], hp[2]
+            undo_journal.append(_rb_shards)
         try:
-            for sname, sverts, sfaces in grp["shards"]:
-                m = bpy.data.meshes.new(sname)
-                m.from_pydata(sverts, [], sfaces)
-                m.update()
+            sf_0 = int(grp.get("frame_start", getattr(live_scene, "frame_start", 1)))
+            from .material_fracture_ops import build_shard_mesh
+            for rec in grp["shards"]:
+                if isinstance(rec, dict):
+                    sname, sverts, sfaces = rec["name"], rec["verts"], rec["faces"]
+                    faces_int, flip_w = rec.get("faces_interior"), bool(rec.get("flip_winding", False))
+                    traj_pos, traj_rot = rec.get("traj_pos"), rec.get("traj_rot")
+                else:
+                    sname, sverts, sfaces = rec[0], rec[1], rec[2]
+                    faces_int, flip_w = None, False
+                    traj_pos, traj_rot = (rec[3] if len(rec) > 3 else None), (rec[4] if len(rec) > 4 else None)
+                if src is not None and "_Shard_" in sname:
+                    sname = f"{src.name}_Shard_{sname.rsplit('_Shard_', 1)[1]}"
+                if faces_int is not None or src_mats or flip_w:
+                    m = build_shard_mesh(sname, sverts, sfaces, faces_int, materials=src_mats, flip_winding=flip_w)
+                else:
+                    m = bpy.data.meshes.new(sname)
+                    m.from_pydata(sverts, [], sfaces)
+                    m.update()
+                c_meshes.append(m.name)
                 so = bpy.data.objects.new(sname, m)
-                if src is not None:
-                    so.matrix_world = src.matrix_world.copy()
                 live_scene.collection.objects.link(so)
-                if undo_journal is not None:
-                    def _rb_one(oname=so.name, mname=m.name):
-                        ob = bpy.data.objects.get(oname)
-                        if ob is not None:
-                            bpy.data.objects.remove(ob, do_unlink=True)
-                        me = bpy.data.meshes.get(mname)
-                        if me is not None and me.users == 0:
-                            bpy.data.meshes.remove(me)
-                    undo_journal.append(_rb_one)
+                c_objs.append(so.name)
+                if traj_pos and traj_rot and len(traj_pos) == len(traj_rot):
+                    so.rotation_mode = "QUATERNION"
+                    for fi, (pt, rq) in enumerate(zip(traj_pos, traj_rot)):
+                        so.location, so.rotation_quaternion = pt, rq
+                        so.keyframe_insert("location", frame=sf_0 + fi)
+                        so.keyframe_insert("rotation_quaternion", frame=sf_0 + fi)
+                    if so.animation_data and so.animation_data.action:
+                        c_acts.append(so.animation_data.action.name)
+                elif src is not None:
+                    so.matrix_world = src.matrix_world.copy()
                 if grp.get("add_rigid_body"):
                     with bpy.context.temp_override(scene=live_scene, view_layer=vl, active_object=so, object=so):
                         vl.objects.active = so
                         bpy.ops.rigidbody.object_add(type="ACTIVE")
+            if h_prev is not None and src is not None:
+                src.hide_viewport = src.hide_render = True
         finally:
             if prev_act is not None and prev_act.name in vl.objects:
                 vl.objects.active = prev_act

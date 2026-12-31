@@ -2,11 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Blender scene gathering for VRM 1.0 / VRM 0.x / VRMA export (visibility-safe, non-destructive)."""
 
+import json
 import math
 
 import bpy
 
-from . import skeleton_facts, skeleton_roles
+from . import skeleton_facts, skeleton_roles, vrm_coords
 from .vrm_mapping import (
     auto_detect_spring_bones,
     auto_first_person_annotations,
@@ -80,7 +81,7 @@ def _export_meshes(scene, view_layer, armature, selection_only, selected_set):
             out.append(obj)
             continue
         skinned = any(m.type == "ARMATURE" and m.object == armature for m in obj.modifiers)
-        if skinned or _has_ancestor(obj, armature) or selection_only:
+        if skinned or _has_ancestor(obj, armature):
             out.append(obj)
     return out
 
@@ -223,7 +224,7 @@ def _extract_node_constraints(armature, *, yaw_radians=0.0, normalize_bones=True
 
 
 def _walk_spring_bones(armature, root_bone, humanoid_set):
-    if root_bone not in armature.data.bones:
+    if root_bone not in armature.data.bones or root_bone in humanoid_set:
         return []
     chain, cur = [root_bone], armature.data.bones[root_bone]
     while True:
@@ -233,6 +234,27 @@ def _walk_spring_bones(armature, root_bone, humanoid_set):
         chain.append(kids[0].name)
         cur = kids[0]
     return chain
+
+
+def _walk_spring_branches(armature, root_bone, humanoid_set):
+    """Expand a spring root into one or more linear VRM 1.0 chains without dropping branched children."""
+    if root_bone not in armature.data.bones or root_bone in humanoid_set:
+        return []
+    chains = []
+
+    def _dfs(bone, prefix):
+        cur_chain = prefix + [bone.name]
+        kids = [c for c in sorted(bone.children, key=lambda ch: ch.name) if c.name not in humanoid_set]
+        if not kids:
+            chains.append(cur_chain)
+            return
+        # First child continues this chain; extra siblings spawn their own rooted branch chain!
+        _dfs(kids[0], cur_chain)
+        for extra in kids[1:]:
+            _dfs(extra, [])
+
+    _dfs(armature.data.bones[root_bone], [])
+    return chains
 
 
 def gather_vrm_payload(context, armature=None, *, spec_version=None, selection_only=False, auto_map=True,
@@ -272,6 +294,12 @@ def gather_vrm_payload(context, armature=None, *, spec_version=None, selection_o
         })
 
     expr_preset, expr_custom = {}, {}
+    raw_expr_extras = {}
+    if isinstance(armature.data.get("angelo_vrm_expr_extras"), str):
+        try:
+            raw_expr_extras = json.loads(armature.data["angelo_vrm_expr_extras"])
+        except Exception:
+            raw_expr_extras = {}
     if cfg is not None and len(cfg.expressions) > 0:
         for item in cfg.expressions:
             entry = {
@@ -279,34 +307,63 @@ def gather_vrm_payload(context, armature=None, *, spec_version=None, selection_o
                 "is_binary": bool(item.is_binary), "override_blink": item.override_blink,
                 "override_look_at": item.override_look_at, "override_mouth": item.override_mouth,
             }
-            (expr_custom if (item.is_custom or item.name not in VRM1_EXPRESSION_PRESETS) else expr_preset)[item.name] = entry
+            if item.name in raw_expr_extras and isinstance(raw_expr_extras[item.name], dict):
+                entry.update(raw_expr_extras[item.name])
+            # Classify strictly by canonical VRM 1.0 preset name so renaming to e.g. 'happy' is never dropped.
+            (expr_preset if item.name in VRM1_EXPRESSION_PRESETS else expr_custom)[item.name] = entry
     elif auto_map:
         expr_preset, expr_custom = auto_map_expressions(mesh_shape_keys, include_arkit_custom=include_arkit_custom)
 
     springs, colliders = [], []
     if export_springs:
         hset = set(humanoid.values())
-        if cfg is not None and (len(cfg.springs) > 0 or len(cfg.colliders) > 0):
-            covered_roots = set()
-            covered_bones = set()
-            for sp in cfg.springs:
-                covered_roots.add(sp.root_bone)
-                chain_bones = _walk_spring_bones(armature, sp.root_bone, hset)
-                covered_bones.update(chain_bones)
-                springs.append({
-                    "name": sp.name, "root_bone": sp.root_bone, "bones": chain_bones,
-                    "stiffness": float(sp.stiffness), "drag_force": float(sp.drag_force),
-                    "gravity_power": float(sp.gravity_power), "gravity_dir": list(sp.gravity_dir),
-                    "hit_radius": float(sp.hit_radius), "center_bone": sp.center_bone,
-                    "collider_groups": [g.strip() for g in sp.collider_groups.split(",") if g.strip()],
-                })
+        if cfg is not None and len(cfg.colliders) > 0:
             for col in cfg.colliders:
                 colliders.append({
                     "group": col.group, "bone": col.bone, "shape": col.shape,
                     "offset": list(col.offset), "tail": list(col.tail), "radius": float(col.radius),
                 })
-            # Merge auto-detected springs (e.g. hair/skirt) ONLY when Angelo's Body Jiggle added manual springs
-            # and never overlapping any bone already covered by a manual spring chain.
+        if cfg is not None and len(cfg.springs) > 0:
+            covered_roots = set()
+            covered_bones = set()
+            for sp in cfg.springs:
+                covered_roots.add(sp.root_bone)
+                joint_overrides = []
+                if len(getattr(sp, "joints", ())) > 0:
+                    for j in sp.joints:
+                        if j.bone and j.bone in armature.data.bones:
+                            joint_overrides.append({
+                                "bone": j.bone,
+                                "stiffness": float(j.stiffness),
+                                "drag_force": float(j.drag_force),
+                                "gravity_power": float(j.gravity_power),
+                                "gravity_dir": list(j.gravity_dir),
+                                "hit_radius": float(j.hit_radius),
+                            })
+                cgroups = list(vrm_coords.parse_collider_groups(sp.collider_groups))
+                if joint_overrides:
+                    chain_bones = [j["bone"] for j in joint_overrides]
+                    covered_bones.update(chain_bones)
+                    springs.append({
+                        "name": sp.name, "root_bone": sp.root_bone, "bones": chain_bones,
+                        "joints": joint_overrides,
+                        "stiffness": float(sp.stiffness), "drag_force": float(sp.drag_force),
+                        "gravity_power": float(sp.gravity_power), "gravity_dir": list(sp.gravity_dir),
+                        "hit_radius": float(sp.hit_radius), "center_bone": sp.center_bone,
+                        "collider_groups": cgroups,
+                    })
+                else:
+                    branches = _walk_spring_branches(armature, sp.root_bone, hset)
+                    for bi, chain_bones in enumerate(branches):
+                        covered_bones.update(chain_bones)
+                        springs.append({
+                            "name": sp.name if bi == 0 else f"{sp.name}_Branch{bi}",
+                            "root_bone": chain_bones[0], "bones": chain_bones,
+                            "stiffness": float(sp.stiffness), "drag_force": float(sp.drag_force),
+                            "gravity_power": float(sp.gravity_power), "gravity_dir": list(sp.gravity_dir),
+                            "hit_radius": float(sp.hit_radius), "center_bone": sp.center_bone,
+                            "collider_groups": cgroups,
+                        })
             has_jiggle_springs = any(str(sp.name).startswith("Jiggle_") for sp in cfg.springs)
             if auto_map and has_jiggle_springs:
                 auto_springs, auto_cols = auto_detect_spring_bones(
@@ -322,10 +379,14 @@ def gather_vrm_payload(context, armature=None, *, spec_version=None, selection_o
                 if not colliders and auto_cols:
                     colliders.extend(auto_cols)
         elif auto_map:
-            springs, colliders = auto_detect_spring_bones(
+            # Starter colliders must NOT suppress automatic spring detection on newly added hair/cloth chains!
+            auto_springs, auto_cols = auto_detect_spring_bones(
                 bone_names, parent_map, humanoid,
                 bone_heads=bone_heads, bone_tails=bone_tails, source_reversed=source_reversed,
             )
+            springs.extend(auto_springs)
+            if not colliders:
+                colliders.extend(auto_cols)
 
     fp_meshes = ({i.mesh_name: i.annotation for i in cfg.first_person_meshes}
                  if (cfg is not None and len(cfg.first_person_meshes) > 0)
@@ -333,22 +394,46 @@ def gather_vrm_payload(context, armature=None, *, spec_version=None, selection_o
     look_at = {
         "offsetFromHeadBone": list(cfg.first_person_offset) if cfg is not None else [0.0, 0.06, 0.0],
         "type": cfg.look_at_type if cfg is not None else ("bone" if ("leftEye" in humanoid and "rightEye" in humanoid) else "expression"),
-        "rangeMapHorizontalInner": {"inputMaxValue": 90.0, "outputScale": float(cfg.look_at_h_inner) if cfg else 10.0},
-        "rangeMapHorizontalOuter": {"inputMaxValue": 90.0, "outputScale": float(cfg.look_at_h_outer) if cfg else 10.0},
-        "rangeMapVerticalDown": {"inputMaxValue": 90.0, "outputScale": float(cfg.look_at_v_down) if cfg else 10.0},
-        "rangeMapVerticalUp": {"inputMaxValue": 90.0, "outputScale": float(cfg.look_at_v_up) if cfg else 10.0},
+        "rangeMapHorizontalInner": {
+            "inputMaxValue": float(getattr(cfg, "look_at_h_inner_in", 90.0)) if cfg else 90.0,
+            "outputScale": float(cfg.look_at_h_inner) if cfg else 10.0,
+        },
+        "rangeMapHorizontalOuter": {
+            "inputMaxValue": float(getattr(cfg, "look_at_h_outer_in", 90.0)) if cfg else 90.0,
+            "outputScale": float(cfg.look_at_h_outer) if cfg else 10.0,
+        },
+        "rangeMapVerticalDown": {
+            "inputMaxValue": float(getattr(cfg, "look_at_v_down_in", 90.0)) if cfg else 90.0,
+            "outputScale": float(cfg.look_at_v_down) if cfg else 10.0,
+        },
+        "rangeMapVerticalUp": {
+            "inputMaxValue": float(getattr(cfg, "look_at_v_up_in", 90.0)) if cfg else 90.0,
+            "outputScale": float(cfg.look_at_v_up) if cfg else 10.0,
+        },
     }
 
     extra_textures = {}
     if cfg is not None:
+        parsed_authors = [a.strip() for a in cfg.authors.split(",") if a.strip()]
+        # Preserve original comma-containing author entries when cfg.authors still matches the imported join.
+        raw_auth_js = armature.data.get("angelo_vrm_raw_authors")
+        if isinstance(raw_auth_js, str) and parsed_authors:
+            try:
+                orig_list = json.loads(raw_auth_js)
+                if isinstance(orig_list, list) and ", ".join(orig_list) == cfg.authors.strip():
+                    parsed_authors = [str(a).strip() for a in orig_list if str(a).strip()]
+            except Exception:
+                pass
         meta = {
             "name": cfg.model_name.strip() or armature.name, "version": cfg.version.strip() or "1.0",
-            "authors": [a.strip() for a in cfg.authors.split(",") if a.strip()] or ["Author"],
+            "authors": parsed_authors,  # Never fabricate 'Author' here so validation catches empty authors honestly!
             "copyrightInformation": cfg.copyright_info.strip(), "contactInformation": cfg.contact_info.strip(),
             "references": [r.strip() for r in cfg.references.split(",") if r.strip()],
             "thirdPartyLicenses": cfg.third_party_licenses.strip(),
-            "licenseUrl": cfg.license_url.strip() or VRM1_DEFAULT_LICENSE_URL,
-            "otherLicenseUrl": cfg.other_license_url.strip(), "avatarPermission": cfg.avatar_permission,
+            "licenseUrl": cfg.license_url.strip(),
+            "otherLicenseUrl": cfg.other_license_url.strip(),
+            "otherPermissionUrl": str(getattr(cfg, "other_permission_url", "") or "").strip(),
+            "avatarPermission": cfg.avatar_permission,
             "allowExcessivelyViolentUsage": bool(cfg.allow_violent), "allowExcessivelySexualUsage": bool(cfg.allow_sexual),
             "commercialUsage": cfg.commercial_usage,
             "allowPoliticalOrReligiousUsage": bool(cfg.allow_political_religious),
@@ -361,6 +446,26 @@ def gather_vrm_payload(context, armature=None, *, spec_version=None, selection_o
             extra_textures["__thumbnail__"] = blob
     else:
         meta = {"name": armature.name, "version": "1.0", "authors": ["Author"], "licenseUrl": VRM1_DEFAULT_LICENSE_URL}
+
+    # Merge live Blender bone constraints with any imported VRMC_node_constraint records not overridden by Blender.
+    live_constraints = _extract_node_constraints(armature, yaw_radians=yaw, normalize_bones=normalize_bones or (ver == "0.0"))
+    live_constrained_nodes = {c["node"] for c in live_constraints}
+    raw_imp_con = armature.data.get("angelo_vrm_imported_constraints")
+    if isinstance(raw_imp_con, str):
+        try:
+            for item in json.loads(raw_imp_con):
+                if isinstance(item, dict) and item.get("node") not in live_constrained_nodes:
+                    live_constraints.append(item)
+        except Exception:
+            pass
+
+    ext_colliders = []
+    raw_ext_col = armature.data.get("angelo_vrm_ext_colliders")
+    if isinstance(raw_ext_col, str):
+        try:
+            ext_colliders = json.loads(raw_ext_col)
+        except Exception:
+            ext_colliders = []
 
     mat_configs, seen_mats = {}, set()
     for m in meshes:
@@ -391,8 +496,9 @@ def gather_vrm_payload(context, armature=None, *, spec_version=None, selection_o
         "spec_version": ver, "armature": armature, "meta": meta, "humanoid": humanoid,
         "expressions_preset": expr_preset, "expressions_custom": expr_custom,
         "first_person_meshes": fp_meshes, "look_at": look_at, "springs": springs, "colliders": colliders,
+        "extended_colliders": ext_colliders,
         "materials": mat_configs,
-        "node_constraints": _extract_node_constraints(armature, yaw_radians=yaw, normalize_bones=normalize_bones or (ver == "0.0")),
+        "node_constraints": live_constraints,
         "extra_textures": extra_textures, "leaf_bone_tails": leaf_tails, "facing_y": facing_y,
     }
     return facts, payload, meshes

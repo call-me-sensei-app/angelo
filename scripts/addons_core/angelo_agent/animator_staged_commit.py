@@ -154,8 +154,144 @@ def _commit_space_constraint(item, stage, originals, aliases, undo_journal, live
         )
 
 
+def _commit_pivot_bank_prop(item, originals, aliases, undo_journal):
+    from .animator_pivot_bank import BANK_PROP
+    from .refusal_codes import RefusalError
+
+    live_tgt = originals.get(item["target_handle"]) or aliases.get(item["target_handle"])
+    if live_tgt is None:
+        raise RefusalError(
+            f"Pivot Bank commit target {item.get('target_handle')!r} is missing from live scene",
+            code="STALE_DEPENDENCY",
+        )
+    had_prop = BANK_PROP in live_tgt
+    prev_val = live_tgt.get(BANK_PROP) if had_prop else None
+
+    def _rollback_bank(obj_ref=live_tgt, had=had_prop, old_val=prev_val, prop=BANK_PROP):
+        if had:
+            obj_ref[prop] = old_val
+        elif prop in obj_ref:
+            del obj_ref[prop]
+
+    undo_journal.append(_rollback_bank)
+    new_val = item.get("value")
+    if new_val is not None:
+        live_tgt[BANK_PROP] = new_val
+    elif BANK_PROP in live_tgt:
+        del live_tgt[BANK_PROP]
+
+
+def _commit_live_soft_ik(item, originals, aliases, undo_journal):
+    from . import ik_controls_setup as ics, ik_soft
+    from .refusal_codes import RefusalError
+
+    live_arm = originals.get(item["arm_handle"]) or aliases.get(item["arm_handle"])
+    if live_arm is None or live_arm.type != "ARMATURE" or live_arm.data is None:
+        raise RefusalError(
+            f"Live Soft-IK commit target {item.get('arm_handle')!r} is missing from live scene",
+            code="STALE_DEPENDENCY",
+        )
+    if (
+        live_arm.library is not None or live_arm.data.library is not None
+        or getattr(live_arm, "override_library", None) is not None
+        or getattr(live_arm.data, "override_library", None) is not None
+    ):
+        raise RefusalError(
+            f"Armature {live_arm.name!r} is linked or a library override; cannot commit Live Soft-IK",
+            code="UNSUPPORTED",
+        )
+    if int(live_arm.data.users) > 1:
+        raise RefusalError(
+            f"Armature data {live_arm.data.name!r} is shared; cannot commit Live Soft-IK in-place",
+            code="UNSUPPORTED",
+        )
+
+    target_ends = set(item.get("ends") or ())
+    if not target_ends:
+        return
+    op = str(item.get("operation") or "").upper()
+    # Snapshot exact unrounded per-limb state ONLY for the affected ends and refuse broken partial helpers on SET!
+    affected_snap = []
+    for limb in ics.limbs(live_arm):
+        end = limb["end"]
+        if end not in target_ends:
+            continue
+        info = ik_soft.resolve_soft_ik(live_arm, limb)
+        has_any_soft_bones = any(
+            b.get(ik_soft.SOFT_FOR) == end and b.get(ik_soft.SOFT_MARK) in ("root", "gauge", "target")
+            for b in live_arm.data.bones
+        )
+        if op == "LIVE_SOFT_IK_SET" and info is None and has_any_soft_bones:
+            raise RefusalError(
+                f"Limb {end!r} on live armature has malformed Soft-IK helpers; remove Soft-IK cleanly first",
+                code="VALIDATION",
+            )
+        mech = ics.mechanism(live_arm, limb)
+        orig_ik_sub = ""
+        m_tip_n = mech[2] if mech is not None else ""
+        if m_tip_n and m_tip_n in live_arm.pose.bones:
+            ic = live_arm.pose.bones[m_tip_n].constraints.get(ics._IK_CON)
+            if ic is not None and ic.type == "IK":
+                orig_ik_sub = str(ic.subtarget or "")
+        eff_pb = live_arm.pose.bones.get(limb["effector"])
+        props = {}
+        if eff_pb is not None:
+            for k in (ik_soft.PROP_STRENGTH, ik_soft.PROP_RATIO, ik_soft.PROP_MAX):
+                props[k] = (k in eff_pb, eff_pb.get(k))
+        affected_snap.append({
+            "end": end,
+            "effector": limb["effector"],
+            "m_tip": m_tip_n,
+            "orig_ik_sub": orig_ik_sub,
+            "installed": info is not None,
+            "had_orphan_bones": bool(has_any_soft_bones and info is None),
+            "strength": float(info["strength"]) if info is not None else 0.0,
+            "soft_ratio": float(info["soft_ratio"]) if info is not None else ik_soft.DEFAULT_SOFT_RATIO,
+            "max_ratio": float(info["max_ratio"]) if info is not None else ik_soft.DEFAULT_MAX_RATIO,
+            "props": props,
+        })
+
+    def _rollback_soft_ik(arm_ref=live_arm, snap=affected_snap):
+        for st in snap:
+            end = st["end"]
+            if st["installed"]:
+                ik_soft.install_soft_ik(
+                    arm_ref, ends={end},
+                    strength=st["strength"],
+                    soft_ratio=st["soft_ratio"],
+                    max_ratio=st["max_ratio"],
+                )
+            elif not st["had_orphan_bones"]:
+                ik_soft.remove_soft_ik(arm_ref, ends={end})
+                if st["m_tip"] and st["orig_ik_sub"] and st["m_tip"] in arm_ref.pose.bones:
+                    ic = arm_ref.pose.bones[st["m_tip"]].constraints.get(ics._IK_CON)
+                    if ic is not None and ic.type == "IK" and st["orig_ik_sub"] in arm_ref.pose.bones:
+                        ic.subtarget = st["orig_ik_sub"]
+            epb = arm_ref.pose.bones.get(st["effector"])
+            if epb is not None:
+                for k, (had, val) in st["props"].items():
+                    if had:
+                        epb[k] = val
+                    elif k in epb:
+                        del epb[k]
+
+    undo_journal.append(_rollback_soft_ik)
+    if op == "LIVE_SOFT_IK_REMOVE":
+        ik_soft.remove_soft_ik(live_arm, ends=target_ends)
+    elif op == "LIVE_SOFT_IK_SET":
+        ik_soft.install_soft_ik(
+            live_arm,
+            ends=target_ends,
+            strength=float(item.get("strength", 1.0)),
+            soft_ratio=float(item.get("soft_ratio", ik_soft.DEFAULT_SOFT_RATIO)),
+            max_ratio=float(item.get("max_ratio", ik_soft.DEFAULT_MAX_RATIO)),
+        )
+    else:
+        raise RefusalError(f"Unsupported Live Soft-IK commit op: {op!r}", code="INTERNAL_ERROR")
+
+
 def commit_staged_space_switch_constraints(stage, undo_journal, live_scene=None, *, tg=None, sw=None):
-    """Apply staged space-switch constraints, ghost overlays, and Face Travel backups with undo rollback."""
+    """Apply staged space-switch constraints, ghost overlays, Face Travel backups, Pivot Bank & Live Soft-IK."""
     entries = stage.extras.get("v250_space_switch_constraints") or ()
     if not entries:
         return
@@ -171,5 +307,9 @@ def commit_staged_space_switch_constraints(stage, undo_journal, live_scene=None,
             _commit_face_travel_backup(item, originals, aliases, undo_journal)
         elif kind == "face_travel_static_rotation":
             _commit_face_travel_static_rotation(item, originals, aliases, undo_journal)
+        elif kind == "pivot_bank_prop":
+            _commit_pivot_bank_prop(item, originals, aliases, undo_journal)
+        elif kind == "live_soft_ik":
+            _commit_live_soft_ik(item, originals, aliases, undo_journal)
         else:
             _commit_space_constraint(item, stage, originals, aliases, undo_journal, live_scene, sw_mod)

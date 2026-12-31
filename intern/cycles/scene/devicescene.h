@@ -102,6 +102,11 @@ class DeviceScene {
 
   KernelData data;
 
+  /* Host-only count of distinct surface shader execution classes actually referenced by scene
+   * geometry. When <= 1, GPU wavefront shader sorting is a no-op and can be skipped cleanly
+   * without changing KernelData::max_shaders (which indexes shader tables and OSL arrays). */
+  int num_surface_shader_sort_classes = 0;
+
   DeviceScene(Device *device);
 };
 

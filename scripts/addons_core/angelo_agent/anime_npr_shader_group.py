@@ -26,8 +26,9 @@ Design invariants:
 import math
 
 NPR_GROUP_NAME = 'AngeloNPRStylized'
-NPR_GROUP_VERSION = 1
+NPR_GROUP_VERSION = 2
 NPR_GROUP_TAG = 'angelo_npr_stylized_group'
+SMOOTH_RIM_NORMAL_ATTR = 'angelo_smooth_normal'
 
 NPR_REQUIRED_INPUTS = (
     'Base Color',
@@ -54,7 +55,11 @@ NPR_REQUIRED_INPUTS = (
     'Rim Threshold',
     'Rim Softness',
     'Rim Light Gating',
+    'Rim Ridge Guard',
+    'Backlit Color',
+    'Backlit Strength',
     'Normal',
+    'Rim Normal',
 )
 
 
@@ -235,7 +240,11 @@ def _populate_npr_node_group(ng):
     _add_socket(ng, 'Rim Threshold', 'INPUT', 'NodeSocketFloat', 0.66, min_val=0.0, max_val=1.0)
     _add_socket(ng, 'Rim Softness', 'INPUT', 'NodeSocketFloat', 0.05, min_val=0.0, max_val=0.5)
     _add_socket(ng, 'Rim Light Gating', 'INPUT', 'NodeSocketFloat', 0.88, min_val=0.0, max_val=1.0)
+    _add_socket(ng, 'Rim Ridge Guard', 'INPUT', 'NodeSocketFloat', 0.0, min_val=0.0, max_val=1.0)
+    _add_socket(ng, 'Backlit Color', 'INPUT', 'NodeSocketColor', (1.0, 0.94, 0.96, 1.0))
+    _add_socket(ng, 'Backlit Strength', 'INPUT', 'NodeSocketFloat', 0.0, min_val=0.0, max_val=2.0)
     _add_socket(ng, 'Normal', 'INPUT', 'NodeSocketVector', (0.0, 0.0, 0.0), hide_value=True)
+    _add_socket(ng, 'Rim Normal', 'INPUT', 'NodeSocketVector', (0.0, 0.0, 0.0), hide_value=True)
     _add_socket(ng, 'Shader', 'OUTPUT', 'NodeSocketShader')
 
     g_in = ng.nodes.new('NodeGroupInput')
@@ -257,6 +266,18 @@ def _populate_npr_node_group(ng):
     ng.links.new(geom.outputs['Normal'], _by_id(n_mix.inputs, 'A_Vector'))
     ng.links.new(g_in.outputs['Normal'], _by_id(n_mix.inputs, 'B_Vector'))
     eff_n = _vmath(ng, 'NORMALIZE', _by_id(n_mix.outputs, 'Result_Vector'), name='EffectiveNormal', loc=(-900, 440))
+
+    # 1b. Optional smooth Rim Normal (falls back cleanly to eff_n when unlinked or zero attribute!)
+    rn_len2 = _vmath(ng, 'DOT_PRODUCT', g_in.outputs['Rim Normal'], g_in.outputs['Rim Normal'], loc=(-1440, 160))
+    has_rn = _math(ng, 'GREATER_THAN', rn_len2, 1e-4, loc=(-1260, 160))
+    rn_mix = ng.nodes.new('ShaderNodeMix')
+    rn_mix.data_type = 'VECTOR'
+    rn_mix.clamp_factor = True
+    rn_mix.location = (-1080, 220)
+    ng.links.new(has_rn, _by_id(rn_mix.inputs, 'Factor_Float'))
+    ng.links.new(eff_n, _by_id(rn_mix.inputs, 'A_Vector'))
+    ng.links.new(g_in.outputs['Rim Normal'], _by_id(rn_mix.inputs, 'B_Vector'))
+    eff_rim_n = _vmath(ng, 'NORMALIZE', _by_id(rn_mix.outputs, 'Result_Vector'), name='EffectiveRimNormal', loc=(-900, 220))
 
     # 2. Non-lighting surface colors (strictly outside LightAccumulation's lighting zone).
     ao_col = _gray_color(ng, g_in.outputs['AO Factor'], loc=(-900, -560))
@@ -360,9 +381,24 @@ def _populate_npr_node_group(ng):
     spec_rgb = _mix_rgba(ng, 1.0, g_in.outputs['Specular Color'], _gray_color(ng, spec_fac, loc=(520, -180)),
                          blend='MULTIPLY', clamp_result=False, name='SpecularRGB', loc=(760, -100))
 
-    ndotv = _math(ng, 'MAXIMUM', _vmath(ng, 'DOT_PRODUCT', eff_n, geom.outputs['Incoming'], loc=(-480, -440)),
+    ndotv = _math(ng, 'MAXIMUM', _vmath(ng, 'DOT_PRODUCT', eff_rim_n, geom.outputs['Incoming'], loc=(-480, -440)),
                   0.0, loc=(-320, -440))
     fresnel = _math(ng, 'SUBTRACT', 1.0, ndotv, clamp=True, loc=(-160, -440))
+    # Ridge guard: attenuate sharp thin-edge Fresnel spikes where the effective rim normal diverges steeply from True Normal
+    n_vs_true = _math(ng, 'MAXIMUM', _vmath(ng, 'DOT_PRODUCT', eff_rim_n, geom.outputs['True Normal'],
+                                            loc=(-480, -600)), 0.0, loc=(-320, -600))
+    ridge_mr = ng.nodes.new('ShaderNodeMapRange')
+    ridge_mr.clamp = True
+    ridge_mr.interpolation_type = 'SMOOTHSTEP'
+    ridge_mr.location = (-160, -600)
+    ridge_mr.inputs['From Min'].default_value = 0.25
+    ridge_mr.inputs['From Max'].default_value = 0.78
+    ridge_mr.inputs['To Min'].default_value = 0.20
+    ridge_mr.inputs['To Max'].default_value = 1.0
+    ng.links.new(n_vs_true, ridge_mr.inputs['Value'])
+    ridge_att = _mix_float(ng, g_in.outputs['Rim Ridge Guard'], 1.0, ridge_mr.outputs['Result'],
+                           name='RimRidgeAtten', loc=(40, -600))
+
     rim_step = _smoothstep_band(ng, fresnel, g_in.outputs['Rim Threshold'], g_in.outputs['Rim Softness'],
                                 loc=(240, -340))
     rim_dir_mr = ng.nodes.new('ShaderNodeMapRange')
@@ -378,11 +414,33 @@ def _populate_npr_node_group(ng):
                           _math(ng, 'MULTIPLY', rim_dir_mr.outputs['Result'], cast_vis, loc=(180, -460)),
                           name='RimLightGate', loc=(360, -420))
     rim_fac = _math(ng, 'MULTIPLY',
-                    _math(ng, 'MULTIPLY', _math(ng, 'MULTIPLY', rim_step, rim_gate, loc=(480, -340)),
+                    _math(ng, 'MULTIPLY', _math(ng, 'MULTIPLY', _math(ng, 'MULTIPLY', rim_step, ridge_att, loc=(420, -340)),
+                                                rim_gate, loc=(500, -340)),
                           light_w, loc=(580, -340)),
                     g_in.outputs['Rim Strength'], clamp=False, loc=(680, -340))
     rim_rgb = _mix_rgba(ng, 1.0, g_in.outputs['Rim Color'], _gray_color(ng, rim_fac, loc=(580, -440)),
                         blend='MULTIPLY', clamp_result=False, name='RimRGB', loc=(760, -340))
+
+    # 3f. Backlit translucent scatter (forward-scatter wrap along backlit silhouettes -> Transmission Light)
+    neg_ldir = _vmath(ng, 'SCALE', le_diff.outputs['Direction'], loc=(-480, 920))
+    neg_ldir.node.inputs['Scale'].default_value = -1.0
+    back_dot = _math(ng, 'MULTIPLY_ADD', _vmath(ng, 'DOT_PRODUCT', neg_ldir, geom.outputs['Incoming'], loc=(-300, 920)),
+                     0.5, 0.5, clamp=True, loc=(-120, 920))
+    back_pow = _math(ng, 'POWER', back_dot, 2.5, clamp=True, loc=(60, 920))
+    back_fres = _math(ng, 'MULTIPLY', back_pow, _math(ng, 'POWER', fresnel, 1.4, clamp=True, loc=(60, 820)),
+                      clamp=True, loc=(240, 920))
+    back_vis = _math(ng, 'MULTIPLY', back_fres, cast_vis, clamp=True, loc=(330, 920))
+    back_scalar = _math(ng, 'MULTIPLY', _math(ng, 'MULTIPLY', back_vis, light_w, loc=(440, 920)),
+                        g_in.outputs['Backlit Strength'], clamp=False, name='BacklitScalar', loc=(580, 920))
+    back_tint = _mix_rgba(ng, 1.0, g_in.outputs['Backlit Color'], _gray_color(ng, back_scalar, loc=(580, 820)),
+                          blend='MULTIPLY', clamp_result=False, loc=(720, 860))
+    back_light = _mix_rgba(ng, 1.0, back_tint, linfo.outputs['Color'], blend='MULTIPLY',
+                           clamp_result=False, name='BacklitLight', loc=(840, 860))
+
+    term_weighted = _mix_rgba(ng, 1.0, term_light, term_col, blend='MULTIPLY',
+                              clamp_result=False, name='TermWeighted', loc=(820, 420))
+    trans_sum = _mix_rgba(ng, 1.0, term_weighted, back_light, blend='ADD',
+                          clamp_result=False, name='TransmissionSum', loc=(940, 560))
 
     gloss_sum = _mix_rgba(ng, 1.0, spec_rgb, rim_rgb, blend='ADD', clamp_result=False, loc=(880, -200))
     gloss_light = _mix_rgba(ng, 1.0, gloss_sum, linfo.outputs['Color'], blend='MULTIPLY',
@@ -393,11 +451,11 @@ def _populate_npr_node_group(ng):
     acc.name = acc.label = 'LightAccum'
     acc.location = (880, 180)
     acc.inputs['Glossy Color'].default_value = (1.0, 1.0, 1.0, 1.0)
+    acc.inputs['Transmission Color'].default_value = (1.0, 1.0, 1.0, 1.0)
     ng.links.new(diff_light, acc.inputs['Diffuse Light'])
     ng.links.new(diff_delta, acc.inputs['Diffuse Color'])
     ng.links.new(gloss_light, acc.inputs['Glossy Light'])
-    ng.links.new(term_light, acc.inputs['Transmission Light'])
-    ng.links.new(term_col, acc.inputs['Transmission Color'])
+    ng.links.new(trans_sum, acc.inputs['Transmission Light'])
 
     sh_fill = ng.nodes.new('ShaderNodeEmission')
     sh_fill.name = sh_fill.label = 'ShadowFill'
@@ -433,6 +491,8 @@ def get_or_create_npr_node_group(context=None, group_name=NPR_GROUP_NAME):
         existing = bpy.data.node_groups.get(group_name)
         if _group_matches_contract(existing):
             return existing
+        if existing is not None:
+            existing.name = f'{group_name}_v1_legacy'
 
     ng = bpy.data.node_groups.new(group_name, 'ShaderNodeTree')
     if context is not None and hasattr(context, 'track_id'):
@@ -459,6 +519,29 @@ def instantiate_npr_group(tree, context=None, *, values=None, links=None,
         if key in gnode.inputs and src_sock is not None:
             tree.links.new(src_sock, gnode.inputs[key])
     return gnode
+
+
+def wire_smooth_rim_normal(tree, npr_group, *, attr_name=SMOOTH_RIM_NORMAL_ATTR, loc=(-60, -120)):
+    """Wire optional ``angelo_smooth_normal`` (OBJECT -> WORLD) into ``Rim Normal`` for ridge-safe rim lighting.
+
+    When the mesh has no ``angelo_smooth_normal`` attribute, Blender evaluates ``Attribute.Vector`` as
+    ``(0, 0, 0)`` and ``AngeloNPRStylized`` transparently falls back to ``EffectiveNormal``.
+    """
+    if npr_group is None or 'Rim Normal' not in npr_group.inputs:
+        return None
+    attr = tree.nodes.new('ShaderNodeAttribute')
+    attr.name = attr.label = 'SmoothRimNormalAttr'
+    attr.attribute_name = str(attr_name)
+    attr.location = (loc[0] - 240, loc[1])
+    vt = tree.nodes.new('ShaderNodeVectorTransform')
+    vt.name = vt.label = 'SmoothRimToWorld'
+    vt.vector_type = 'NORMAL'
+    vt.convert_from = 'OBJECT'
+    vt.convert_to = 'WORLD'
+    vt.location = (loc[0] - 40, loc[1])
+    tree.links.new(attr.outputs['Vector'], vt.inputs['Vector'])
+    tree.links.new(vt.outputs['Vector'], npr_group.inputs['Rim Normal'])
+    return vt
 
 
 def wire_dual_outputs(tree, eevee_shader, cycles_shader, *, x=640, y=0):

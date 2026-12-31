@@ -413,7 +413,7 @@ def _insert_sk_fcurves(mesh_obj, frames: np.ndarray, key_series: dict[str, np.nd
 
     written = 0
     for kname, vals in valid_series:
-        dp = f'key_blocks["{kname}"].value'
+        dp = f'key_blocks["{bpy.utils.escape_identifier(kname)}"].value'
         fc = fcurves.find(dp)
         if fc is None:
             fc = fcurves.new(data_path=dp)
@@ -466,22 +466,40 @@ def apply_face_clip_routed(
         oxr_mat = np.clip(face_oxr_68[:n_f].astype(np.float32), 0.0, 1.0)
     else:
         oxr_mat = np.zeros((n_f, 68), dtype=np.float32)
+        # Overlap keys present in both ARKit-52 and OpenXR-68 (must NOT alone trigger OpenXR classification)
+        _ambig = frozenset({"mouthleft", "mouthright", "tongueout"})
         for fi, raw in enumerate(face_oxr_68[:n_f]):
-            if not isinstance(raw, dict):
+            if not isinstance(raw, dict) or not raw:
                 continue
-            # Support either OpenXR or ARKit dict frames seamlessly
-            has_oxr = False
-            for k, v in raw.items():
-                nm = normalize_openxr_name(k)
-                if nm is not None:
-                    oxr_mat[fi, oxr_idx[nm]] = float(np.clip(float(v), 0.0, 1.0))
-                    has_oxr = True
-            if not has_oxr:
+            oxr_unique = 0
+            ark_unique = 0
+            for k in raw.keys():
+                k_low = str(k).strip().lower().replace("_", "")
+                if k_low in _ambig:
+                    continue
+                if normalize_openxr_name(k) is not None:
+                    oxr_unique += 1
+                elif face_rig_spec.canonical(k) is not None:
+                    ark_unique += 1
+            if ark_unique > oxr_unique:
                 from ...gnm_head.openxr_bridge import arkit52_to_openxr68
                 conv = arkit52_to_openxr68({face_rig_spec.canonical(k) or k: float(v) for k, v in raw.items()})
                 for nm, v in conv.items():
                     if nm in oxr_idx:
                         oxr_mat[fi, oxr_idx[nm]] = float(v)
+            else:
+                matched_any = False
+                for k, v in raw.items():
+                    nm = normalize_openxr_name(k)
+                    if nm is not None:
+                        oxr_mat[fi, oxr_idx[nm]] = float(np.clip(float(v), 0.0, 1.0))
+                        matched_any = True
+                if not matched_any:
+                    from ...gnm_head.openxr_bridge import arkit52_to_openxr68
+                    conv = arkit52_to_openxr68({face_rig_spec.canonical(k) or k: float(v) for k, v in raw.items()})
+                    for nm, v in conv.items():
+                        if nm in oxr_idx:
+                            oxr_mat[fi, oxr_idx[nm]] = float(v)
 
     # Inject analytic lid-follow weights from gaze when gaze_yaw_pitch is provided
     gaze_arr = None
@@ -604,7 +622,7 @@ def apply_face_clip_routed(
                     q.negate()
                 prev_q = q
                 qs[fi] = (q.w, q.x, q.y, q.z)
-            dp = f'pose.bones["{bname}"].rotation_quaternion'
+            dp = f'pose.bones["{bpy.utils.escape_identifier(bname)}"].rotation_quaternion'
             for ci in range(4):
                 fc = fcurves.find(dp, index=ci)
                 if fc is not None:

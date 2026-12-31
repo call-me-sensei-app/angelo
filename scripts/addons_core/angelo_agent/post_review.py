@@ -34,7 +34,7 @@ from .post_review_guide import (  # noqa: F401
 )
 
 ATTACH_MODES = frozenset({"small", "full", "none"})
-COMPARE_MODES = frozenset({"PAIR", "OVERLAY", "OUTLINE"})
+COMPARE_MODES = frozenset({"PAIR", "OVERLAY", "OUTLINE", "HEATMAP"})
 ALLOWED_LOG_SUFFIXES = frozenset({".jsonl", ".log"})
 MAX_POST_PATH_LEN = 512
 MAX_LOG_ENTRY_BYTES = 8192
@@ -42,7 +42,7 @@ MAX_LOG_ENTRY_BYTES = 8192
 _ALLOWED_POST_KEYS = frozenset({"save", "preview", "measure", "log"})
 _ALLOWED_PREVIEW_KEYS = frozenset({
     "views", "target", "targets", "shading", "resolution", "reference",
-    "out", "attach", "compare", "frame",
+    "out", "attach", "compare", "frame", "sheet", "isolate", "against", "crop", "annotate",
 })
 _ALLOWED_LOG_KEYS = frozenset({"path", "entry"})
 
@@ -129,7 +129,7 @@ def _resolve_confined(raw_path, root_dir, *, allow_existing=False, must_exist=Fa
     return resolved
 
 
-def validate_post(post, *, rollback=False):
+def validate_post(post, *, rollback=False, aliases=None, consumed=None):
     """Strictly validate a ``post: {save?, preview?, log?}`` specification and return a canonical dict."""
     if rollback:
         raise ValueError("rollback: true dry-run probes cannot combine with post outputs")
@@ -174,26 +174,29 @@ def validate_post(post, *, rollback=False):
             clean_p["compare"] = comp
         if "resolution" in prev and prev["resolution"] is not None:
             res = prev["resolution"]
-            if type(res) is not int or not (64 <= res <= 2048):
-                raise ValueError("post.preview.resolution must be an integer between 64 and 2048")
+            if type(res) is not int or not (64 <= res <= 2048): raise ValueError("post.preview.resolution must be an integer between 64 and 2048")
             clean_p["resolution"] = res
         if "frame" in prev and prev["frame"] is not None:
             fr = prev["frame"]
-            if type(fr) is not int:
-                raise ValueError("post.preview.frame must be an integer")
+            if type(fr) is not int: raise ValueError("post.preview.frame must be an integer")
             clean_p["frame"] = fr
         if "views" in prev and prev["views"] is not None:
-            if not isinstance(prev["views"], list) or not (1 <= len(prev["views"]) <= 4):
-                raise ValueError("post.preview.views must be a list of 1-4 views")
+            if not isinstance(prev["views"], list) or not (1 <= len(prev["views"]) <= 12): raise ValueError("post.preview.views must be a list of 1-12 views")
             clean_p["views"] = list(prev["views"])
+        for bkey in ("sheet", "isolate"):
+            if bkey in prev and prev[bkey] is not None:
+                if type(prev[bkey]) is not bool: raise ValueError(f"post.preview.{bkey} must be a boolean")
+                clean_p[bkey] = prev[bkey]
+        for dkey in ("against", "crop", "annotate"):
+            if prev.get(dkey) is not None: clean_p[dkey] = prev[dkey]
         if prev.get("target") is not None and prev.get("targets") is not None:
             raise ValueError("post.preview: specify target or targets, not both")
-        if "target" in prev and prev["target"] is not None:
-            clean_p["targets"] = [str(prev["target"])]
+        if "target" in prev and prev["target"] is not None: clean_p["targets"] = [str(prev["target"])]
         elif "targets" in prev and prev["targets"] is not None:
-            if not isinstance(prev["targets"], list):
-                raise ValueError("post.preview.targets must be a list")
+            if not isinstance(prev["targets"], list): raise ValueError("post.preview.targets must be a list")
             clean_p["targets"] = [str(t) for t in prev["targets"]]
+        from .post_review_hooks import validate_preview_diagnostics
+        validate_preview_diagnostics(clean_p, aliases=aliases, consumed=consumed)
         out["preview"] = clean_p
 
     if "measure" in post:
@@ -303,29 +306,20 @@ def run_post(post, *, window=None, workspace_root=None, call_view=None,
             if out_path is not None and ref_path is not None and _same_file_identity(out_path, ref_path):
                 raise ValueError("post.preview.out must not overwrite its own reference image")
 
-            forwarded_views = []
-            for item in list(prev.get("views") or ["ISO"]):
-                if isinstance(item, dict):
-                    vdict = dict(item)
-                    if "compare" in prev and "compare" not in vdict:
-                        vdict["compare"] = prev["compare"]
-                    if ref_is_attached_id and "reference" not in vdict:
-                        vdict["reference"] = prev["reference"]
-                    forwarded_views.append(vdict)
-                else:
-                    forwarded_views.append(item)
-
-            req_res = int(prev.get("resolution") or 512)
+            from .post_review_hooks import build_preview_views
+            forwarded_views = build_preview_views(prev, ref_is_attached_id)
+            default_res = 1024 if (prev.get("sheet") and len(forwarded_views) > 6) else (768 if prev.get("sheet") else 512)
+            req_res = int(prev.get("resolution") or default_res)
             view_req = {
                 "views": forwarded_views,
                 "shading": prev.get("shading") or "SOLID",
                 "resolution": req_res if callable(call_view) else _snap_view_resolution(req_res),
             }
-            if "compare" in prev and not any(isinstance(v, dict) for v in forwarded_views) and callable(call_view):
-                view_req["compare"] = prev["compare"]
             if prev.get("targets"):
                 amap = alias_map or {}
                 view_req["targets"] = [amap.get(t, t) if isinstance(t, str) and t.startswith("$") else t for t in prev["targets"]]
+            for fkey in ("sheet", "isolate", "against", "crop", "annotate"):
+                if fkey in prev: view_req[fkey] = prev[fkey]
             if "frame" in prev and callable(call_view):
                 view_req["frame"] = prev["frame"]
 
@@ -392,7 +386,8 @@ def run_post(post, *, window=None, workspace_root=None, call_view=None,
             if out_path is not None and preview_out_path is None:
                 raise RuntimeError("post.preview produced no image file for post.preview.out")
 
-            need_downscale = prev["attach"] == "small" and (header_size is None or max(header_size) > SMALL_PREVIEW_MAX_SIDE)
+            small_cap = 768 if (prev.get("sheet") or prev.get("against")) else SMALL_PREVIEW_MAX_SIDE
+            need_downscale = prev["attach"] == "small" and (header_size is None or max(header_size) > small_cap)
             if ref_path is not None or need_downscale or (prev["attach"] != "none" and header_size is None):
                 if png_bytes_src is not None:
                     render_rgba = _decode_png_bytes_rgba(png_bytes_src)
@@ -407,10 +402,11 @@ def run_post(post, *, window=None, workspace_root=None, call_view=None,
                 preview_rec["attached"] = False
             else:
                 preview_rec["attached"] = True
-                if prev["attach"] == "small" and render_rgba is not None and max(render_rgba.shape[:2]) > SMALL_PREVIEW_MAX_SIDE:
-                    small = _downscale_rgba(render_rgba, SMALL_PREVIEW_MAX_SIDE)
+                if prev["attach"] == "small" and render_rgba is not None and max(render_rgba.shape[:2]) > small_cap:
+                    from .post_review_hooks import merge_small_preview_meta
+                    small = _downscale_rgba(render_rgba, small_cap, nearest=(prev.get("shading") in ("SILHOUETTE", "DEPTH")))
                     preview_rec["attached_size"] = [int(small.shape[1]), int(small.shape[0])]
-                    small_ref = _write_small_observation(references, small)
+                    small_ref = merge_small_preview_meta(_write_small_observation(references, small), captured_views)
                     preview_rec["views"] = [small_ref] if small_ref is not None else (captured_views or [])
                 else:
                     if captured_views:
@@ -453,14 +449,10 @@ def run_post(post, *, window=None, workspace_root=None, call_view=None,
                     raise ValueError("post.log.path must not collide with save, preview, or reference files")
             log_path.parent.mkdir(parents=True, exist_ok=True)
             row = {"ts": datetime.datetime.now(datetime.timezone.utc).isoformat()}
-            if saved_blend_path is not None:
-                row["save"] = saved_blend_path
-            if preview_out_path is not None:
-                row["preview"] = preview_out_path
-            if ref_guide is not None:
-                row["guide"] = ref_guide
-            if "entry" in log_spec:
-                row["entry"] = log_spec["entry"]
+            if saved_blend_path is not None: row["save"] = saved_blend_path
+            if preview_out_path is not None: row["preview"] = preview_out_path
+            if ref_guide is not None: row["guide"] = ref_guide
+            if "entry" in log_spec: row["entry"] = log_spec["entry"]
             line = json.dumps(row, allow_nan=False, separators=(",", ":")) + "\n"
             with open(log_path, "a", encoding="utf-8") as fh:
                 fh.write(line)

@@ -71,22 +71,24 @@ def _write(window, path, fmt, options, selection_only):
     """Write to Angelo's staged path and return the byte size and any writer-reported skipped tracks."""
     import bpy
     owned_paths.require_writable(path)
+    from .engine_export_state import suppress_camera_flatten
     skipped_tracks = []
-    if fmt == "FBX":
-        with preserve(window):
-            import addon_utils
-            if not hasattr(bpy.types, "EXPORT_SCENE_OT_fbx"):
-                addon_utils.enable("io_scene_fbx", default_set=False, persistent=False)
-            settings = dict(options)
-            if "object_types" in settings:
-                settings["object_types"] = set(settings["object_types"])
-            result = bpy.ops.export_scene.fbx(filepath=path, check_existing=False, use_selection=selection_only,
-                                              **settings)
-    else:
-        with preserve_gltf_export(window, animated=options.get("export_animations", True)) as (export_id, skipped_tracks):
-            result = bpy.ops.export_scene.gltf(filepath=path, check_existing=False, export_format="GLB",
-                                               use_active_scene=True, use_selection=selection_only,
-                                               will_save_settings=False, gltf_export_id=export_id, **options)
+    with suppress_camera_flatten():
+        if fmt == "FBX":
+            with preserve(window):
+                import addon_utils
+                if not hasattr(bpy.types, "EXPORT_SCENE_OT_fbx"):
+                    addon_utils.enable("io_scene_fbx", default_set=False, persistent=False)
+                settings = dict(options)
+                if "object_types" in settings:
+                    settings["object_types"] = set(settings["object_types"])
+                result = bpy.ops.export_scene.fbx(filepath=path, check_existing=False, use_selection=selection_only,
+                                                  **settings)
+        else:
+            with preserve_gltf_export(window, animated=options.get("export_animations", True)) as (export_id, skipped_tracks):
+                result = bpy.ops.export_scene.gltf(filepath=path, check_existing=False, export_format="GLB",
+                                                   use_active_scene=True, use_selection=selection_only,
+                                                   will_save_settings=False, gltf_export_id=export_id, **options)
     if "FINISHED" not in result or not os.path.isfile(path) or not (size := os.path.getsize(path)):
         raise RuntimeError("Blender's exporter didn't write the file")
     return size, skipped_tracks
@@ -249,6 +251,13 @@ def export(window, path, request, params=None):
                 if report.get("verified") is not True:
                     raise ExportFailure("report")
                 return dict(report, target=target, format=vrm_fmt, engine_version=request.get("engine_version"))
+            if request.get("format") == "VRMA":
+                from . import vrm_export
+                phase = "write"
+                report = vrm_export.export_vrma(window, path, readback_hook=witness_readback)
+                if report.get("verified") is not True:
+                    raise ExportFailure("report")
+                return dict(report, target=target, format="VRMA", engine_version=request.get("engine_version"))
             fmt = engine_preflight.resolve_format(target, request.get("format", "AUTO"))
             selection_only = bool(request.get("selection_only", False))
             report, facts, options = engine_preflight.run(window, target, fmt, request.get("engine_version"),
@@ -336,20 +345,25 @@ def for_agent(report):
     if report.get("format") == "PROCEDURAL":
         return dict(report, note="Verified the runtime archive and motion data. Bind to the matching skeleton "
                                  "as described in README.txt. Game playback is not tested by this export.")
-    if report.get("format") in ("VRM", "VRM0"):
+    if report.get("format") in ("VRM", "VRM0", "VRMA"):
         preflight = summarize((report.get("preflight") or {}).get("findings") or ())
         checked = report.get("readback") or {}
         rb = dict(summarize(checked.get("findings") or ()), importer=checked.get("importer", "VRM"),
                   ms=checked.get("ms", 0.0), clips=[])
         answer = {k: v for k, v in report.items() if k not in {"preflight", "readback"}}
+        is_vrma = report.get("format") == "VRMA"
         if report.get("verified") is not True:
-            note = "VRM verification could not verify the file; inspect readback findings."
+            note = ("VRMA verification could not verify the file; inspect readback findings." if is_vrma
+                    else "VRM verification could not verify the file; inspect readback findings.")
         elif report.get("verdict") == "errors":
-            note = "VRM export reported errors; inspect preflight and readback findings."
+            note = ("VRMA export reported errors; inspect preflight and readback findings." if is_vrma
+                    else "VRM export reported errors; inspect preflight and readback findings.")
         elif report.get("verdict") == "warnings":
-            note = "Verified VRM binary container with warnings; inspect preflight and readback findings."
+            note = ("Verified VRMA binary container with warnings; inspect preflight and readback findings." if is_vrma
+                    else "Verified VRM binary container with warnings; inspect preflight and readback findings.")
         else:
-            note = "Verified VRM binary container, humanoid bones, expressions, MToon materials, and spring bones."
+            note = ("Verified VRMA 1.0 binary container, humanoid animation tracks, expressions, and LookAt." if is_vrma
+                    else "Verified VRM binary container, humanoid bones, expressions, MToon materials, and spring bones.")
         answer.update(preflight=preflight, readback=rb, note=note)
         return answer
     preflight = engine_preflight.for_agent(report["preflight"])

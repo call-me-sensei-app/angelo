@@ -248,5 +248,25 @@ class ANGELO_OT_restore_conversation(Operator):
         return {'FINISHED'}
 
 
+class ANGELO_OT_inherit_chat(Operator):
+    bl_idname = "angelo.inherit_chat"
+    bl_label = "Continue in New Chat"
+    bl_description = "Start a new chat on the open file with context carried over from this chat"
+    session_id: StringProperty(options={'SKIP_SAVE'})
+
+    def execute(self, context):
+        from . import session_inherit
+        from .display_text import error_message
+        ui = _ui()
+        try:
+            source = session_inherit.load_source_by_id(ui, self.session_id)
+            session_inherit.inherit_into_new_chat(source, ui)
+        except (RuntimeError, ValueError) as error:
+            self.report({'ERROR'}, error_message(error))
+            return {'CANCELLED'}
+        _redraw()
+        return {'FINISHED'}
+
+
 CLASSES = (ANGELO_OT_conversations, ANGELO_OT_rename_conversation, ANGELO_OT_delete_conversation,
-           ANGELO_OT_restore_conversation)
+           ANGELO_OT_restore_conversation, ANGELO_OT_inherit_chat)

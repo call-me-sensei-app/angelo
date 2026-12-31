@@ -83,6 +83,8 @@ def create_pattern_garment_obj(
     ease_mm=None,
     hem_offset_mm=0.0,
     pleat_count=None,
+    pleat_style="AUTO",
+    pleat_depth_ratio=0.55,
     quad_density_cm=2.8,
     open_front=None,
     size_preset="AVATAR_FIT",
@@ -109,6 +111,7 @@ def create_pattern_garment_obj(
             frame, block_spec.key,
             fabric_preset=fabric_preset, layer_order=layer_order, ease_mm=eff_ease_mm,
             hem_offset_mm=eff_hem_mm, pleat_count=pleat_count,
+            pleat_style=pleat_style, pleat_depth_ratio=pleat_depth_ratio,
             quad_density_cm=quad_density_cm, open_front=open_front,
         )
         if block_spec.key in ("TAILORED_BLAZER", "COLLARED_SHIRT"):
@@ -191,18 +194,32 @@ def create_pattern_garment_obj(
         "closure_pairs": list(tail_ex.get("closure_pairs") or ()),
         "uv_pack_scale": pack_scale, "seams_welded": False, "forward_xy": fwd_xy,
     }
+    merged_fold_ang = dict(draft.fold_edge_angles or {})
+    merged_fold_wt = dict(draft.fold_edge_weights or {})
     if tail_ex.get("fold_edge_angles"):
-        meta_out["fold_edge_angles"] = dict(tail_ex["fold_edge_angles"])
-        meta_out["fold_edge_weights"] = dict(tail_ex.get("fold_edge_weights") or {})
+        merged_fold_ang.update(tail_ex["fold_edge_angles"])
+        merged_fold_wt.update(tail_ex.get("fold_edge_weights") or {})
+    if merged_fold_ang:
+        meta_out["fold_edge_angles"] = merged_fold_ang
+        meta_out["fold_edge_weights"] = merged_fold_wt
+    if isinstance(draft.tailor_meta, dict) and draft.tailor_meta:
+        for tk, tv in draft.tailor_meta.items():
+            if not hasattr(tv, "tolist"):
+                meta_out[tk] = tv
     _write_pattern_meta(obj, meta_out)
     audit = audit_garment_topology(obj)
     if fabric_preset and fabric_preset != "AUTO":
         remember_fabric(obj, draft.fabric_preset)
+    extra_rec = (
+        {tk: tv for tk, tv in draft.tailor_meta.items() if not hasattr(tv, "tolist")}
+        if isinstance(draft.tailor_meta, dict) else {}
+    )
     return obj, {
         "name": obj.name, "block": draft.block, "size_preset": eff_size,
         "fabric_preset": draft.fabric_preset, "layer_order": int(draft.layer_order),
         "panel_count": len(draft.panel_names), "seam_pair_count": len(draft.seam_pairs),
-        "button_pair_count": len(meta_out["button_pairs"]), "uv_pack_scale": pack_scale, **audit,
+        "button_pair_count": len(meta_out["button_pairs"]), "uv_pack_scale": pack_scale,
+        **extra_rec, **audit,
     }
 
 

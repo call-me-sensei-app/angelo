@@ -689,6 +689,8 @@ class CompanionsVrmAndCardTests(unittest.TestCase):
         )
         self.assertNotEqual(v2, card.version())
 
+        # Verify every chip kind emitted by card_section.py is valid in ui_kit_status.CHIP_KINDS (prevents KeyError on draw!)
+        from angelo_agent import ui_kit_status
         for snap in (
             ap_text.Snapshot(armature_name="HeroRig", jiggle_configured=False, action_range_text="f1–24"),
             ap_text.Snapshot(
@@ -702,7 +704,18 @@ class CompanionsVrmAndCardTests(unittest.TestCase):
             card_i = animator_pack_card.AnimatorPackCard(src_i)
             card_i.select_target_tab("jiggle")
             b = kit.Builder(FakeView(), 1.0, 380.0, kit.UiState(), padding=16)
+            orig_chips = b.chips
+            seen_chip_kinds = []
+
+            def _record_chips(items, _orig=orig_chips):
+                for kind, _lbl in items:
+                    seen_chip_kinds.append(kind)
+                return _orig(items)
+
+            b.chips = _record_chips
             card_section.build_body_jiggle_section(card_i, b, snap, embed=True)
+            for ck in seen_chip_kinds:
+                self.assertIn(ck, ui_kit_status.CHIP_KINDS, f"Invalid chip kind {ck!r}")
             plan = b.place(10, 700, False, (1280, 720))
             actions = {h[1] for h in plan.hits}
             if snap.jiggle_configured:
@@ -711,6 +724,170 @@ class CompanionsVrmAndCardTests(unittest.TestCase):
                 self.assertIn("jiggle_remove", actions)
             else:
                 self.assertIn("jiggle_setup", actions)
+
+    def test_piecewise_solver_vertical_squash_rigify_anchor_and_cluster_weights(self):
+        # 1. Piecewise asymmetric oscillator: exact rest zero, exact periodic loop closure, asymmetric response
+        dt = 1.0 / 24.0
+        n = 49
+        t = np.arange(n, dtype=np.float64) * dt
+        forcing = 8.0 * np.sin(2.0 * math.pi * t / (48.0 * dt))
+        w = 2.0 * math.pi * 2.4
+        xs = bj_solver.solve_oscillator_axis_piecewise(
+            forcing, 1.15 * w, 0.25, 0.88 * w, 0.20, dt, loop=True,
+        )
+        self.assertLess(abs(float(xs[0] - xs[-1])), 1e-10, "Piecewise periodic loop must close tightly")
+        # Softer negative branch (0.88*w) produces deeper negative excursion than stiffer positive branch (1.15*w)
+        self.assertGreater(abs(float(xs.min())), abs(float(xs.max())))
+        xs_zero = bj_solver.solve_oscillator_axis_piecewise(
+            np.zeros(n), 1.15 * w, 0.25, 0.88 * w, 0.20, dt, loop=True,
+        )
+        self.assertLess(float(np.max(np.abs(xs_zero))), 1e-12)
+
+        # 2. Pure vertical bounce drives volume-preserving squash-and-stretch (sx*sy*sz == 1.0)
+        disp_v = np.array([[0.0, 0.0, -0.025], [0.0, 0.0, 0.0], [0.0, 0.0, 0.025]], dtype=np.float64)
+        _locs, _quats, scales = bj_solver.displacement_to_trs(disp_v, lever_length=0.08, squash_strength=0.65)
+        self.assertLess(float(scales[0, 2]), 0.94, "Downward impact must squash vertically (sz < 1)")
+        self.assertGreater(float(scales[0, 0]), 1.02, "Downward impact must bulge laterally (sx > 1)")
+        self.assertGreater(float(scales[0, 1]), 1.02, "Downward impact must bulge outward (sy > 1)")
+        self.assertGreater(float(scales[2, 2]), 1.06, "Upward rebound must elongate vertically (sz > 1)")
+        self.assertLess(float(np.max(np.abs(np.prod(scales, axis=1) - 1.0))), 1e-8)
+
+        # 3. Existing breast bone parent (Rigify ORG-spine.003) overrides mid-spine DEF-spine.002 + glute base stays posterior
+        verts, _nrms, bones = _make_synthetic_humanoid_mesh(breast_prom=0.055, glute_prom=0.048)
+        rigify_bones = list(bones) + [
+            {"name": "ORG-spine.003", "head": (0.0, 0.0, 1.20), "tail": (0.0, 0.0, 1.38), "parent": "Spine", "deform": False},
+            {"name": "breast.L", "head": (0.085, -0.09, 1.24), "tail": (0.085, -0.16, 1.24), "parent": "ORG-spine.003", "deform": False},
+            {"name": "breast.R", "head": (-0.085, -0.09, 1.24), "tail": (-0.085, -0.16, 1.24), "parent": "ORG-spine.003", "deform": False},
+        ]
+        det = bj_regions.detect_body_regions(verts, rigify_bones)
+        self.assertEqual(det["regions"]["BREAST_L"]["anchor_bone"], "ORG-spine.003")
+        self.assertEqual(det["regions"]["BREAST_R"]["anchor_bone"], "ORG-spine.003")
+        # Glute base must sit strictly on the rear pelvis wall (+Y > 0), never inside the front of the torso!
+        self.assertGreater(det["regions"]["GLUTE_L"]["base_world"][1], 0.02)
+        self.assertLess(det["regions"]["GLUTE_L"]["lever_length"], 0.14)
+
+        # 4. Rigid-sibling anchor cluster stealing (Rigify DEF-spine + DEF-pelvis.L) yields higher jiggle weight & 0 static delta
+        vw = [{"DEF-spine": 0.36, "DEF-pelvis.L": 0.18, "DEF-spine.001": 0.04, "DEF-thigh.L": 0.42}]
+        rw_g = {"GLUTE_L": np.array([0.92], dtype=np.float64)}
+        red = bj_weights.compute_bone_weight_redistribution(
+            vw, rw_g,
+            {"GLUTE_L": ("DEF-spine", "DEF-pelvis.L", "DEF-pelvis.R")},
+            {"GLUTE_L": "jiggle_glute.L"},
+            max_influences=4,
+        )
+        row = red["weights"][0]
+        self.assertGreater(row["jiggle_glute.L"], 0.48)
+        self.assertLessEqual(len(row), 4)
+        self.assertEqual(red["truncated_count"], 0)
+        self.assertEqual(red["static_delta_max"], 0.0)
+        self.assertAlmostEqual(sum(row.values()), 1.0, places=6)
+        self.assertAlmostEqual(row["DEF-thigh.L"], 0.42, places=6)
+        self.assertEqual(red["backup"]["0"]["DEF-pelvis.L"], float(np.float32(0.18)))
+
+    def test_coupled_ipc_cloth_tissue_calibration_zones_clearance_and_gap_metrics(self):
+        from angelo_agent.studios.body_jiggle import coupled_ipc as bj_coupled
+
+        # 1. Schema exposes COUPLED_IPC + multi-zone cloth parameters cleanly
+        self.assertIn("COUPLED_IPC", bj_spec.JIGGLE_MODES)
+        schema_fields = bj_spec.BODY_JIGGLE_SCHEMA["properties"]
+        self.assertIn("cloth_fabric", schema_fields)
+        self.assertIn("fabric_zone_mode", schema_fields)
+        self.assertIn("fabric_zones", schema_fields)
+        self.assertIn("ipc_substeps", schema_fields)
+
+        # 2. Monotonic volumetric FLESH_TISSUE Young's modulus across presets & support tiers
+        y_firm = bj_coupled.resolve_coupled_tissue_solid("FIRM", "NONE", 1.0)["young"]
+        y_nat = bj_coupled.resolve_coupled_tissue_solid("NATURAL", "NONE", 1.0)["young"]
+        y_soft = bj_coupled.resolve_coupled_tissue_solid("SOFT", "NONE", 1.0)["young"]
+        y_sty = bj_coupled.resolve_coupled_tissue_solid("STYLIZED", "NONE", 1.0)["young"]
+        self.assertGreater(y_firm, y_nat)
+        self.assertGreater(y_nat, y_soft)
+        self.assertGreater(y_soft, y_sty)
+        self.assertGreater(
+            bj_coupled.resolve_coupled_tissue_solid("NATURAL", "TIGHT", 1.0)["young"],
+            bj_coupled.resolve_coupled_tissue_solid("NATURAL", "NONE", 1.0)["young"],
+        )
+
+        # 3. Rigged body hold weights: -1.0 rigid outside soft-tissue, positive compliant inside
+        w_map = {"BREAST_L": np.array([0.0, 0.02, 0.15, 0.60, 0.95], dtype=np.float64)}
+        hold, soft_mask = bj_coupled.compute_rigged_body_hold_weights(w_map, 5, preset="NATURAL", support="NONE")
+        self.assertEqual(hold[0], -1.0)
+        self.assertEqual(hold[1], -1.0)
+        self.assertGreater(hold[2], hold[3])
+        self.assertGreater(hold[3], 0.0)
+        self.assertAlmostEqual(soft_mask[4], 0.95, places=6)
+
+        # 4. Multi-zone fabric specs & anatomical fabric_of assignment (soft band < base < support cup)
+        fabs_anat, descs_anat = bj_coupled.build_multi_zone_fabric_specs("SILK_CHIFFON", fabric_zone_mode="ANATOMICAL")
+        self.assertEqual(len(fabs_anat), 4)
+        self.assertLess(fabs_anat[1]["warp"], fabs_anat[0]["warp"])      # soft band
+        self.assertGreater(fabs_anat[2]["warp"], fabs_anat[0]["warp"])   # support cup
+        self.assertLess(fabs_anat[3]["bend_warp"], fabs_anat[0]["bend_warp"])  # supple neckline bridge
+        self.assertTrue(all(f["damping"] == 0.0 for f in fabs_anat))
+
+        regions_stub = {
+            "BREAST_L": {"enabled": True, "apex_world": [0.08, -0.14, 1.22], "base_world": [0.08, -0.08, 1.22], "axis_y_world": [0.0, -1.0, 0.0], "radii": [0.06, 0.06, 0.06]},
+            "BREAST_R": {"enabled": True, "apex_world": [-0.08, -0.14, 1.22], "base_world": [-0.08, -0.08, 1.22], "axis_y_world": [0.0, -1.0, 0.0], "radii": [0.06, 0.06, 0.06]},
+        }
+        # Triangles in underband, left cup, and center bridge
+        g_verts = np.array([
+            [0.08, -0.15, 1.15], [0.10, -0.15, 1.15], [0.09, -0.15, 1.16],  # tri 0: underband
+            [0.08, -0.15, 1.22], [0.10, -0.15, 1.22], [0.09, -0.15, 1.24],  # tri 1: cup panel
+            [-0.01, -0.14, 1.22], [0.01, -0.14, 1.22], [0.00, -0.14, 1.24], # tri 2: center bridge
+        ], dtype=np.float64)
+        g_tris = np.array([[0, 1, 2], [3, 4, 5], [6, 7, 8]], dtype=np.int32)
+        fab_of = bj_coupled.assign_garment_fabric_zones(g_verts, g_tris, regions_stub, zone_descriptors=descs_anat)
+        self.assertEqual(fab_of.tolist(), [1, 2, 3])
+
+        # Explicit vertex-group zones override cleanly
+        fabs_vg, descs_vg = bj_coupled.build_multi_zone_fabric_specs(
+            "COTTON_POPLIN",
+            fabric_zones=[{"vertex_group": "CupPanel", "stiffness_scale": 2.0, "bend_scale": 1.5}],
+        )
+        self.assertEqual(len(fabs_vg), 2)
+        vg_w = {"CupPanel": np.array([0, 0, 0, 1, 1, 1, 0, 0, 0], dtype=np.float64)}
+        fab_of_vg = bj_coupled.assign_garment_fabric_zones(
+            g_verts, g_tris, regions_stub, zone_descriptors=descs_vg, vg_weights_by_name=vg_w,
+        )
+        self.assertEqual(fab_of_vg.tolist(), [0, 1, 0])
+
+        # 5. Rest-pose clearance pushes penetrating cloth outward without moving already-clear cloth
+        b_pts = np.array([[0.0, -0.10, 1.20], [0.08, -0.14, 1.22]], dtype=np.float64)
+        b_nrm = np.array([[0.0, -1.0, 0.0], [0.0, -1.0, 0.0]], dtype=np.float64)
+        c_pts = np.array([[0.0, -0.099, 1.20], [0.08, -0.145, 1.22]], dtype=np.float64)
+        c_adj, n_adj = bj_coupled.resolve_rest_pose_clearance(c_pts, b_pts, b_nrm, min_clearance_m=0.0025)
+        self.assertEqual(n_adj, 1)
+        self.assertLessEqual(c_adj[0, 1], -0.1024)
+        self.assertAlmostEqual(c_adj[1, 1], -0.145, places=6)
+
+        # 6. Gap & vertical cushioning telemetry separates tight sides (~2.4 mm) from draped center bridge (~15 mm)
+        body_f0 = np.array([
+            [0.0, -0.100, 1.22],   # sternum valley (recessed)
+            [0.08, -0.140, 1.22],  # left lobe apex
+            [-0.08, -0.140, 1.22], # right lobe apex
+            [0.0, 0.0, 1.00],      # rigid torso anchor
+        ], dtype=np.float64)
+        body_f1 = body_f0.copy()
+        body_f1[1:3, 2] -= 0.018  # coupled drop: 18 mm
+        uncoupled_f1 = body_f0.copy()
+        uncoupled_f1[1:3, 2] -= 0.020  # uncoupled drop: 20 mm -> 10% vertical cushioning
+        garm_f0 = np.array([
+            [0.08, -0.1424, 1.22],   # left side hugging at 2.4 mm
+            [-0.08, -0.1424, 1.22],  # right side hugging at 2.4 mm
+            [0.0, -0.1155, 1.22],    # center bridge floating 15.5 mm off sternum
+        ], dtype=np.float64)
+        garm_f1 = garm_f0.copy()
+        garm_f1[:2, 2] -= 0.018
+        gm = bj_coupled.compute_cloth_tissue_gap_metrics(
+            [body_f0, body_f1], [garm_f0, garm_f1], regions_stub,
+            body_soft_mask=np.array([0.0, 0.9, 0.9, 0.0]),
+            uncoupled_body_frames=[body_f0, uncoupled_f1],
+        )
+        self.assertAlmostEqual(gm["median_side_gap_mm"], 2.4, places=1)
+        self.assertAlmostEqual(gm["median_center_gap_mm"], 15.5, places=1)
+        self.assertEqual(gm["side_within_3mm_pct"], 100.0)
+        self.assertTrue(gm["center_drapes_freely"])
+        self.assertAlmostEqual(gm["vertical_cushioning_pct"], 10.0, places=1)
 
 
 if __name__ == "__main__":

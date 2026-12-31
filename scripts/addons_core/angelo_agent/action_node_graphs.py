@@ -241,6 +241,6 @@ def _build_nodes(tree, parameters, family):
             continue
         tree.links.new(_socket(nodes[link['from_node']], link['from_socket'], True),
                        _socket(nodes[link['to_node']], link['to_socket']))
-    from . import node_graph_coauthor
-    node_graph_coauthor.layout_positions_only(tree)
+    from . import node_graph_auto_layout
+    node_graph_auto_layout.finalize_generated_tree(tree)
     return nodes

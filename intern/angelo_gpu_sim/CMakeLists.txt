@@ -4,22 +4,31 @@
 
 set(SRC
   angelo_gpu_sim_api.h
+  angelo_apic_fluid_api.h
+  angelo_airflow_api.h
   angelo_mars_forge_api.h
   angelo_mars_spatial_api.h
   angelo_jupiter_render_api.h
   angelo_jupiter_geom_api.h
+  angelo_weight_inpaint_api.h
   gpu_sim_internal.h
+  gpu_sim_apic_fluid_internal.h
+  gpu_sim_airflow_internal.h
   gpu_sim_parallel.hh
   gpu_sim_cpu.cpp
   gpu_sim_ext_cpu.cpp
   gpu_sim_v31_cpu.cpp
   gpu_sim_v40_cpu.cpp
+  gpu_sim_v41_cpu.cpp
+  gpu_sim_apic_fluid.cpp
+  gpu_sim_airflow.cpp
   gpu_sim_v40_brush_cpu.cpp
   gpu_sim_v40_brush_resolve_cpu.cpp
   gpu_sim_mars_forge.cpp
   gpu_sim_mars_spatial.cpp
   gpu_sim_jupiter_render.cpp
   gpu_sim_jupiter_geom.cpp
+  gpu_sim_weight_inpaint_cpu.cpp
   gpu_sim_plugin_loader.cpp
 )
 
@@ -45,11 +54,17 @@ set(_angelo_gpusim_cuda_obj "")
 set(_angelo_gpusim_mars_cuda_obj "")
 set(_angelo_gpusim_jupiter_render_cuda_obj "")
 set(_angelo_gpusim_jupiter_geom_cuda_obj "")
+set(_angelo_gpusim_apic_cuda_obj "")
+set(_angelo_gpusim_airflow_cuda_obj "")
 
 if(APPLE)
   list(APPEND SRC
     gpu_sim_metal_shaders.h
     gpu_sim_metal.mm
+    gpu_sim_apic_fluid_metal_shaders.h
+    gpu_sim_apic_fluid_metal.mm
+    gpu_sim_airflow_metal_shaders.h
+    gpu_sim_airflow_metal.mm
     gpu_sim_mars_metal_shaders.h
     gpu_sim_mars_metal.mm
     gpu_sim_jupiter_render_metal_shaders.h
@@ -59,6 +74,8 @@ if(APPLE)
   )
   set_source_files_properties(
     gpu_sim_metal.mm
+    gpu_sim_apic_fluid_metal.mm
+    gpu_sim_airflow_metal.mm
     gpu_sim_mars_metal.mm
     gpu_sim_jupiter_render_metal.mm
     gpu_sim_jupiter_geom_metal.mm
@@ -191,6 +208,58 @@ elseif(ANGELO_GPU_SIM_ENABLE_CUDA AND CUDAToolkit_FOUND)
         VERBATIM
       )
       add_custom_target(bf_intern_angelo_gpu_sim_jupiter_geom_cuda_obj DEPENDS "${_angelo_gpusim_jupiter_geom_cuda_obj}")
+      set(_angelo_gpusim_apic_cuda_obj "${CMAKE_CURRENT_BINARY_DIR}/gpu_sim_apic_fluid_cuda.obj")
+      add_custom_command(
+        OUTPUT "${_angelo_gpusim_apic_cuda_obj}"
+        COMMAND "${_nvcc_bin}"
+          -c -O3 -std=c++17
+          -DANGELO_GPUSIM_HAS_CUDA=1
+          -ccbin "${_msvc_cl}"
+          -Xcompiler "${_nvcc_host_flags}"
+          -gencode arch=compute_75,code=sm_75
+          -gencode arch=compute_80,code=sm_80
+          -gencode arch=compute_86,code=sm_86
+          -gencode arch=compute_89,code=sm_89
+          -gencode arch=compute_90,code=sm_90
+          -gencode arch=compute_90,code=compute_90
+          -I "${CMAKE_CURRENT_SOURCE_DIR}"
+          "${CMAKE_CURRENT_SOURCE_DIR}/gpu_sim_apic_fluid_cuda.cu"
+          -o "${_angelo_gpusim_apic_cuda_obj}"
+        DEPENDS
+          "${CMAKE_CURRENT_SOURCE_DIR}/gpu_sim_apic_fluid_cuda.cu"
+          "${CMAKE_CURRENT_SOURCE_DIR}/angelo_apic_fluid_api.h"
+          "${CMAKE_CURRENT_SOURCE_DIR}/gpu_sim_apic_fluid_internal.h"
+          "${CMAKE_CURRENT_SOURCE_DIR}/angelo_gpu_sim_api.h"
+        COMMENT "Compiling CUDA Sparse-Tiled APIC Liquid & BFECC Steam kernels (nvcc)"
+        VERBATIM
+      )
+      add_custom_target(bf_intern_angelo_gpu_sim_apic_cuda_obj DEPENDS "${_angelo_gpusim_apic_cuda_obj}")
+      set(_angelo_gpusim_airflow_cuda_obj "${CMAKE_CURRENT_BINARY_DIR}/gpu_sim_airflow_cuda.obj")
+      add_custom_command(
+        OUTPUT "${_angelo_gpusim_airflow_cuda_obj}"
+        COMMAND "${_nvcc_bin}"
+          -c -O3 -std=c++17
+          -DANGELO_GPUSIM_HAS_CUDA=1
+          -ccbin "${_msvc_cl}"
+          -Xcompiler "${_nvcc_host_flags}"
+          -gencode arch=compute_75,code=sm_75
+          -gencode arch=compute_80,code=sm_80
+          -gencode arch=compute_86,code=sm_86
+          -gencode arch=compute_89,code=sm_89
+          -gencode arch=compute_90,code=sm_90
+          -gencode arch=compute_90,code=compute_90
+          -I "${CMAKE_CURRENT_SOURCE_DIR}"
+          "${CMAKE_CURRENT_SOURCE_DIR}/gpu_sim_airflow_cuda.cu"
+          -o "${_angelo_gpusim_airflow_cuda_obj}"
+        DEPENDS
+          "${CMAKE_CURRENT_SOURCE_DIR}/gpu_sim_airflow_cuda.cu"
+          "${CMAKE_CURRENT_SOURCE_DIR}/angelo_airflow_api.h"
+          "${CMAKE_CURRENT_SOURCE_DIR}/gpu_sim_airflow_internal.h"
+          "${CMAKE_CURRENT_SOURCE_DIR}/angelo_gpu_sim_api.h"
+        COMMENT "Compiling CUDA Coupled Airflow kernels (nvcc)"
+        VERBATIM
+      )
+      add_custom_target(bf_intern_angelo_gpu_sim_airflow_cuda_obj DEPENDS "${_angelo_gpusim_airflow_cuda_obj}")
       set(_angelo_gpusim_cuda_enabled TRUE)
     endif()
   else()
@@ -206,6 +275,8 @@ elseif(ANGELO_GPU_SIM_ENABLE_CUDA AND CUDAToolkit_FOUND)
     enable_language(CUDA)
     list(APPEND SRC
       gpu_sim_cuda.cu
+      gpu_sim_apic_fluid_cuda.cu
+      gpu_sim_airflow_cuda.cu
       gpu_sim_mars_cuda.cu
       gpu_sim_jupiter_render_cuda.cu
       gpu_sim_jupiter_geom_cuda.cu
@@ -216,6 +287,7 @@ endif()
 
 add_library(bf_intern_angelo_gpu_sim SHARED "${SRC}")
 target_compile_features(bf_intern_angelo_gpu_sim PRIVATE cxx_std_17)
+target_link_libraries(bf_intern_angelo_gpu_sim PRIVATE bf::dependencies::eigen)
 blender_source_group(bf_intern_angelo_gpu_sim "${SRC}")
 
 if(APPLE)
@@ -248,6 +320,14 @@ if(NOT APPLE AND _angelo_gpusim_cuda_enabled)
   if(_angelo_gpusim_jupiter_geom_cuda_obj)
     add_dependencies(bf_intern_angelo_gpu_sim bf_intern_angelo_gpu_sim_jupiter_geom_cuda_obj)
     target_link_libraries(bf_intern_angelo_gpu_sim PRIVATE "${_angelo_gpusim_jupiter_geom_cuda_obj}")
+  endif()
+  if(_angelo_gpusim_apic_cuda_obj)
+    add_dependencies(bf_intern_angelo_gpu_sim bf_intern_angelo_gpu_sim_apic_cuda_obj)
+    target_link_libraries(bf_intern_angelo_gpu_sim PRIVATE "${_angelo_gpusim_apic_cuda_obj}")
+  endif()
+  if(_angelo_gpusim_airflow_cuda_obj)
+    add_dependencies(bf_intern_angelo_gpu_sim bf_intern_angelo_gpu_sim_airflow_cuda_obj)
+    target_link_libraries(bf_intern_angelo_gpu_sim PRIVATE "${_angelo_gpusim_airflow_cuda_obj}")
   endif()
   if(NOT _angelo_gpusim_cuda_obj)
     set_target_properties(bf_intern_angelo_gpu_sim PROPERTIES
@@ -321,8 +401,14 @@ if(NOT APPLE AND ANGELO_GPU_SIM_ENABLE_HIP)
       DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/gpu_sim_hip.hip"
         "${CMAKE_CURRENT_SOURCE_DIR}/gpu_sim_cuda.cu"
+        "${CMAKE_CURRENT_SOURCE_DIR}/gpu_sim_apic_fluid_cuda.cu"
+        "${CMAKE_CURRENT_SOURCE_DIR}/gpu_sim_airflow_cuda.cu"
         "${CMAKE_CURRENT_SOURCE_DIR}/angelo_gpu_sim_api.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/angelo_apic_fluid_api.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/angelo_airflow_api.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/gpu_sim_internal.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/gpu_sim_apic_fluid_internal.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/gpu_sim_airflow_internal.h"
       COMMENT "Building AMD HIP companion plugin bf_intern_angelo_gpu_sim_hip"
       VERBATIM
     )
@@ -352,7 +438,11 @@ if(NOT APPLE AND ANGELO_GPU_SIM_ENABLE_ONEAPI)
       DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/gpu_sim_oneapi.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/angelo_gpu_sim_api.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/angelo_apic_fluid_api.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/angelo_airflow_api.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/gpu_sim_internal.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/gpu_sim_apic_fluid_internal.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/gpu_sim_airflow_internal.h"
       COMMENT "Building Intel oneAPI/SYCL companion plugin bf_intern_angelo_gpu_sim_oneapi"
       VERBATIM
     )

@@ -265,6 +265,8 @@ def draw(view, op, s, viewport=None):
         _, (x, y, w, h), label, state, alpha = op
         fill = kit.TEAL_SOFT if state == "pressed" else kit.PANEL_HOVER if state == "hover" else kit.PANEL
         view.shape(x, y, w, h, kit.LINE, h / 2)
+        if state == "pressed":
+            view.shape(x + s, y + s, w - 2 * s, h - 2 * s, kit.PANEL, h / 2 - s)
         view.shape(x + s, y + s, w - 2 * s, h - 2 * s, fill, h / 2 - s)   # A 1 px LINE border.
         width = _measure(view, label, 12 * s)
         view.text(label, x + (w - width) / 2, y + h / 2 - 0.36 * 12 * s, 12 * s, (*kit.TEXT[:3], alpha))

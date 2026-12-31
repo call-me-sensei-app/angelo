@@ -102,10 +102,10 @@ def _open(lease, make=True):
     return _open_windows(lease, make)
 
 
-def _open_windows(lease, make):
+def _open_windows(lease, make, *, probe_rw=False):
     """Windows: the lease's own name is opened, never what a link there leads to (FILE_FLAG_OPEN_REPARSE_POINT: no
     flag spares POSIX's ``O_NOFOLLOW`` there), and a reparse point at it is refused (``ELOOP``) before anything
-    locks, writes or truncates it (``nofollow``)."""
+    locks, writes or truncates it (``nofollow``). ``probe_rw`` opens an existing lease read/write without creating."""
     from . import nofollow
     global _windows_api
     if _windows_api is None:
@@ -120,12 +120,16 @@ def _open_windows(lease, make):
         _windows_api = (create, kernel32.CloseHandle, ctypes.get_last_error, msvcrt.open_osfhandle,
                         ctypes.c_void_p(-1).value)
     create, close, last_error, descriptor, invalid = _windows_api
-    handle = create(str(lease), _GENERIC_READ | (_GENERIC_WRITE if make else 0), _SHARE_ALL, None,
-                    _OPEN_ALWAYS if make else _OPEN_EXISTING, _ATTRIBUTE_NORMAL | _OPEN_REPARSE_POINT, None)
+    access = _GENERIC_READ | (_GENERIC_WRITE if (make or probe_rw) else 0)
+    disp = _OPEN_ALWAYS if make else _OPEN_EXISTING
+    handle = create(str(lease), access, _SHARE_ALL, None, disp, _ATTRIBUTE_NORMAL | _OPEN_REPARSE_POINT, None)
     if handle is None or handle == invalid:
-        raise OSError(errno.EACCES, "The chat's lease file could not be opened (Windows error %d)" % last_error())
+        err = last_error()
+        if not make and err in (2, 3):   # ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND
+            raise FileNotFoundError(errno.ENOENT, "The chat's lease file does not exist", str(lease))
+        raise OSError(errno.EACCES, "The chat's lease file could not be opened (Windows error %d)" % err)
     try:
-        fd = descriptor(handle, (os.O_RDWR if make else os.O_RDONLY) | getattr(os, "O_BINARY", 0))
+        fd = descriptor(handle, (os.O_RDWR if (make or probe_rw) else os.O_RDONLY) | getattr(os, "O_BINARY", 0))
     except BaseException:
         close(handle)
         raise
@@ -137,6 +141,50 @@ def _open_windows(lease, make):
         os.close(fd)
         raise
     return fd
+
+
+def held_elsewhere(chat_path):
+    """Strictly non-creating probe: True iff another live Angelo process holds the OS lease for ``chat_path``."""
+    lease = lease_path(chat_path)
+    with _opened(lease):
+        fd = None
+        try:
+            owned_paths.require_writable(lease)
+            if os.name == "nt":
+                fd = _open_windows(lease, make=False, probe_rw=True)
+            else:
+                fd = _open(lease, make=False)
+            status = os.fstat(fd)
+            with _guard:
+                if (status.st_dev, status.st_ino) in _held:
+                    return False
+            if os.name == "nt":
+                import msvcrt
+                os.lseek(fd, _LOCK_AT, os.SEEK_SET)
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                except PermissionError:
+                    return True
+                os.lseek(fd, _LOCK_AT, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                return False
+            import fcntl
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            return False
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True   # Fail closed on access-denied/link errors when lease cannot be proven free.
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
 
 
 def _lock(descriptor):

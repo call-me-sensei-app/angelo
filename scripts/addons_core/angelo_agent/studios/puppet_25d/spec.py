@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Pure-stdlib schema & constants for Angelo v4.0.0 2.5D Layered Puppet & 2D-Look 3D Camera Cheats (NO_NUMPY_OK)."""
+"""Pure-stdlib schema & constants for Angelo 2.5D Puppet, 2D-Look Cheats & Camera-Axis Flattening (NO_NUMPY_OK)."""
 
 from ...action_schema_types import array, boolean, enum, integer, nullable, number, obj, text
 
@@ -10,6 +10,10 @@ PUPPET_25D_OPS = (
     "BUILD_PUPPET",
     "ATTACH_TO_BODY",
     "SETUP_3D_VIEW_CHEAT",
+    "SETUP_CAMERA_FLATTEN",
+    "TOGGLE_CAMERA_FLATTEN",
+    "SETUP_THROUGH_BANGS",
+    "TOGGLE_THROUGH_BANGS",
     "SET_PARAMS",
     "BAKE_TURN_PREVIEW",
     "EXPORT_PSD",
@@ -23,6 +27,12 @@ ALPHA_MODES = ("DITHERED", "CUTOUT", "BLENDED")
 CAMERA_COUPLING_MODES = ("HEAD_TURN_DRIVER", "YAW_BILLBOARD_FFD", "NONE")
 VIEW_CHEAT_STYLES = ("ANIME_2D", "SUBTLE_3Q", "EXPRESSIVE_CEL")
 TURN_PREVIEW_MODES = ("YAW_PITCH_SWEEP", "ORBIT_360", "IDLE_SWAY")
+FLATTEN_MODES = ("AUTO_FOV", "MANUAL")
+FLATTEN_AXIS_MODES = ("CAMERA_Z", "TO_CAMERA")
+FLATTEN_REGION_MODES = ("HEAD", "WHOLE", "CUSTOM_VGROUP")
+THROUGH_BANGS_PARTS = ("LASHES_BROWS", "LASHES_ONLY", "EYES_AND_BROWS")
+PARAM_SCOPES = ("AUTO", "CAMERA_FLATTEN", "THROUGH_BANGS", "VIEW_CHEAT", "PUPPET_25D")
+REMOVE_SCOPES = ("ALL", "VIEW_CHEAT", "CAMERA_FLATTEN", "THROUGH_BANGS")
 
 LAYER_ITEM_SCHEMA = obj({
     "name": text(64),
@@ -70,6 +80,31 @@ PUPPET_25D_SCHEMA = obj({
     "style": nullable(enum(VIEW_CHEAT_STYLES)),
     "strength": nullable(number(0.0, 2.0)),
     "depth_flatten": nullable(number(0.0, 0.6)),
+    "linked_objects": array(text(128), 0, 128, []),
+    "auto_link_parts": nullable(boolean(True)),
+    "flatten_mode": nullable(enum(FLATTEN_MODES)),
+    "flatten_amount": nullable(number(0.0, 0.95)),
+    "target_focal_mm": nullable(number(35.0, 300.0)),
+    "axis_mode": nullable(enum(FLATTEN_AXIS_MODES)),
+    "region_mode": nullable(enum(FLATTEN_REGION_MODES)),
+    "neck_feather": nullable(number(0.05, 1.5)),
+    "distance_falloff_m": nullable(number(0.0, 50.0)),
+    "mask_vertex_group": nullable(text(64)),
+    "preserve_normals": nullable(boolean(True)),
+    "enabled": nullable(boolean(True)),
+    "param_scope": nullable(enum(PARAM_SCOPES)),
+    "include_flatten_shaders": nullable(boolean(False)),
+    "include_through_bangs_shaders": nullable(boolean(False)),
+    "hair_object": nullable(text(128)),
+    "eye_object": nullable(text(128)),
+    "through_bangs_parts": nullable(enum(THROUGH_BANGS_PARTS)),
+    "through_bangs_opacity": nullable(number(0.0, 1.0)),
+    "through_bangs_offset_mm": nullable(number(0.0, 20.0)),
+    "max_hair_depth_m": nullable(number(0.01, 0.50)),
+    "profile_fade_start_deg": nullable(number(0.0, 89.0)),
+    "profile_fade_end_deg": nullable(number(1.0, 90.0)),
+    "tint_color": nullable(array(number(0.0, 1.0), 3, 4)),
+    "remove_scope": nullable(enum(REMOVE_SCOPES)),
     "frame_start": integer(1, 10000, 1),
     "frame_end": integer(2, 10000, 96),
     "preview_mode": enum(TURN_PREVIEW_MODES, "YAW_PITCH_SWEEP"),
@@ -82,19 +117,23 @@ PUPPET_25D_SCHEMA = obj({
 PUPPET_25D_SCHEMAS = {"puppet_25d_ops": PUPPET_25D_SCHEMA}
 PUPPET_25D_SCENE_KINDS = frozenset({"puppet_25d_ops"})
 PUPPET_25D_GEOMETRY_KEEPS = ("puppet_25d_ops",)
-PUPPET_25D_MUTATIONS = {"puppet_25d_ops": ("creates", "object", "mesh", "armature", "material", "shape_key")}
+PUPPET_25D_MUTATIONS = {"puppet_25d_ops": ("creates", "object", "mesh", "armature", "material", "shape_key", "modifier")}
 
 PUPPET_25D_NOTES = {
     "puppet_25d_ops": (
-        "3D-native 2.5D Layered Puppet, Hybrid 2.5D-Head-on-3D-Body & Full-360° 2D-Look 3D Camera Cheat Studio "
-        "(zero proprietary Live2D SDK). BUILD_PUPPET creates concentric curved Z-stratified cutout cards from a "
-        "layered .psd (full Unicode lumi names), single portrait, layers_dir, or starter preset with dynamic "
-        "sclera-anchored eye-iris clipping, Armature + spring hair bones, spherical-shell Head-Turn FFD + core "
-        "ARKit-named facial expression keys (blink/gaze/brow/jaw/smile/cheek), rear 3D shadow proxy, and "
-        "Python-free C Simple Expression drivers. ATTACH_TO_BODY mounts an upright 2.5D head onto any 3D body or "
-        "armature with a 3D neck collar bridge. SETUP_3D_VIEW_CHEAT adds 6 neck-seam-safe symmetric corrective "
-        "shape keys driven in C (pose-aware HeadPivot + XYZ CamRef tracking the scene camera) onto any 3D anime "
-        "head or full-body character. EXPORT_PSD writes layered Adobe PSD v1 files; EXPORT_ENGINE_SCRIPTS writes "
-        "Unity C#, Godot 4 GDScript, Three.js JS & Unreal spec JSON."
+        "3D-native 2.5D Layered Puppet, Hybrid 2.5D-Head-on-3D-Body, Full-360° 2D-Look 3D Camera Cheats & "
+        "Dynamic Camera-Axis Perspective Flattening (Guilty Gear wide-angle distortion correction; zero Live2D SDK). "
+        "BUILD_PUPPET creates concentric curved Z-stratified cutout cards from a layered .psd, portrait, or preset "
+        "with sclera-anchored eye-iris clipping, Armature + spring hair bones, Head-Turn FFD + ARKit-named keys, "
+        "shadow proxy, and C Simple Expression drivers. ATTACH_TO_BODY mounts an upright 2.5D head onto a 3D body. "
+        "SETUP_3D_VIEW_CHEAT adds 6 camera-angle corrective shape keys driven in C. SETUP_CAMERA_FLATTEN installs a "
+        "compiled Blender 5.3 Geometry Nodes modifier (Angelo_CameraFlatten_GN, zero Python handlers) compressing "
+        "head+hair (with smooth neck/collar masking) or whole-body depth along the live active camera's viewing axis "
+        "(AUTO_FOV telephoto equivalence or MANUAL 0..0.95) across linked hair/eyes while preserving pre-flatten "
+        "CORNER shading normals bit-for-bit; TOGGLE_CAMERA_FLATTEN toggles instant Before/After comparison. "
+        "SETUP_THROUGH_BANGS installs native EEVEE+Cycles Through-Bangs (透過前髪) eye/lash/brow visibility via "
+        "Angelo_ThroughBangs_GN camera-ray pullback (0 px shift, automatic profile fade, zero double-draw, zero Goo Engine); "
+        "TOGGLE_THROUGH_BANGS toggles instant Before/After. "
+        "EXPORT_PSD writes layered PSD v1; EXPORT_ENGINE_SCRIPTS writes Unity, Godot, Three.js & Unreal scripts/shaders."
     ),
 }

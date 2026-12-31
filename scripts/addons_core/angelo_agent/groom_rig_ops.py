@@ -217,9 +217,65 @@ def materialize_groom_curve(scene, name, splines_pts, bevel_r=0.004, reuse_obj=N
 
 
 def apply_groom_stack_ops(context, obj, operation):
-    """Generate layered hair/fur/feather groom splines on ``obj``."""
-    _mesh(context, obj)
+    """Generate layered hair/fur/feather splines, fit a Prefab Quad Scalp, or export existing CURVES to Maya XGen."""
     p = operation["parameters"]
+    gtype = str(p.get("groom_type") or "REALISTIC_HAIR").upper()
+    if gtype == "FIT_PREFAB_SCALP":
+        _mesh(context, obj, readonly=True)
+        from .studios.anyhair.prefab_scalp import fit_prefab_scalp_to_mesh
+        gname = p.get("groom_name") or f"{obj.name[:36]}_PrefabScalp"
+        preset = str(p.get("prefab_preset") or "AUTO").upper()
+        res = int(p.get("prefab_resolution", 32))
+        axis = str(p.get("facing_axis") or "-Y").upper()
+        axis = "-Y" if axis == "AUTO" else axis
+        try:
+            if hasattr(context, "track_id") and hasattr(context, "extras"):
+                # Compute & validate BVH fit on staged mesh with zero staged object mutation; materialize on live commit.
+                dg = context.depsgraph() if hasattr(context, "depsgraph") else None
+                _s_obj, info = fit_prefab_scalp_to_mesh(
+                    context.scene, obj, head_obj=obj, preset=preset, resolution=res,
+                    forward_axis=axis, name=gname, depsgraph=dg, materialize=False,
+                )
+                payload = info.pop("_payload")
+                context.extras.setdefault("v300_prefab_scalp_builds", []).append(payload)
+            else:
+                _s_obj, info = fit_prefab_scalp_to_mesh(
+                    context.scene, obj, head_obj=obj, preset=preset, resolution=res,
+                    forward_axis=axis, name=gname,
+                )
+        except ValueError as exc:
+            raise RefusalError(f"groom_stack_ops FIT_PREFAB_SCALP: {exc}", code="VALIDATION") from exc
+        _update_stage(context)
+        return _readback(obj, operation, groom={"groom_type": gtype, **info})
+
+    if gtype == "EXPORT_XGEN":
+        if obj is None or obj.type != "CURVES":
+            raise RefusalError("groom_stack_ops EXPORT_XGEN requires a Blender CURVES target", code="VALIDATION")
+        from .studios.anyhair.xgen_io import xgen_bundle_paths
+        from .studios.anyhair.export_xgen import export_groom_xgen
+        raw_p = str(p.get("export_xgen_path") or "").strip()
+        surf = getattr(obj.data, "surface", None)
+        if surf is None and obj.get("angelo_scalp_object"):
+            surf = bpy.data.objects.get(str(obj["angelo_scalp_object"]))
+        has_scalp = bool(surf is not None and surf.type == "MESH" and surf.data is not None and len(surf.data.polygons) > 0)
+        abs_abc, scalp_p, script_p = xgen_bundle_paths(raw_p, include_scalp=has_scalp, include_script=True, enforce_path_guard=True)
+        prof = str(p.get("xgen_profile") or "GUIDES").upper()
+        smode = str(p.get("xgen_scale_mode") or "SCENE_METERS_TO_CM").upper()
+        scm = float(p.get("xgen_scale_cm", 100.0))
+        if hasattr(context, "track_id") and hasattr(context, "extras"):
+            context.extras.setdefault("v330_pending_groom_xgens", []).append({
+                "object_ref": operation.get("target"), "object_name": obj.name,
+                "object_uid": int(getattr(obj, "session_uid", -1)), "filepath": abs_abc,
+                "profile": prof, "scale_mode": smode, "custom_scale_cm": scm,
+            })
+            return _readback(obj, operation, groom={
+                "groom_type": gtype, "deferred_export": True, "profile": prof,
+                "filepath": abs_abc, "scalp_path": scalp_p, "script_path": script_p,
+            })
+        res = export_groom_xgen(obj, abs_abc, profile=prof, scale_mode=smode, custom_scale_cm=scm)
+        return _readback(obj, operation, groom={"groom_type": gtype, **res})
+
+    _mesh(context, obj)
     splines = _build_groom_splines(obj, p)
     gname = p.get("groom_name") or "Angelo_Groom"
     bevel_r = 0.002 if p["groom_type"] == "FUR_COAT" else (0.005 if p["groom_type"] == "PROCEDURAL_FEATHERS" else 0.0035)

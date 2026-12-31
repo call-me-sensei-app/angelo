@@ -23,16 +23,21 @@ _Props = bpy.props if bpy is not None else type("_P", (), {
 
 MOCAP_SOURCE_ITEMS = (
     ("none", n_("SpringBone Preview Only"), n_("Run VRM SpringBone physics preview without webcam or UDP tracking")),
-    ("auto", n_("Auto Webcam"), n_("Best available local webcam tracker (MediaPipe, OpenSeeFace, or macOS Apple Vision)")),
+    ("auto", n_("Auto Webcam"), n_("Best available local webcam tracker across macOS, Windows, and Linux")),
     ("mediapipe_tasks", n_("MediaPipe Face Landmarker"), n_("Native 52 ARKit blendshapes + head pose (macOS/Windows/Linux)")),
     ("mediapipe_mesh", n_("MediaPipe FaceMesh + OpenCV"), n_("468-landmark webcam tracker (macOS/Windows/Linux)")),
     ("openseeface", n_("OpenSeeFace (Local Webcam)"), n_("CPU ONNX tracker launched locally on loopback")),
-    ("apple_vision", n_("Apple Vision (macOS)"), n_("Bundled macOS Vision helper")),
+    ("apple_vision", n_("System Vision Backend"), n_("Platform-native facial vision backend when available")),
     ("vmc", n_("VMC / OSC (:39539)"), n_("XR Animator, VSeeFace, Warudo, Waidayo, SlimeVR (face + full body)")),
     ("rokoko", n_("Rokoko Studio Live (:14043)"), n_("Rokoko Vision webcam AI MoCap, Smartsuit & Smartgloves")),
     ("livelink", n_("Live Link Face (:11111)"), n_("Epic Games iOS ARKit face capture (LAN)")),
     ("ifacialmocap", n_("iFacialMocap / MeowFace (:49983)"), n_("iOS iFacialMocap & Android MeowFace ARKit (LAN)")),
     ("openseeface_udp", n_("OpenSeeFace UDP (:11573)"), n_("Listen for local OpenSeeFace UDP packets")),
+)
+VRMA_ACTION_MODE_ITEMS = (
+    ("STASH", n_("Stash Previous in NLA"), n_("Preserve existing Action in an NLA track before activating imported clip")),
+    ("REPLACE", n_("Replace Active Action"), n_("Assign imported clip directly as the active Action")),
+    ("NEW_LAYER", n_("Add Action Layer"), n_("Add imported clip as a new Blender 5.3 Action layer when possible")),
 )
 STREAM_PORTS = {"vmc": 39539, "rokoko": 14043, "livelink": 11111, "ifacialmocap": 49983, "openseeface_udp": 11573}
 LAN_STREAM_SOURCES = frozenset({"livelink", "ifacialmocap"})
@@ -46,17 +51,96 @@ class ANGELO_OT_import_vrm(_Operator, ImportHelper):
     bl_options = {"REGISTER", "UNDO"}
     filename_ext = ".vrm"
     filter_glob: _Props.StringProperty(default="*.vrm", options={"HIDDEN"})
+    build_mtoon_shaders: _Props.BoolProperty(
+        name="Build MToon Viewport Shaders",
+        default=True,
+        description="Rebuild imported MToon materials as live EEVEE NPR + Cycles Toon viewport shaders",
+    )
 
     def execute(self, context):
         from . import vrm_sandbox
         from .ui_text import rpt_
         try:
-            res = vrm_sandbox.import_vrm_file(self.filepath, context=context)
-            self.report({"INFO"}, rpt_("Imported VRM {version} ({target})",
-                                       version=res["vrm"]["spec_version"], target=res["armature"] or "mesh"))
+            res = vrm_sandbox.import_vrm_file(
+                self.filepath, context=context, build_mtoon_shaders=bool(self.build_mtoon_shaders),
+            )
+            warns = res.get("warnings") or ()
+            if warns:
+                self.report({"WARNING"}, rpt_(
+                    "Imported VRM {version} ({target}) with {n} warnings",
+                    version=res["vrm"]["spec_version"], target=res["armature"] or "mesh", n=len(warns),
+                ))
+            else:
+                self.report({"INFO"}, rpt_("Imported VRM {version} ({target})",
+                                           version=res["vrm"]["spec_version"], target=res["armature"] or "mesh"))
             return {"FINISHED"}
         except Exception as exc:
             self.report({"ERROR"}, rpt_("VRM import failed: {error}", error=exc))
+            return {"CANCELLED"}
+
+
+class ANGELO_OT_import_vrma(_Operator, ImportHelper):
+    bl_idname = "angelo.import_vrma"
+    bl_label = "Import VRM Animation (.vrma)"
+    bl_description = "Import a VRM 1.0 Animation (.vrma) clip onto the active humanoid armature or a new VRM Humanoid"
+    bl_options = {"REGISTER", "UNDO"}
+    filename_ext = ".vrma"
+    filter_glob: _Props.StringProperty(default="*.vrma", options={"HIDDEN"})
+    frame_start: _Props.IntProperty(name="Start Frame", default=1)
+    create_armature_if_missing: _Props.BoolProperty(
+        name="Create Armature If Missing",
+        default=True,
+        description="Create a canonical 55-bone VRM Humanoid armature when no armature exists in the scene",
+    )
+    apply_expressions: _Props.BoolProperty(
+        name="Import Expression Tracks",
+        default=True,
+        description="Key VRM expression tracks onto matching face shape keys",
+    )
+    apply_look_at: _Props.BoolProperty(
+        name="Import LookAt Gaze",
+        default=True,
+        description="Retarget VRMA lookAt rotation tracks onto leftEye and rightEye bones",
+    )
+    action_mode: _Props.EnumProperty(
+        name="Action Mode",
+        items=VRMA_ACTION_MODE_ITEMS,
+        default="STASH",
+        description="How to apply the imported clip relative to any existing Action on the armature",
+    )
+    update_frame_range: _Props.BoolProperty(
+        name="Set Scene Frame Range",
+        default=True,
+        description="Update scene start and end frames to fit the imported animation",
+    )
+
+    def invoke(self, context, event):
+        if getattr(context, "scene", None) is not None:
+            self.frame_start = context.scene.frame_start
+        return super().invoke(context, event)
+
+    def execute(self, context):
+        from . import vrm_vrma_import
+        from .ui_text import rpt_
+        try:
+            res = vrm_vrma_import.import_vrma_file(
+                self.filepath,
+                context=context,
+                frame_start=self.frame_start,
+                create_armature_if_missing=bool(self.create_armature_if_missing),
+                apply_expressions=bool(self.apply_expressions),
+                apply_look_at=bool(self.apply_look_at),
+                update_frame_range=bool(self.update_frame_range),
+                action_mode=str(self.action_mode),
+            )
+            self.report({"INFO"}, rpt_(
+                "Imported VRMA ({action}) onto {arm}: {bones} bones, {exprs} expressions",
+                action=res["action"], arm=res["armature"],
+                bones=res["bones_keyed"], exprs=res["expressions_keyed"],
+            ))
+            return {"FINISHED"}
+        except Exception as exc:
+            self.report({"ERROR"}, rpt_("VRMA import failed: {error}", error=exc))
             return {"CANCELLED"}
 
 
@@ -142,4 +226,9 @@ class ANGELO_OT_face_audio_lipsync(_Operator, ImportHelper):
 
 
 grant_guard.guard(ANGELO_OT_vrm_sandbox_toggle)
-SANDBOX_CLASSES = (ANGELO_OT_import_vrm, ANGELO_OT_vrm_sandbox_toggle, ANGELO_OT_face_audio_lipsync) if bpy is not None else ()
+SANDBOX_CLASSES = (
+    ANGELO_OT_import_vrm,
+    ANGELO_OT_import_vrma,
+    ANGELO_OT_vrm_sandbox_toggle,
+    ANGELO_OT_face_audio_lipsync,
+) if bpy is not None else ()

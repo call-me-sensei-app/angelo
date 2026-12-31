@@ -21,19 +21,13 @@ import math
 import sys
 from pathlib import Path
 
-from . import brand_picture, canvas_rtl, first_run, welcome_fit, welcome_slides
+from . import brand_picture, canvas_rtl, first_run, ui_tokens as tk, welcome_fit, welcome_slides
 from .ui_text import iface_, join
 
-CARD = (0.090, 0.098, 0.118, 1)  # welcome_banner.py fades its bottom edge into this.
-PANEL = (0.122, 0.133, 0.157, 1)
-PANEL_HOVER = (0.150, 0.163, 0.192, 1)
-LINE = (0.200, 0.215, 0.245, 1)
-TEXT = (0.950, 0.960, 0.970, 1)
-MUTED = (0.620, 0.650, 0.690, 1)
-TEAL = (0.169, 0.769, 0.749, 1)
-TEAL_SOFT = (0.169, 0.769, 0.749, 0.22)
-INK = (0.035, 0.055, 0.065, 1)
-SCRIM = (0.020, 0.024, 0.030, 0.66)
+__getattr__ = tk.forward({
+    "CARD": "CARD", "PANEL": "PANEL", "PANEL_HOVER": "PANEL_HOVER", "LINE": "LINE", "TEXT": "TEXT",
+    "MUTED": "MUTED", "TEAL": "TEAL", "TEAL_SOFT": "TEAL_SOFT", "INK": "INK", "SCRIM": "SCRIM",
+}, __name__)
 BANNER_ASPECT = 480 / 1520
 BANNER = Path(__file__).resolve().parent / "assets" / "welcome-banner.png"
 
@@ -212,24 +206,25 @@ def _plan(view, region_w, region_h, s, hover, here, slide, fade, pressed):
     H = banner_h + body_h + slide_plan[3]
     x0 = (region_w - W) / 2
     top = min(region_h - EDGE * s, (region_h + H) / 2)   # Taller than the view: its top at the edge (``_scrolled``).
+    on_banner = banner_ready()
     ops.append(("scrim", (0, 0, region_w, region_h)))
-    ops.append(("shape", (x0, top - H, W, H), CARD, W * 0.0237))
+    ops.append(("shape", (x0, top - H, W, H), tk.CARD, W * 0.0237))
     ops.append(("banner", (x0, top - banner_h, W, banner_h)))
     y = max(top - banner_h * 0.40 + (len(title) - 1) * 18 * s,
             top - banner_h + (len(title) * 38 + len(subtitle) * 21) * s)
     y = min(top - 30 * s, y)
     for line in title:
-        ops.append(("text", line, x0 + pad + 8 * s, y, 30 * s, TEXT))
+        ops.append(("text", line, x0 + pad + 8 * s, y, 30 * s, tk.OVERLAY_TEXT if on_banner else tk.TEXT))
         y -= 38 * s
     y -= 4 * s
     for line in subtitle:
-        ops.append(("text", line, x0 + pad + 8 * s, y, 15 * s, (0.86, 0.89, 0.91, 1)))
+        ops.append(("text", line, x0 + pad + 8 * s, y, 15 * s, tk.OVERLAY_SUBTITLE if on_banner else tk.SUBTITLE))
         y -= 21 * s
     close = (x0 + W - 46 * s, top - 46 * s, 32 * s, 32 * s)
-    ops.append(("close", close, hover == ("close", None)))
+    ops.append(("close", close, hover == ("close", None), on_banner))
     hits.append((close, "close", None))
     y = top - banner_h - 26 * s
-    ops.append(("text", _bounded(view, iface_("Two ways to work"), inner, 12.5 * s), x0 + pad, y, 12.5 * s, MUTED))
+    ops.append(("text", _bounded(view, iface_("Two ways to work"), inner, 12.5 * s), x0 + pad, y, 12.5 * s, tk.MUTED))
     y -= 22 * s
     row_top = y
     for index, (key, name, lines, block_h, mode_pad, dedicated_badge) in enumerate(mode_blocks):
@@ -238,36 +233,36 @@ def _plan(view, region_w, region_h, s, hover, here, slide, fade, pressed):
         card_h = rows_h if side_by_side else block_h
         rect = (cx, cy_top - card_h, card_w, card_h)
         if key == here:
-            ops.append(("shape", rect, TEAL, 12 * s))
-            ops.append(("shape", (rect[0] + 1.5 * s, rect[1] + 1.5 * s, rect[2] - 3 * s, rect[3] - 3 * s), PANEL, 11 * s))
+            ops.append(("shape", rect, tk.TEAL, 12 * s))
+            ops.append(("shape", (rect[0] + 1.5 * s, rect[1] + 1.5 * s, rect[2] - 3 * s, rect[3] - 3 * s), tk.PANEL, 11 * s))
         else:
-            ops.append(("shape", rect, PANEL, 12 * s))
+            ops.append(("shape", rect, tk.PANEL, 12 * s))
         room = card_w - 2 * mode_pad
         if room >= 104 * s:
             ops.append(("diagram", key, (cx + mode_pad, cy_top - 18 * s - 58 * s, 104 * s, 58 * s)))
         ty = cy_top - 18 * s - 58 * s - 14 * s - 13 * s
-        ops.append(("text", _bounded(view, name, room, 17 * s), cx + mode_pad, ty, 17 * s, TEXT))
+        ops.append(("text", _bounded(view, name, room, 17 * s), cx + mode_pad, ty, 17 * s, tk.TEXT))
         if key == here:
             shown = _bounded(view, badge, room - 18 * s, 11.5 * s)
             bw = min(room, _text_width(view, shown, 11.5 * s) + 18 * s)
             bx = cx + mode_pad if dedicated_badge else cx + card_w - mode_pad - bw
             ty -= 28 * s if dedicated_badge else 0
-            ops.append(("shape", (bx, ty - 5 * s, bw, 22 * s), TEAL_SOFT, 11 * s))
-            ops.append(("text", shown, bx + 9 * s, ty + 1.5 * s, 11.5 * s, TEAL))
+            ops.append(("shape", (bx, ty - 5 * s, bw, 22 * s), tk.TEAL_SOFT, 11 * s))
+            ops.append(("text", shown, bx + 9 * s, ty + 1.5 * s, 11.5 * s, tk.TEAL))
         ly = ty - 26 * s
         for line in lines:
-            ops.append(("text", line, cx + mode_pad, ly, 13.5 * s, MUTED))
+            ops.append(("text", line, cx + mode_pad, ly, 13.5 * s, tk.MUTED))
             ly -= 19 * s
         if key == "standard" != here:
             label = _bounded(view, iface_("Try Manual mode"), room - 28 * s, 13 * s)
             button = (cx + mode_pad, cy_top - card_h + 16 * s, min(room, _text_width(view, label, 13 * s) + 28 * s), 30 * s)
-            ops.append(("shape", button, PANEL_HOVER if hover == ("standard", None) else LINE, 15 * s))
-            ops.append(("text", label, button[0] + 14 * s, button[1] + 10 * s, 13 * s, TEXT))
+            ops.append(("shape", button, tk.LINE_HOVER if hover == ("standard", None) else tk.LINE, 15 * s))
+            ops.append(("text", label, button[0] + 14 * s, button[1] + 10 * s, 13 * s, tk.TEXT))
             hits.append((button, "standard", None))
     y = row_top - rows_h - 36 * s
     row2_top = y + 14 * s   # The switch line's cap height above its baseline.
     for line in switch_lines:
-        ops.append(("text", line, x0 + pad, y, 14 * s, TEXT))
+        ops.append(("text", line, x0 + pad, y, 14 * s, tk.TEXT))
         y -= 21 * s
     for index, row in enumerate(caps):
         kx = x0 + pad
@@ -279,7 +274,7 @@ def _plan(view, region_w, region_h, s, hover, here, slide, fade, pressed):
     ops += slide_ops
     hits += slide_hits
     y -= slides_h + 36 * s
-    ops.append(("text", _bounded(view, iface_("See it in action"), inner, 12.5 * s), x0 + pad, y + 18 * s, 12.5 * s, MUTED))
+    ops.append(("text", _bounded(view, iface_("See it in action"), inner, 12.5 * s), x0 + pad, y + 18 * s, 12.5 * s, tk.MUTED))
     y -= 4 * s
     for index, lines in enumerate(tiles):
         column, row = index % columns, index // columns
@@ -288,13 +283,13 @@ def _plan(view, region_w, region_h, s, hover, here, slide, fade, pressed):
         hits.append((rect, "demo", index))
     y -= tile_rows * tile_h + (tile_rows - 1) * gap + 30 * s
     button = (x0 + W - pad - start_w, y - 46 * s, start_w, 46 * s)
-    ops.append(("shape", button, (0.24, 0.85, 0.82, 1) if hover == ("start", None) else TEAL, 23 * s))
+    ops.append(("shape", button, tk.TEAL_HOVER if hover == ("start", None) else tk.TEAL, 23 * s))
     start = _bounded(view, start, start_w - 16 * s, 15 * s)
-    ops.append(("text", start, button[0] + (start_w - _text_width(view, start, 15 * s)) / 2, button[1] + 17 * s, 15 * s, INK))
+    ops.append(("text", start, button[0] + (start_w - _text_width(view, start, 15 * s)) / 2, button[1] + 17 * s, 15 * s, tk.INK))
     hits.append((button, "start", None))
     ny = y - (footer_h - note_h) / 2 - 13 * s if note_beside else button[1] - 20 * s
     for line in note:
-        ops.append(("text", line, x0 + pad, ny, 12 * s, MUTED))
+        ops.append(("text", line, x0 + pad, ny, 12 * s, tk.MUTED))
         ny -= 17 * s
     ops = [op for op in ops if op[0] != "slide_tip"] + [op for op in ops if op[0] == "slide_tip"]   # Tips on top.
     return {"ops": ops, "hits": hits, "card": (x0, top - H, W, H), "height": H, "scale": s, "slides": slides_rect,
@@ -362,7 +357,7 @@ def _draw_op(view, plan, op, gpu):
     if kind != "text":
         gpu.state.blend_set('ALPHA')  # Text drawing resets blending; translucent shapes need it back.
     if kind == "scrim":
-        view.shape(*op[1], SCRIM)
+        view.shape(*op[1], tk.SCRIM)
     elif kind == "shape":
         view.shape(*op[1], op[2], op[3])
     elif kind == "text":
@@ -371,10 +366,13 @@ def _draw_op(view, plan, op, gpu):
         _draw_banner(gpu, op[1])
     elif kind == "close":
         x, y, w, h = op[1]
-        view.shape(x, y, w, h, (1, 1, 1, 0.16 if op[2] else 0.08), w / 2)
+        on_banner = op[3] if len(op) > 3 else True
+        disc = (1, 1, 1, 0.16 if op[2] else 0.08) if on_banner else tk.veil(0.14 if op[2] else 0.08)
+        stroke_col = tk.OVERLAY_TEXT if on_banner else tk.TEXT
+        view.shape(x, y, w, h, disc, w / 2)
         m = w * 0.34
-        view.stroke(x + m, y + m, x + w - m, y + h - m, TEXT, 1.6)
-        view.stroke(x + m, y + h - m, x + w - m, y + m, TEXT, 1.6)
+        view.stroke(x + m, y + m, x + w - m, y + h - m, stroke_col, 1.6)
+        view.stroke(x + m, y + h - m, x + w - m, y + m, stroke_col, 1.6)
     elif kind == "keycap":  # A shortcut reads left to right in every language: the row is placed, not mirrored.
         x, y, w, h = op[1]
         s = plan["scale"]
@@ -382,9 +380,9 @@ def _draw_op(view, plan, op, gpu):
         start, end = min(r[0] for r in row), max(r[0] + r[2] for r in row)
         with canvas_rtl.upright(start, end - start) as left:
             x = x - start + left
-            view.shape(x, y - 2 * s, w, h, (0.06, 0.066, 0.08, 1), 6 * s)
-            view.shape(x, y, w, h, LINE, 6 * s)
-            view.text(op[2], x + (w - _text_width(view, op[2], 13 * s)) / 2, y + 9 * s, 13 * s, TEXT)
+            view.shape(x, y - 2 * s, w, h, tk.LINE_PRESSED, 6 * s)
+            view.shape(x, y, w, h, tk.LINE, 6 * s)
+            view.text(op[2], x + (w - _text_width(view, op[2], 13 * s)) / 2, y + 9 * s, 13 * s, tk.TEXT)
     elif kind == "tile":
         _draw_tile(view, *op[1:], plan["scale"])
     elif kind.startswith("slide_"):
@@ -412,25 +410,26 @@ def _draw_banner(gpu, rect):
 
 def _draw_tile(view, rect, lines, hovered, pad, stacked, s):
     x, y, w, h = rect
-    view.shape(x, y, w, h, PANEL_HOVER if hovered else PANEL, 12 * s)
+    view.shape(x, y, w, h, tk.PANEL_HOVER if hovered else tk.PANEL, 12 * s)
     r = min(w / 2, welcome_fit.PLAY_DIAMETER * s / 2)
     cx, cy = (x + w / 2, y + h - r - 8 * s) if stacked else (x + 28 * s, y + h / 2)
-    view.shape(cx - r, cy - r, 2 * r, 2 * r, TEAL, r)
+    view.shape(cx - r, cy - r, 2 * r, 2 * r, tk.TEAL, r)
     # Play triangle drawn as three strokes: no glyph or icon font needed. It points right in every language.
     with canvas_rtl.upright(cx - r, 2 * r) as left:
         cx = left + r
         for a, b in (((cx - 4 * s, cy - 6 * s), (cx - 4 * s, cy + 6 * s)), ((cx - 4 * s, cy + 6 * s), (cx + 6 * s, cy)),
                      ((cx + 6 * s, cy), (cx - 4 * s, cy - 6 * s))):
-            view.stroke(a[0], a[1], b[0], b[1], INK, 2.2 * s)
+            view.stroke(a[0], a[1], b[0], b[1], tk.INK, 2.2 * s)
     ty = cy - r - 18 * s if stacked else y + h / 2 + (len(lines) - 1) * 8 * s - 4 * s
     for line in lines:
-        view.text(line, x + pad, ty, 13 * s, TEXT)
+        view.text(line, x + pad, ty, 13 * s, tk.TEXT)
         ty -= 17 * s
 
 
 def _draw_diagram(view, key, rect):
-    """A small picture of each layout: the chat column is teal in both."""
+    """A small picture of each layout: the chat column is teal in both (miniature dark viewport)."""
     x, y, w, h = rect
+    d_line, d_teal, d_teal_soft = tk.DARK["LINE"], tk.DARK["TEAL"], tk.DARK["TEAL_SOFT"]
     view.shape(x, y, w, h, (0.06, 0.068, 0.082, 1), 6)
     chat = (x + w * 0.72, y + 4, w * 0.28 - 4, h - 8)
     if key == "director":
@@ -438,17 +437,17 @@ def _draw_diagram(view, key, rect):
         cube = min(w, h) * 0.22
         view.shape(x + w * 0.36 - cube / 2, y + h / 2 - cube / 2, cube, cube, (0.55, 0.58, 0.62, 1), 2)
     else:
-        view.shape(x + 4, y + h - 9, w * 0.72 - 7, 5, LINE, 2)          # Top bar
-        view.shape(x + 4, y + 4, 6, h - 15, LINE, 2)                    # Toolbar
+        view.shape(x + 4, y + h - 9, w * 0.72 - 7, 5, d_line, 2)          # Top bar
+        view.shape(x + 4, y + 4, 6, h - 15, d_line, 2)                    # Toolbar
         view.shape(x + 13, y + 14, w * 0.40, h - 26, (0.20, 0.22, 0.26, 1), 3)  # 3D view
-        view.shape(x + 16 + w * 0.40, y + h * 0.45, w * 0.72 - w * 0.40 - 23, h * 0.55 - 12, LINE, 2)  # Outliner
-        view.shape(x + 16 + w * 0.40, y + 14, w * 0.72 - w * 0.40 - 23, h * 0.45 - 17, LINE, 2)  # Properties
-        view.shape(x + 13, y + 4, w * 0.72 - 16, 7, LINE, 2)            # Timeline
-    view.shape(*chat, TEAL_SOFT, 4)
+        view.shape(x + 16 + w * 0.40, y + h * 0.45, w * 0.72 - w * 0.40 - 23, h * 0.55 - 12, d_line, 2)  # Outliner
+        view.shape(x + 16 + w * 0.40, y + 14, w * 0.72 - w * 0.40 - 23, h * 0.45 - 17, d_line, 2)  # Properties
+        view.shape(x + 13, y + 4, w * 0.72 - 16, 7, d_line, 2)            # Timeline
+    view.shape(*chat, d_teal_soft, 4)
     for index in range(3):
         bubble_w = chat[2] * (0.62 if index % 2 else 0.80)
         bx = chat[0] + (chat[2] - bubble_w - 4 if index % 2 else 4)
-        view.shape(bx, chat[1] + chat[3] - 12 - index * 11, bubble_w, 6, TEAL, 3)
+        view.shape(bx, chat[1] + chat[3] - 12 - index * 11, bubble_w, 6, d_teal, 3)
 
 
 def hit(plan, x, y):

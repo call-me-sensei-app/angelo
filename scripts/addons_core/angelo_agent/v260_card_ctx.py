@@ -5,10 +5,14 @@
 import bpy
 
 
+_ACTIVE_LIVE_NODE_KEYS = None
+
+
 class LiveCardContext:
     """Minimal live-scene context matching the surface native kernels expect outside staged programs."""
 
     def __init__(self, scene, view_layer=None):
+        global _ACTIVE_LIVE_NODE_KEYS
         self.scene = scene
         self.collection = scene.collection
         self.view_layer = view_layer or (scene.view_layers[0] if scene.view_layers else bpy.context.view_layer)
@@ -16,6 +20,11 @@ class LiveCardContext:
         self.aliases = {}
         self.owned_ids = set()
         self.is_live_card = True
+        try:
+            from . import node_graph_auto_layout as _ng_auto
+            _ACTIVE_LIVE_NODE_KEYS = {_ng_auto._tree_key(t) for t in _ng_auto.iter_local_node_trees(bpy)}
+        except Exception:  # noqa: BLE001
+            _ACTIVE_LIVE_NODE_KEYS = None
 
     def assert_staged(self, staged=None, *_args, **_kwargs):
         return staged
@@ -62,7 +71,14 @@ def scope_active_mesh(scope):
 
 
 def push_undo(label):
-    """Record a Blender Undo step after a live card mutation when undo is enabled."""
+    """Auto-arrange newly created stacked card node graphs synchronously, then record one Undo step."""
+    global _ACTIVE_LIVE_NODE_KEYS
+    prior_keys, _ACTIVE_LIVE_NODE_KEYS = _ACTIVE_LIVE_NODE_KEYS, None
+    try:
+        from . import node_graph_auto_layout as _ng_auto
+        _ng_auto.auto_layout_live_trees(bpy, prior_keys)
+    except Exception:  # noqa: BLE001
+        pass
     try:
         bpy.ops.ed.undo_push(message=str(label))
     except RuntimeError:

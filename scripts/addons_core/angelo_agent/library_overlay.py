@@ -81,58 +81,58 @@ def _draw():
         _views.pop(area.session_uid, None) if region == main_region(area) else None
         return
     import gpu
-    from . import canvas_rtl
+    from . import canvas_rtl, chat_view, ui_tokens
     try:
-        from . import chat_view
-        scale = chat_view.ui_scale()
-        state = state_for(area)
-        state.update(hits=[], window=window.session_uid, disclosed=None, region_x=region.x, region_y=region.y)
-        # Mirrored in a right-to-left language (``end`` in ``finally``); input maps the pointer back with this axis.
-        canvas_rtl.begin(region.width)
-        state["mirror"] = canvas_rtl.axis()
-        state["covers"] = library_overlay_ghost.covers(area, region, state["mirror"])   # HUD, sidebar, docked strips.
-        top, left, right = look.free_span(area, region, state["mirror"])
-        dragging = bool(_drag) and _drag.get("window") == window.session_uid
-        mode = None if dragging and state["mode"] == "search" else state["mode"]
-        rects = look.layout(region.width, region.height, top, left, right, mode, scale)
-        bottom = max(look.clear_of(rects, look.pills(window, area, region, state["mirror"]), scale),
-                     library_overlay_ghost.shelf_top(area, region))   # Above the shelf or a bottom header too.
-        if bottom:   # Over the shelf's pills: laid out again above them.
-            rects = look.layout(region.width, region.height, top, left, right, mode, scale, bottom) or rects
-        rects = fab_overlay.adjust(rects, state, scale) if rects else rects
-        state["rects"], state["blocked"] = rects, library_overlay_ghost.blocker(   # A card or shelf over the panel.
-            window, area, region, (rects or {}).get("panel"), state["mirror"])
-        if rects is None:
-            library_overlay_ghost.draw(_drag, window, area, region, state, scale)   # No panel here: its ghost still.
-            return
-        paint = state["paint"] = look.Painter(scale)   # Its shapes: what preview_preparing avoids.
-        gpu.state.blend_set('ALPHA')
-        count = None
-        pending = state.get("progress")
-        notice = state.get("notice")
-        status = pending if pending else (1.0, notice[0]) \
-            if notice and time.monotonic() - notice[1] < NOTICE_SECONDS else None
-        if mode is not None:
-            if state.get("source") == "fab":
-                fab_overlay.draw_panel(paint, state, rects)
-            else:
-                library, found, total = results(state)
-                state["shown"] = [item["id"] for item in found]
-                count = total
-                if state.get("source") == "all" and status is None:
-                    status = fab_overlay.all_status()
-                look.draw_panel(paint, state, rects, library, found, total, status)
-                if state.get("source") == "all" and not found and status is not None and rects.get("grid"):
-                    fab_overlay.cover_with_spinner(paint, rects["grid"], status[1])   # Not "No matches" while Fab works.
-            fab_overlay.sources(paint, state, rects)
-        look.draw_pill(paint, state, rects["pill"], state["focused"], count)
-        if status and "footer" not in rects:
-            look.draw_progress(paint, look.progress_rect(rects["pill"], scale), *status)
-        library_overlay_ghost.draw(_drag, window, area, region, state, scale)   # Its licence whole: a drop adds it.
-        draws += 1   # Its controls as C's consent regions (grant_guard: the Fab Connect click's ticket), mirrored as drawn.
-        grant_guard.canvas_regions(window, region, "library:%d" % area.session_uid, state["hits"], 1,
-                                   state["mirror"] is not None, "library.")
-        _ensure_input(window)
+        with ui_tokens.themed():
+            scale = chat_view.ui_scale()
+            state = state_for(area)
+            state.update(hits=[], window=window.session_uid, disclosed=None, region_x=region.x, region_y=region.y)
+            # Mirrored in a right-to-left language (``end`` in ``finally``); input maps the pointer back with this axis.
+            canvas_rtl.begin(region.width)
+            state["mirror"] = canvas_rtl.axis()
+            state["covers"] = library_overlay_ghost.covers(area, region, state["mirror"])   # HUD, sidebar, docked strips.
+            top, left, right = look.free_span(area, region, state["mirror"])
+            dragging = bool(_drag) and _drag.get("window") == window.session_uid
+            mode = None if dragging and state["mode"] == "search" else state["mode"]
+            rects = look.layout(region.width, region.height, top, left, right, mode, scale)
+            bottom = max(look.clear_of(rects, look.pills(window, area, region, state["mirror"]), scale),
+                         library_overlay_ghost.shelf_top(area, region))   # Above the shelf or a bottom header too.
+            if bottom:   # Over the shelf's pills: laid out again above them.
+                rects = look.layout(region.width, region.height, top, left, right, mode, scale, bottom) or rects
+            rects = fab_overlay.adjust(rects, state, scale) if rects else rects
+            state["rects"], state["blocked"] = rects, library_overlay_ghost.blocker(   # A card or shelf over the panel.
+                window, area, region, (rects or {}).get("panel"), state["mirror"])
+            if rects is None:
+                library_overlay_ghost.draw(_drag, window, area, region, state, scale)   # No panel here: its ghost still.
+                return
+            paint = state["paint"] = look.Painter(scale)   # Its shapes: what preview_preparing avoids.
+            gpu.state.blend_set('ALPHA')
+            count = None
+            pending = state.get("progress")
+            notice = state.get("notice")
+            status = pending if pending else (1.0, notice[0]) \
+                if notice and time.monotonic() - notice[1] < NOTICE_SECONDS else None
+            if mode is not None:
+                if state.get("source") == "fab":
+                    fab_overlay.draw_panel(paint, state, rects)
+                else:
+                    library, found, total = results(state)
+                    state["shown"] = [item["id"] for item in found]
+                    count = total
+                    if state.get("source") == "all" and status is None:
+                        status = fab_overlay.all_status()
+                    look.draw_panel(paint, state, rects, library, found, total, status)
+                    if state.get("source") == "all" and not found and status is not None and rects.get("grid"):
+                        fab_overlay.cover_with_spinner(paint, rects["grid"], status[1])   # Not "No matches" while Fab works.
+                fab_overlay.sources(paint, state, rects)
+            look.draw_pill(paint, state, rects["pill"], state["focused"], count)
+            if status and "footer" not in rects:
+                look.draw_progress(paint, look.progress_rect(rects["pill"], scale), *status)
+            library_overlay_ghost.draw(_drag, window, area, region, state, scale)   # Its licence whole: a drop adds it.
+            draws += 1   # Its controls as C's consent regions (grant_guard: the Fab Connect click's ticket), mirrored as drawn.
+            grant_guard.canvas_regions(window, region, "library:%d" % area.session_uid, state["hits"], 1,
+                                       state["mirror"] is not None, "library.")
+            _ensure_input(window)
     except Exception as error:   # A failed overlay never breaks the view's own drawing.
         last_error = str(error)
         print("Angelo Library overlay draw:", error)

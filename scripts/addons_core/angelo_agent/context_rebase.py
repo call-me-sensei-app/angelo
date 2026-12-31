@@ -244,18 +244,18 @@ def handoff_start(messages):
     return next((index for index in range(len(messages) - 1, -1, -1) if person_request_start(messages[index])), 0)
 
 
-def seed(messages, previews=()):
-    """The explicit part of a rebased context's first message.
-
-    ``messages`` is the host transcript; ``previews`` are the chat's retained
-    preview descriptors (``Controller.native_previews``).
-    """
-    from .request_rows import person_request
+def seed(messages, previews=(), *, handoff=None):
+    """The explicit part of a rebased context's first message (audience-filtered, preserves inherited context)."""
+    from . import row_audience
+    from .request_rows import person_request, persons_text
     requests, used, omitted = [], 0, 0
     for message in reversed(messages):
-        if not person_request(message):   # The person's requests: never one Angelo made (break-it EVENT M-3).
+        if (not person_request(message) or row_audience.model_hidden(message)
+                or message.get("withdrawn") is True or message.get("superseded") is True):
             continue
-        text = str(message.get("text", ""))
+        text = str(persons_text(message) or "")
+        if not text:
+            continue
         if len(text) > MAX_REQUEST_CHARS:
             text = text[:MAX_REQUEST_CHARS - 1] + "…"
         if used + len(text) > MAX_REQUESTS_CHARS:
@@ -263,9 +263,21 @@ def seed(messages, previews=()):
             continue
         requests.append(text)
         used += len(text)
-    reply = next((str(m.get("text", "")) for m in reversed(messages) if m.get("role") == "assistant" and m.get("text")), "")
+    reply = next((str(m.get("text", "")) for m in reversed(messages)
+                  if m.get("role") == "assistant" and m.get("text")
+                  and not row_audience.model_hidden(m) and m.get("withdrawn") is not True), "")
     payload = {"user_requests_newest_first": requests, "older_requests_omitted": omitted,
                "last_assistant_reply": reply[:MAX_REPLY_CHARS],
                "open_previews": [{"preview_id": preview.get("preview_id"), "summary": str(preview.get("summary", ""))[:300]}
                                  for preview in list(previews)[:MAX_PREVIEWS]]}
-    return HEADER + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    extra_header = ""
+    if isinstance(handoff, dict) and isinstance(handoff.get("summary"), dict):
+        from . import session_inherit_payload
+        clean_summary = session_inherit_payload.sanitize_summary(None, handoff["summary"])
+        if isinstance(clean_summary, dict) and not handoff.get("inspection_required"):
+            clean_summary.pop("interrupted_turn", None)
+        if clean_summary:
+            payload["inherited_context"] = clean_summary
+            if clean_summary.get("ambiguous_clauses_omitted") is True:
+                extra_header = session_inherit_payload.AMBIGUOUS_CONSTRAINT_GUIDANCE + "\n"
+    return HEADER + extra_header + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))

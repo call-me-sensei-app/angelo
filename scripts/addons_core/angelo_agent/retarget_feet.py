@@ -51,7 +51,7 @@ def clip_contact_runs(clip_meta, joint_name, frame_list):
     total = int(clip_meta.get("frames") or 0)
     clip_fps = float(clip_meta.get("fps") or 30.0)
     scene_fps = float(clip_meta.get("scene_fps") or clip_fps)
-    start = float(clip_meta.get("start") or 1.0)
+    start = float(clip_meta["start"]) if clip_meta.get("start") is not None else 1.0
     if total <= 0 or clip_fps <= 0.0 or scene_fps <= 0.0:
         return None
     active = set()
@@ -155,7 +155,7 @@ def _ramp_shifts(shifts, frame_list, ramp):
 
 
 def _toe_shifts(at, target, end, toes, removed, ankle_runs, toe_runs, shifts, ankle_rest_z, toe_rest_z,
-                lock_z=True):
+                lock_z=True, surface=None, s_floor=0.0, preserve_elevation=False):
     """Compute world-space 3D shifts for toe-only contact sub-stretches; mutates ``shifts``, returns stretch count."""
     bones = target.data.bones
     t_world = target.matrix_world
@@ -167,6 +167,15 @@ def _toe_shifts(at, target, end, toes, removed, ankle_runs, toe_runs, shifts, an
             continue
         raw_ball = {f: t_world @ (at[f] @ offset) + removed[f] for f in run}
         adj_ball = {f: raw_ball[f] + shifts.get(f, Vector()) for f in run}
+        run_surf_z = None
+        if surface is not None and run:
+            mid_ball = sum((raw_ball[f] for f in run), Vector()) / len(run)
+            try:
+                hit = surface((mid_ball.x, mid_ball.y, mid_ball.z), (0.0, 0.0, 1.0), 0.45)
+                if hit is not None:
+                    run_surf_z = float(hit[0][2])
+            except Exception:
+                run_surf_z = None
         i = 0
         while i < len(run):
             if run[i] in held_frames:
@@ -194,7 +203,14 @@ def _toe_shifts(at, target, end, toes, removed, ankle_runs, toe_runs, shifts, an
                 if lock_z:
                     z_toe = (t_world @ (at[f] @ offset)).z
                     z_ankle = (t_world @ at[f].translation).z
-                    dz = max(toe_rest_z - z_toe, ankle_rest_z - z_ankle)
+                    if run_surf_z is not None:
+                        t_z = run_surf_z + (toe_rest_z - s_floor)
+                        a_z = run_surf_z + (ankle_rest_z - s_floor)
+                        dz = max(t_z - z_toe, a_z - z_ankle)
+                    elif preserve_elevation:
+                        dz = anchor.z - raw_ball[f].z
+                    else:
+                        dz = max(toe_rest_z - z_toe, ankle_rest_z - z_ankle)
                 else:
                     dz = 0.0
                 shifts[f] = Vector((anchor.x - raw_ball[f].x, anchor.y - raw_ball[f].y, dz))
@@ -218,17 +234,20 @@ def _smooth_drops(raw_drop, frame_list, max_drop, ramp):
 
 
 def plant_steps(foot_at, s_roles, s_height, s_floor, frame_list, feet, controls, effector_at, removed, target,
-                t_roles=None, clip_contacts=None, fps=None, s_joint=None, hip_at=None, hips_drop=None, surface=None):
-    """Hold each foot effector at one world-floor place (XY and vertical clearance) per source contact stretch with
-    smoothstep boundary ramping, then hold toe-only stretches anchored to hand-offs; optionally populates ``hips_drop``
-    ({frame: meters}) when hips sit above reachable leg length for planted feet. Returns stretches planted (steps)."""
+                t_roles=None, clip_contacts=None, fps=None, s_joint=None, hip_at=None, hips_drop=None, surface=None,
+                preserve_elevation=False):
+    """Hold each foot effector at one world-floor or terrain place (XY and vertical clearance) per source contact
+    stretch with smoothstep boundary ramping, then hold toe-only stretches anchored to hand-offs; optionally populates
+    ``hips_drop`` ({frame: meters}) when hips sit above reachable leg length for planted feet. Returns stretches planted."""
     t_world = target.matrix_world
     t_inv3 = t_world.inverted().to_3x3()
     bones = target.data.bones
     rate = float(fps) if fps and fps > 0.0 else 30.0
     ramp = max(2, min(6, int(round(RAMP_SECONDS * rate))))
-    zs = [(t_world @ b.head_local).z for b in bones if b.use_deform] or [(t_world @ b.head_local).z for b in bones]
+    deform_bones = [b for b in bones if b.use_deform] or list(bones)
+    zs = [z for b in deform_bones for z in ((t_world @ b.head_local).z, (t_world @ b.tail_local).z)]
     t_height = max(max(zs) - min(zs), 1e-6) if zs else 1.7
+    t_floor_z = min(zs) if zs else 0.0
     planted = 0
     raw_drop = {}
     for limb in controls:
@@ -247,7 +266,17 @@ def plant_steps(foot_at, s_roles, s_height, s_floor, frame_list, feet, controls,
         has_toes = bool(toes and (side + "Toes") in s_roles and toes in bones)
         ankle_rest_z = (t_world @ bones[end].head_local).z
         toe_rest_z = (t_world @ bones[toes].head_local).z if has_toes else ankle_rest_z
+        ankle_clearance = ankle_rest_z - t_floor_z
+        toe_clearance = toe_rest_z - t_floor_z
         offset = bones[end].matrix_local.inverted() @ bones[toes].head_local if has_toes else None
+
+        # Auto-preserve multi-elevation authored stair/platform runs even when surface hits miss analytic platforms
+        multi_elev = bool(preserve_elevation)
+        if not multi_elev and len(ankle_runs) >= 2:
+            run_zs = [sum((t_world @ at[f].translation).z for f in r) / len(r) for r in ankle_runs]
+            if (max(run_zs) - min(run_zs)) > 0.08:
+                multi_elev = True
+
         shifts = {}
         for run in ankle_runs:
             at_w = {f: t_world @ at[f].translation + removed[f] for f in run}
@@ -263,11 +292,19 @@ def plant_steps(foot_at, s_roles, s_height, s_floor, frame_list, feet, controls,
             for f in run:
                 if has_model_contacts or surf_z is not None:
                     z_ankle = (t_world @ at[f].translation).z
-                    target_z = (surf_z + (ankle_rest_z - s_floor)) if surf_z is not None else ankle_rest_z
+                    if surf_z is not None:
+                        target_z = surf_z + ankle_clearance
+                        toe_floor_z = surf_z + toe_clearance
+                    elif multi_elev:
+                        target_z = held_w.z
+                        toe_floor_z = held_w.z - (ankle_rest_z - toe_rest_z)
+                    else:
+                        target_z = ankle_rest_z
+                        toe_floor_z = toe_rest_z
                     dz = target_z - z_ankle
                     if has_toes:
                         z_toe = (t_world @ (at[f] @ offset)).z
-                        dz = max(dz, toe_rest_z - z_toe)
+                        dz = max(dz, toe_floor_z - z_toe)
                 else:
                     dz = 0.0
                 shifts[f] = Vector((held_w.x - at_w[f].x, held_w.y - at_w[f].y, dz))
@@ -280,8 +317,11 @@ def plant_steps(foot_at, s_roles, s_height, s_floor, frame_list, feet, controls,
             toe_labelled = toe_runs is not None
             if toe_runs is None:
                 toe_runs = contacts(foot_at[s_toes], s_height, s_floor, frame_list, fps=rate, rest_z=s_toes_rest_z)
-            planted += _toe_shifts(at, target, end, toes, removed, ankle_runs, toe_runs, shifts,
-                                   ankle_rest_z, toe_rest_z, lock_z=has_model_contacts or toe_labelled)
+            planted += _toe_shifts(
+                at, target, end, toes, removed, ankle_runs, toe_runs, shifts,
+                ankle_rest_z, toe_rest_z, lock_z=has_model_contacts or toe_labelled,
+                surface=surface, s_floor=t_floor_z, preserve_elevation=multi_elev,
+            )
             yield
         ramped = _ramp_shifts(shifts, frame_list, ramp)
         for f, delta_w in ramped.items():

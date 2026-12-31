@@ -417,6 +417,102 @@ class WhiteNoiseTextureNode : public ShaderNode {
   NODE_SOCKET_API(float, w)
 };
 
+class AngeloSolidTextureNode : public TextureNode {
+ public:
+  SHADER_NODE_CLASS(AngeloSolidTextureNode)
+
+  NODE_SOCKET_API(int, matter)
+  NODE_SOCKET_API(int, face_mode)
+  NODE_SOCKET_API(float3, vector)
+  NODE_SOCKET_API(float3, normal)
+  NODE_SOCKET_API(float3, tint)
+  NODE_SOCKET_API(float3, half_size)
+  NODE_SOCKET_API(float, scale)
+  NODE_SOCKET_API(float, seed)
+  NODE_SOCKET_API(float, burn)
+  NODE_SOCKET_API(float, wet)
+  NODE_SOCKET_API(float, wear)
+  NODE_SOCKET_API(float, min_footprint)
+};
+
+class AngeloEarthTextureNode : public TextureNode {
+ public:
+  SHADER_NODE_CLASS(AngeloEarthTextureNode)
+
+  NODE_SOCKET_API(int, earth_type)
+  NODE_SOCKET_API(float3, vector)
+  NODE_SOCKET_API(float3, normal)
+  NODE_SOCKET_API(float, scale)
+  NODE_SOCKET_API(float, depth)
+  NODE_SOCKET_API(float, loose)
+  NODE_SOCKET_API(float, saturation)
+  NODE_SOCKET_API(float, water_film)
+  NODE_SOCKET_API(float, wear)
+  NODE_SOCKET_API(float, cover)
+  NODE_SOCKET_API(float, min_footprint)
+};
+
+class AngeloSnowTextureNode : public TextureNode {
+ public:
+  SHADER_NODE_CLASS(AngeloSnowTextureNode)
+
+  NODE_SOCKET_API(int, snow_preset)
+  NODE_SOCKET_API(float3, vector)
+  NODE_SOCKET_API(float3, normal)
+  NODE_SOCKET_API(float3, under_color)
+  NODE_SOCKET_API(float, scale)
+  NODE_SOCKET_API(float, density)
+  NODE_SOCKET_API(float, grain_size)
+  NODE_SOCKET_API(float, broken)
+  NODE_SOCKET_API(float, groomed)
+  NODE_SOCKET_API(float, wind)
+  NODE_SOCKET_API(float, wind_angle)
+  NODE_SOCKET_API(float, wetness)
+  NODE_SOCKET_API(float, thickness)
+  NODE_SOCKET_API(float, glint_scale)
+  NODE_SOCKET_API(float, min_footprint)
+};
+
+class AngeloClothTextureNode : public TextureNode {
+ public:
+  SHADER_NODE_CLASS(AngeloClothTextureNode)
+
+  NODE_SOCKET_API(int, cloth_family)
+  NODE_SOCKET_API(int, cloth_preset)
+  NODE_SOCKET_API(float3, vector)
+  NODE_SOCKET_API(float3, normal)
+  NODE_SOCKET_API(float3, tint)
+  NODE_SOCKET_API(float, tint_strength)
+  NODE_SOCKET_API(float, scale)
+  NODE_SOCKET_API(float, seed)
+  NODE_SOCKET_API(float, width)
+  NODE_SOCKET_API(float, wear)
+  NODE_SOCKET_API(float, rip)
+  NODE_SOCKET_API(float, min_footprint)
+};
+
+class AngeloScratchesTextureNode : public TextureNode {
+ public:
+  SHADER_NODE_CLASS(AngeloScratchesTextureNode)
+
+  NODE_SOCKET_API(int, pattern)
+  NODE_SOCKET_API(float3, vector)
+  NODE_SOCKET_API(float3, normal)
+  NODE_SOCKET_API(float3, reference_tangent)
+  NODE_SOCKET_API(float, scale)
+  NODE_SOCKET_API(float, density)
+  NODE_SOCKET_API(float, width)
+  NODE_SOCKET_API(float, length)
+  NODE_SOCKET_API(float, direction)
+  NODE_SOCKET_API(float, spread)
+  NODE_SOCKET_API(float, curvature)
+  NODE_SOCKET_API(float, roughness)
+  NODE_SOCKET_API(float, anisotropy)
+  NODE_SOCKET_API(float, relief)
+  NODE_SOCKET_API(float, seed)
+  NODE_SOCKET_API(float, min_footprint)
+};
+
 class MappingNode : public ShaderNode {
  public:
   SHADER_NODE_CLASS(MappingNode)
@@ -1249,7 +1345,8 @@ class InvertNode : public ShaderNode {
 
   bool is_linear_operation() override
   {
-    return true;
+    /* Product of Fac and Color when both vary. */
+    return input("Fac")->link == nullptr || input("Color")->link == nullptr;
   }
 };
 
@@ -1322,7 +1419,7 @@ class CombineColorNode : public ShaderNode {
   void constant_fold(const ConstantFolder &folder) override;
   bool is_linear_operation() override
   {
-    return true;
+    return color_type == NODE_COMBSEP_COLOR_RGB;
   }
 
   NODE_SOCKET_API(NodeCombSepColorType, color_type)
@@ -1374,7 +1471,7 @@ class SeparateColorNode : public ShaderNode {
   void constant_fold(const ConstantFolder &folder) override;
   bool is_linear_operation() override
   {
-    return true;
+    return color_type == NODE_COMBSEP_COLOR_RGB;
   }
 
   NODE_SOCKET_API(NodeCombSepColorType, color_type)
@@ -1733,6 +1830,29 @@ class SetNormalNode : public ShaderNode {
   ShaderNodeType shader_node_type() const override
   {
     return NODE_CLOSURE_SET_NORMAL;
+  }
+};
+
+/* Internal SVM-only fused 3-tap 3D Euclidean Voronoi F1 node for bump mapping. */
+class Voronoi3TapNode : public ShaderNode {
+ public:
+  SHADER_NODE_CLASS(Voronoi3TapNode)
+
+  NODE_SOCKET_API(float, scale)
+  NODE_SOCKET_API(float, randomness)
+  NODE_SOCKET_API(bool, use_normalize)
+  NODE_SOCKET_API(float3, vector_center)
+  NODE_SOCKET_API(float3, vector_x)
+  NODE_SOCKET_API(float3, vector_y)
+
+  ShaderNodeType shader_node_type() const override
+  {
+    return NODE_TEX_VORONOI_3TAP;
+  }
+
+  bool equals(const ShaderNode & /*other*/) override
+  {
+    return false;
   }
 };
 

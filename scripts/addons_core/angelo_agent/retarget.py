@@ -146,14 +146,15 @@ def _priced(target, posed, frame_count, probing, evaluation, kept):
 
 
 def retarget(source, target, root_motion='KEEP', limbs='FK', plant_feet=False, frame_list=None, limits=True,
-             limits_from=None):
+             limits_from=None, surface=None, preserve_elevation=False, world_space=False):
     """Returns a receipt: {"action", "paired", "unpaired", "planted", "notes", and the twist read-back's keys
     (``_retarget_steps``)}. ``limits_from``: the armature whose twist ranges apply (default the target; a plain copy of
     a control rig takes the person's rig's, bone for bone). ``frame_list`` bakes only those times
     (scene frames, fractional ones as subframes) instead of the source action's whole range: a caller that reads a few
     poses reads each at a key, exactly what the source holds there (motion_poses)."""
     from .motion_steps import drain
-    return drain(retarget_steps(source, target, root_motion, limbs, plant_feet, frame_list, limits, limits_from))
+    return drain(retarget_steps(source, target, root_motion, limbs, plant_feet, frame_list, limits, limits_from,
+                                surface=surface, preserve_elevation=preserve_elevation, world_space=world_space))
 
 
 def _upright(m):
@@ -168,7 +169,7 @@ def _upright(m):
 
 
 def retarget_steps(source, target, root_motion='KEEP', limbs='FK', plant_feet=False, frame_list=None, limits=True,
-                   limits_from=None):
+                   limits_from=None, surface=None, preserve_elevation=False, world_space=False):
     """``retarget`` as steps (motion_steps): yields after each frame and while keys are written. A source only its
     action moves (rig_pose_write.PlainPoses.plain: a generated motion's source) is read from its curves; any other is
     evaluated frame by frame, and what it is compared with (its facing, its rest in the world, where its hips start) is
@@ -181,20 +182,23 @@ def retarget_steps(source, target, root_motion='KEEP', limbs='FK', plant_feet=Fa
     action = animation.action if animation is not None else None
     if source is target or action is None or rig_pose_write.PlainPoses.plain(source):
         return (yield from _retarget_steps(source, target, root_motion, limbs, plant_feet, frame_list,
-                                                  limits, limits_from))
+                                           limits, limits_from, surface=surface,
+                                           preserve_elevation=preserve_elevation, world_space=world_space))
     scene = bpy.context.scene
     kept = (scene.frame_current, scene.frame_subframe)
     first = frame_list[0] if frame_list else float(frames(action)[0])
     scene.frame_set(int(math.floor(first)), subframe=first - math.floor(first))
     try:
         return (yield from _retarget_steps(source, target, root_motion, limbs, plant_feet, frame_list,
-                                                  limits, limits_from))
+                                           limits, limits_from, surface=surface,
+                                           preserve_elevation=preserve_elevation, world_space=world_space))
     finally:
-        if not timer_jobs.leaving():   # A load or quit frees the scene with the file: touch nothing then.
+        if not timer_jobs.leaving():   # A load or quit frees this with the file: touch nothing then.
             scene.frame_set(kept[0], subframe=kept[1])
 
 
-def _retarget_steps(source, target, root_motion, limbs, plant_feet, frame_list, limits=True, limits_from=None):
+def _retarget_steps(source, target, root_motion, limbs, plant_feet, frame_list, limits=True, limits_from=None,
+                    surface=None, preserve_elevation=False, world_space=False):
     """Returns a receipt: {"action", "paired", "unpaired", "planted", "notes", "twist_held" (roles the request was held
     for), "twist_left" (paired roles the evaluated rig turns past a range on the frames read back after everything
     was keyed, "twist_checked"; "twist_left_degrees": {bone: the most degrees past}; a role no control moves is
@@ -346,8 +350,15 @@ def _retarget_steps(source, target, root_motion, limbs, plant_feet, frame_list, 
             for name in s_feet:
                 foot_at[name][frame] = s_matrix @ s_pose[name].translation
             desired = {}
-            raw_travel = face @ ((s_matrix @ s_pose[s_hips].translation) - s_hips_rest)
-            travel = Vector((raw_travel.x * scale, raw_travel.y * scale, raw_travel.z * z_scale))
+            s_hips_w = s_matrix @ s_pose[s_hips].translation
+            if world_space:
+                # World-space traversal mode: preserve exact Blender world XY/Z marks & world heading regardless of
+                # target armature's object location, Z rotation, or height scale (no double-offset or stair scaling!)
+                goal_z = (s_hips_w.z - s_hips_rest.z) + (t_hips_rest.z - t_floor) + s_floor
+                travel = Vector((s_hips_w.x - t_hips_rest.x, s_hips_w.y - t_hips_rest.y, goal_z - t_hips_rest.z))
+            else:
+                raw_travel = face @ (s_hips_w - s_hips_rest)
+                travel = Vector((raw_travel.x * scale, raw_travel.y * scale, raw_travel.z * z_scale))
             horizontal = Vector((travel.x, travel.y, 0.0))
             if root_motion in ('IN_PLACE', 'ROOT'):
                 travel -= horizontal
@@ -357,7 +368,10 @@ def _retarget_steps(source, target, root_motion, limbs, plant_feet, frame_list, 
             for role, s_name, t_name in pairs:
                 s_rest_inv, t_rest_turned = align[role]
                 s_pose_rot = _upright(s_world @ s_pose[s_name].to_3x3())
-                world_rot = face @ s_pose_rot @ s_rest_inv @ face.inverted() @ t_rest_turned
+                if world_space:
+                    world_rot = s_pose_rot @ s_rest_inv @ face.inverted() @ t_rest_turned
+                else:
+                    world_rot = face @ s_pose_rot @ s_rest_inv @ face.inverted() @ t_rest_turned
                 # The bone turned so it shows ``world_rot``'s direction through the object's scale; a rotation
                 # (``_upright``), so the unapplied scale stays on the object, never in a bone's matrix, where it
                 # scaled every child (2.2.0 v6 review M2). Uniform scale: the object's rotation alone, inverted.
@@ -407,7 +421,7 @@ def _retarget_steps(source, target, root_motion, limbs, plant_feet, frame_list, 
         planted = (yield from _plant_steps(
             foot_at, s_roles, s_height, s_floor, frame_list, feet, controls, effector_at, removed, target, t_roles,
             clip_contacts=retarget_feet.read_clip_contacts(source), fps=fps, s_joint=s_joint, hip_at=hip_at,
-            hips_drop=hips_drop)) if plant_feet else 0
+            hips_drop=hips_drop, surface=surface, preserve_elevation=preserve_elevation)) if plant_feet else 0
         if hips_drop:
             yield from retarget_feet.apply_hips_drop_steps(
                 target, hips_drop, hips_pose, hips_bone, hips_parent, t_hips, t_inv, drive, anchors_at,

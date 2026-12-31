@@ -1,12 +1,31 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Native VRM 1.0 Importer, Real-Time SpringBone Verlet Solver & VTuber Sandbox (v3.2.0)."""
+"""Native VRM 1.0 / 0.x Importer, Unified SpringBone Verlet Sandbox & VTuber Preview."""
 
+import json
 import math
+import os
 from pathlib import Path
 import time
 
-from . import face_audio_lipsync as lipsync, gltf_morph, grant_guard, vrm_glb
+from . import face_audio_lipsync as lipsync, gltf_morph, grant_guard, vrm_coords, vrm_glb
+from .vrm_math import compute_world_matrices
+from .vrm_spec import (
+    EXPRESSION_OVERRIDE_TYPES,
+    VRM0_LICENSE_NAMES,
+    VRM0_TO_FIRST_PERSON,
+    VRM0_TO_LOOKAT,
+    VRM0_TO_VRM1_AVATAR_PERMISSION,
+    VRM0_TO_VRM1_COMMERCIAL,
+    VRM1_AVATAR_PERMISSIONS,
+    VRM1_COMMERCIAL_USAGE,
+    VRM1_CREDIT_NOTATION,
+    VRM1_EXPRESSION_PRESETS,
+    VRM1_MODIFICATION,
+    parse_vrm0_mtoon_material,
+    parse_vrm1_mtoon_material,
+    vrm0_to_vrm1_bone_name,
+)
 from .vrm_spring_solver import SpringBoneWorld, SpringCollider, SpringJoint, _quat_from_two_vecs, _v_norm  # noqa: F401
 
 try:
@@ -20,66 +39,129 @@ except ImportError:
     Euler = Quaternion = Vector = None
 
 
-class _DummyOp:
-    pass
-
-
-class _DummyProps:
-    def __getattr__(self, _name):
-        return lambda *a, **k: None
-
-
-_Operator = bpy.types.Operator if bpy is not None else _DummyOp
-_Props = bpy.props if bpy is not None else _DummyProps()
-
-
 def parse_vrm_metadata(glb_bytes):
-    """Parse VRM 1.0 (``VRMC_vrm`` / ``VRMC_springBone`` / ``VRMC_materials_mtoon``) or VRM 0.x JSON."""
+    """Strictly parse VRM 1.0 (``VRMC_vrm``) or VRM 0.x (``VRM``) GLB metadata into canonical VRM 1.0 space."""
     doc, _bin_chunk = vrm_glb.parse_glb(glb_bytes)
     exts = doc.get("extensions") or {}
     nodes = doc.get("nodes") or []
     meshes = doc.get("meshes") or []
     materials = doc.get("materials") or []
+    samplers = doc.get("samplers") or []
+    textures = doc.get("textures") or []
+    world_mats, _parent_of = compute_world_matrices(doc)
 
     def _node_name(idx):
-        if isinstance(idx, int) and 0 <= idx < len(nodes):
+        if isinstance(idx, int) and not isinstance(idx, bool) and 0 <= idx < len(nodes):
             return str(nodes[idx].get("name") or f"Node_{idx}")
         return ""
+
+    def _sampler_for_tex(ti):
+        if isinstance(ti, int) and 0 <= ti < len(textures):
+            si = textures[ti].get("sampler")
+            if isinstance(si, int) and 0 <= si < len(samplers):
+                return dict(samplers[si])
+        return None
+
+    def _attach_tex_samplers(parsed_mt):
+        if not isinstance(parsed_mt, dict):
+            return parsed_mt
+        tmap = parsed_mt.get("textures") or {}
+        s_out = {}
+        for k, ti in tmap.items():
+            smp = _sampler_for_tex(ti)
+            if smp:
+                s_out[k] = smp
+        if s_out:
+            parsed_mt["texture_samplers"] = s_out
+        return parsed_mt
 
     if "VRMC_vrm" in exts:
         vrm1 = exts["VRMC_vrm"] or {}
         meta = dict(vrm1.get("meta") or {})
         hum_raw = (vrm1.get("humanoid") or {}).get("humanBones") or {}
         humanoid = {str(k): _node_name(v.get("node")) for k, v in hum_raw.items() if isinstance(v, dict)}
+
         exprs = {}
         preset_map = (vrm1.get("expressions") or {}).get("preset") or {}
         custom_map = (vrm1.get("expressions") or {}).get("custom") or {}
-        for ename, edef in (*preset_map.items(), *custom_map.items()):
-            binds = []
-            for b in (edef or {}).get("morphTargetBinds") or ():
-                ni = b.get("node")
-                mi = nodes[ni].get("mesh") if isinstance(ni, int) and 0 <= ni < len(nodes) else None
+        for is_custom, group in ((False, preset_map), (True, custom_map)):
+            for ename, edef in group.items():
+                edef = edef or {}
+                binds = []
+                for b in edef.get("morphTargetBinds") or ():
+                    ni = b.get("node")
+                    mi = nodes[ni].get("mesh") if isinstance(ni, int) and 0 <= ni < len(nodes) else None
+                    mname = _node_name(ni)
+                    t_names = ((meshes[mi].get("extras") or {}).get("targetNames") or []) if isinstance(mi, int) and 0 <= mi < len(meshes) else []
+                    bi = int(b.get("index", 0))
+                    sk = str(t_names[bi]) if 0 <= bi < len(t_names) else f"Key_{bi}"
+                    binds.append({"mesh": mname, "node_index": ni, "shape_key": sk, "weight": float(b.get("weight", 1.0))})
+                mat_binds = []
+                for mb in edef.get("materialColorBinds") or ():
+                    if isinstance(mb, dict):
+                        mi = mb.get("material")
+                        m_name = str(materials[mi].get("name") or f"Material_{mi}") if isinstance(mi, int) and 0 <= mi < len(materials) else ""
+                        mat_binds.append({
+                            "material": m_name,
+                            "material_index": mi,
+                            "type": str(mb.get("type") or "color"),
+                            "targetValue": list(mb.get("targetValue") or [1.0, 1.0, 1.0, 1.0]),
+                        })
+                tex_binds = []
+                for tb in edef.get("textureTransformBinds") or ():
+                    if isinstance(tb, dict):
+                        mi = tb.get("material")
+                        m_name = str(materials[mi].get("name") or f"Material_{mi}") if isinstance(mi, int) and 0 <= mi < len(materials) else ""
+                        tex_binds.append({
+                            "material": m_name,
+                            "material_index": mi,
+                            "scale": list(tb.get("scale") or [1.0, 1.0]),
+                            "offset": list(tb.get("offset") or [0.0, 0.0]),
+                        })
+                ov_b = str(edef.get("overrideBlink") or "none")
+                ov_l = str(edef.get("overrideLookAt") or "none")
+                ov_m = str(edef.get("overrideMouth") or "none")
+                exprs[str(ename)] = {
+                    "is_custom": is_custom or (str(ename) not in VRM1_EXPRESSION_PRESETS),
+                    "is_binary": bool(edef.get("isBinary", False)),
+                    "override_blink": ov_b if ov_b in EXPRESSION_OVERRIDE_TYPES else "none",
+                    "override_look_at": ov_l if ov_l in EXPRESSION_OVERRIDE_TYPES else "none",
+                    "override_mouth": ov_m if ov_m in EXPRESSION_OVERRIDE_TYPES else "none",
+                    "binds": binds,
+                    **({"material_color_binds": mat_binds} if mat_binds else {}),
+                    **({"texture_transform_binds": tex_binds} if tex_binds else {}),
+                }
+
+        fp_meshes = []
+        for ann in ((vrm1.get("firstPerson") or {}).get("meshAnnotations") or ()):
+            if isinstance(ann, dict):
+                ni = ann.get("node")
                 mname = _node_name(ni)
-                t_names = ((meshes[mi].get("extras") or {}).get("targetNames") or []) if isinstance(mi, int) and 0 <= mi < len(meshes) else []
-                bi = int(b.get("index", 0))
-                sk = str(t_names[bi]) if 0 <= bi < len(t_names) else f"Key_{bi}"
-                binds.append({"mesh": mname, "shape_key": sk, "weight": float(b.get("weight", 1.0))})
-            exprs[str(ename)] = {"is_binary": bool((edef or {}).get("isBinary", False)), "binds": binds}
+                atype = str(ann.get("type") or "auto")
+                if mname:
+                    fp_meshes.append({"mesh": mname, "node_index": ni, "annotation": atype})
+
         sb_ext = exts.get("VRMC_springBone") or {}
         colliders = []
-        for c in sb_ext.get("colliders") or ():
+        extended_colliders = []
+        for ci, c in enumerate(sb_ext.get("colliders") or ()):
+            ni = c.get("node")
+            bname = _node_name(ni)
             sh = c.get("shape") or {}
+            ext_col = (c.get("extensions") or {}).get("VRMC_springBone_extended_collider")
+            if isinstance(ext_col, dict):
+                extended_colliders.append({"index": ci, "bone": bname, "extension": ext_col})
             if "capsule" in sh:
                 cap = sh["capsule"]
-                colliders.append({"bone": _node_name(c.get("node")), "shape": "capsule",
-                                  "offset": list(cap.get("offset") or [0.0, 0.0, 0.0]),
-                                  "tail": list(cap.get("tail") or [0.0, 0.1, 0.0]),
-                                  "radius": float(cap.get("radius", 0.05))})
+                off = vrm_coords.gltf_node_local_to_vrm1(cap.get("offset") or [0.0, 0.0, 0.0], ni, world_mats, is_vrm0=False)
+                tail = vrm_coords.gltf_node_local_to_vrm1(cap.get("tail") or [0.0, 0.1, 0.0], ni, world_mats, is_vrm0=False)
+                colliders.append({"bone": bname, "shape": "capsule", "offset": off, "tail": tail, "radius": float(cap.get("radius", 0.05))})
             elif "sphere" in sh:
                 sph = sh["sphere"]
-                colliders.append({"bone": _node_name(c.get("node")), "shape": "sphere",
-                                  "offset": list(sph.get("offset") or [0.0, 0.0, 0.0]),
-                                  "tail": [0.0, 0.0, 0.0], "radius": float(sph.get("radius", 0.05))})
+                off = vrm_coords.gltf_node_local_to_vrm1(sph.get("offset") or [0.0, 0.0, 0.0], ni, world_mats, is_vrm0=False)
+                colliders.append({"bone": bname, "shape": "sphere", "offset": off, "tail": [0.0, 0.0, 0.0], "radius": float(sph.get("radius", 0.05))})
+            else:
+                colliders.append({"bone": bname, "shape": "sphere", "offset": [0.0, 0.0, 0.0], "tail": [0.0, 0.0, 0.0], "radius": 0.05})
         col_groups = [{"name": str(g.get("name") or f"Group_{i}"), "colliders": list(g.get("colliders") or ())}
                       for i, g in enumerate(sb_ext.get("colliderGroups") or ())]
         springs = []
@@ -92,28 +174,83 @@ def parse_vrm_metadata(glb_bytes):
             } for j in s.get("joints") or ()]
             springs.append({"name": str(s.get("name") or "Spring"), "center_bone": _node_name(s.get("center")),
                             "joints": joints, "collider_groups": list(s.get("colliderGroups") or ())})
-        mtoons = {str(m.get("name") or ""): dict((m.get("extensions") or {})["VRMC_materials_mtoon"])
-                  for m in materials if (m.get("extensions") or {}).get("VRMC_materials_mtoon")}
+
+        node_constraints = []
+        for ni, nd in enumerate(nodes):
+            nc = (nd.get("extensions") or {}).get("VRMC_node_constraint")
+            if not isinstance(nc, dict):
+                continue
+            con = nc.get("constraint") or {}
+            for kind in ("roll", "aim", "rotation"):
+                if kind in con and isinstance(con[kind], dict):
+                    rec = con[kind]
+                    entry = {
+                        "node": _node_name(ni),
+                        "source": _node_name(rec.get("source")),
+                        "kind": kind,
+                        "weight": float(rec.get("weight", 1.0)),
+                    }
+                    if kind == "roll":
+                        entry["rollAxis"] = str(rec.get("rollAxis") or "Y")
+                    elif kind == "aim":
+                        entry["aimAxis"] = str(rec.get("aimAxis") or "PositiveZ")
+                    node_constraints.append(entry)
+                    break
+
+        mtoons = {}
+        mtoons_by_index = []
+        for mi, m in enumerate(materials):
+            parsed_mt = _attach_tex_samplers(parse_vrm1_mtoon_material(m))
+            mname = str(m.get("name") or f"Material_{mi}")
+            mtoons_by_index.append((mname, parsed_mt))
+            if parsed_mt is not None and mname not in mtoons:
+                mtoons[mname] = parsed_mt
+
         look_at_raw = vrm1.get("lookAt") or {}
+        head_ni = (hum_raw.get("head") or {}).get("node") if isinstance(hum_raw.get("head"), dict) else None
         look_at = {}
-        for jkey, akey in (
-            ("rangeMapHorizontalInner", "h_inner"),
-            ("rangeMapHorizontalOuter", "h_outer"),
-            ("rangeMapVerticalDown", "v_down"),
-            ("rangeMapVerticalUp", "v_up"),
+        if look_at_raw.get("type") in ("bone", "expression"):
+            look_at["type"] = look_at_raw["type"]
+        if isinstance(look_at_raw.get("offsetFromHeadBone"), (list, tuple)) and len(look_at_raw["offsetFromHeadBone"]) >= 3:
+            look_at["offset"] = vrm_coords.gltf_node_local_to_vrm1(
+                look_at_raw["offsetFromHeadBone"], head_ni, world_mats, is_vrm0=False,
+            )
+        for jkey, akey, in_key in (
+            ("rangeMapHorizontalInner", "h_inner", "h_inner_in"),
+            ("rangeMapHorizontalOuter", "h_outer", "h_outer_in"),
+            ("rangeMapVerticalDown", "v_down", "v_down_in"),
+            ("rangeMapVerticalUp", "v_up", "v_up_in"),
         ):
             rm = look_at_raw.get(jkey)
-            if isinstance(rm, dict) and rm.get("outputScale") is not None:
-                look_at[akey] = float(rm["outputScale"])
-        return {"spec_version": "1.0", "meta": meta, "humanoid": humanoid, "expressions": exprs,
-                "springs": springs, "colliders": colliders, "collider_groups": col_groups, "mtoon": mtoons,
-                "look_at": look_at}
+            if isinstance(rm, dict):
+                if rm.get("outputScale") is not None:
+                    look_at[akey] = float(rm["outputScale"])
+                if rm.get("inputMaxValue") is not None:
+                    look_at[in_key] = float(rm["inputMaxValue"])
+        return {
+            "spec_version": "1.0", "meta": meta, "humanoid": humanoid, "expressions": exprs,
+            "first_person_meshes": fp_meshes, "springs": springs, "colliders": colliders,
+            "collider_groups": col_groups, "extended_colliders": extended_colliders,
+            "node_constraints": node_constraints, "mtoon": mtoons, "mtoon_by_index": mtoons_by_index,
+            "look_at": look_at,
+        }
 
-    vrm0 = exts.get("VRM") or {}
+    if "VRM" not in exts:
+        raise ValueError("GLB file does not contain a VRMC_vrm (1.0) or VRM (0.x) extension.")
+
+    vrm0 = exts["VRM"] or {}
     hum_list = (vrm0.get("humanoid") or {}).get("humanBones") or []
-    humanoid = {str(h.get("bone")): _node_name(h.get("node")) for h in hum_list if h.get("bone")}
+    humanoid = {}
+    head_ni0 = None
+    for h in hum_list:
+        raw_b = h.get("bone")
+        if not raw_b:
+            continue
+        v1_b = vrm0_to_vrm1_bone_name(str(raw_b)) or str(raw_b)
+        humanoid[v1_b] = _node_name(h.get("node"))
+        if v1_b == "head":
+            head_ni0 = h.get("node")
 
-    # Map mesh index -> first node name referencing that mesh (for VRM 0.x blendShapeMaster binds)
     mesh_to_node = {}
     for ni, nd in enumerate(nodes):
         mi = nd.get("mesh")
@@ -152,11 +289,17 @@ def parse_vrm_metadata(glb_bytes):
             t_names = t_names or []
             bi = int(b.get("index", 0))
             sk = str(t_names[bi]) if 0 <= bi < len(t_names) else f"Key_{bi}"
+            # Per VRM 0.x spec & Blender VRM Add-on, blendShape bind weights are ALWAYS 0..100 percentages.
             raw_w = float(b.get("weight", 100.0))
-            wt = raw_w / 100.0 if raw_w > 1.0 else raw_w
-            binds.append({"mesh": mname, "shape_key": sk, "weight": max(0.0, min(1.0, wt))})
-        if binds:
-            exprs0[ename] = {"is_binary": bool(grp.get("isBinary", False)), "binds": binds}
+            wt = raw_w / 100.0
+            binds.append({"mesh": mname, "mesh_index": mi, "shape_key": sk, "weight": max(0.0, min(1.0, wt))})
+        if binds or ename == "neutral":
+            exprs0[ename] = {
+                "is_custom": ename not in VRM1_EXPRESSION_PRESETS,
+                "is_binary": bool(grp.get("isBinary", False)),
+                "override_blink": "none", "override_look_at": "none", "override_mouth": "none",
+                "binds": binds,
+            }
 
     def _vec3_vrm0(v, default):
         if isinstance(v, dict):
@@ -171,17 +314,20 @@ def parse_vrm_metadata(glb_bytes):
     for gi, cg in enumerate(sec.get("colliderGroups") or ()):
         if not isinstance(cg, dict):
             continue
-        bname = _node_name(cg.get("node"))
+        ni = cg.get("node")
+        bname = _node_name(ni)
         c_idxs = []
         for col in cg.get("colliders") or ():
             if not isinstance(col, dict):
                 continue
             c_idxs.append(len(colliders0))
+            raw_off = _vec3_vrm0(col.get("offset"), (0.0, 0.0, 0.0))
+            canon_off = vrm_coords.gltf_node_local_to_vrm1(raw_off, ni, world_mats, is_vrm0=True)
             colliders0.append({
                 "bone": bname,
                 "group": f"Group_{gi}",
                 "shape": "sphere",
-                "offset": _vec3_vrm0(col.get("offset"), (0.0, 0.0, 0.0)),
+                "offset": canon_off,
                 "tail": [0.0, 0.0, 0.0],
                 "radius": float(col.get("radius", 0.05)),
             })
@@ -194,7 +340,8 @@ def parse_vrm_metadata(glb_bytes):
         stiff = float(bg.get("stiffiness", bg.get("stiffness", 1.0)))
         drag = float(bg.get("dragForce", 0.4))
         gpow = float(bg.get("gravityPower", 0.0))
-        gdir = _vec3_vrm0(bg.get("gravityDir"), (0.0, -1.0, 0.0))
+        gdir_raw = _vec3_vrm0(bg.get("gravityDir"), (0.0, -1.0, 0.0))
+        gdir = list(vrm_coords.vrm0_vec_to_vrm1(gdir_raw))
         hrad = float(bg.get("hitRadius", 0.02))
         c_idx = bg.get("center")
         c_bone = _node_name(c_idx) if isinstance(c_idx, int) and c_idx >= 0 else ""
@@ -215,70 +362,332 @@ def parse_vrm_metadata(glb_bytes):
             })
 
     fp0 = vrm0.get("firstPerson") or {}
+    fp_meshes0 = []
+    for ann in fp0.get("meshAnnotations") or ():
+        if isinstance(ann, dict):
+            mi = ann.get("mesh")
+            mname = mesh_to_node.get(mi) or (str(meshes[mi].get("name") or f"Mesh_{mi}") if isinstance(mi, int) and 0 <= mi < len(meshes) else "")
+            if mname:
+                fp_meshes0.append({
+                    "mesh": mname, "mesh_index": mi,
+                    "annotation": VRM0_TO_FIRST_PERSON.get(str(ann.get("firstPersonFlag") or "Auto"), "auto"),
+                })
+
     look_at0 = {}
-    for jkey, akey in (
-        ("lookAtHorizontalInner", "h_inner"),
-        ("lookAtHorizontalOuter", "h_outer"),
-        ("lookAtVerticalDown", "v_down"),
-        ("lookAtVerticalUp", "v_up"),
+    if fp0.get("lookAtTypeName"):
+        look_at0["type"] = VRM0_TO_LOOKAT.get(str(fp0["lookAtTypeName"]), "bone")
+    fp_off0 = fp0.get("firstPersonBoneOffset")
+    if fp_off0 is not None:
+        raw_fp_off = _vec3_vrm0(fp_off0, (0.0, 0.06, 0.0))
+        fp_bone_i = fp0.get("firstPersonBone")
+        ni_fp = fp_bone_i if isinstance(fp_bone_i, int) and fp_bone_i >= 0 else head_ni0
+        look_at0["offset"] = vrm_coords.gltf_node_local_to_vrm1(raw_fp_off, ni_fp, world_mats, is_vrm0=True)
+    for jkey, akey, in_key in (
+        ("lookAtHorizontalInner", "h_inner", "h_inner_in"),
+        ("lookAtHorizontalOuter", "h_outer", "h_outer_in"),
+        ("lookAtVerticalDown", "v_down", "v_down_in"),
+        ("lookAtVerticalUp", "v_up", "v_up_in"),
     ):
         rm = fp0.get(jkey)
-        if isinstance(rm, dict) and rm.get("yRange") is not None:
-            look_at0[akey] = float(rm["yRange"])
+        if isinstance(rm, dict):
+            if rm.get("yRange") is not None:
+                look_at0[akey] = float(rm["yRange"])
+            if rm.get("xRange") is not None:
+                look_at0[in_key] = float(rm["xRange"])
+
+    mtoons0 = {}
+    mtoons0_by_index = []
+    for mi, mp in enumerate(vrm0.get("materialProperties") or ()):
+        if not isinstance(mp, dict):
+            continue
+        base_ti = None
+        mat_doc = materials[mi] if mi < len(materials) else None
+        if mat_doc is not None:
+            base_ti = ((mat_doc.get("pbrMetallicRoughness") or {}).get("baseColorTexture") or {}).get("index")
+        parsed_mt0 = _attach_tex_samplers(parse_vrm0_mtoon_material(mp, base_tex_idx=base_ti, mat_doc=mat_doc))
+        mname = str(mp.get("name") or (mat_doc.get("name") if mat_doc else "") or f"Material_{mi}")
+        mtoons0_by_index.append((mname, parsed_mt0))
+        if parsed_mt0 is not None and mname not in mtoons0:
+            mtoons0[mname] = parsed_mt0
 
     return {
         "spec_version": "0.0", "meta": dict(vrm0.get("meta") or {}), "humanoid": humanoid,
-        "expressions": exprs0, "springs": springs0, "colliders": colliders0,
-        "collider_groups": col_groups0, "mtoon": {}, "look_at": look_at0,
+        "expressions": exprs0, "first_person_meshes": fp_meshes0, "springs": springs0,
+        "colliders": colliders0, "collider_groups": col_groups0, "extended_colliders": [],
+        "node_constraints": [], "mtoon": mtoons0, "mtoon_by_index": mtoons0_by_index, "look_at": look_at0,
     }
 
 
-def import_vrm_file(filepath, context=None):
-    """Import a ``.vrm`` avatar into Blender and hydrate ``Armature.angelo_vrm`` + MToon settings."""
+def _strip_blender_suffix(name):
+    if "." in name:
+        stem, suf = name.rsplit(".", 1)
+        if suf.isdigit():
+            return stem
+    return name
+
+
+def _match_mtoon_entry(mat_name, mtoon_map):
+    if mat_name in mtoon_map:
+        return mtoon_map[mat_name]
+    return mtoon_map.get(_strip_blender_suffix(mat_name))
+
+
+def _load_embedded_image(raw_bytes, mime, img_name, warnings):
+    """Load embedded PNG/JPEG bytes into a packed Blender Image (memory-first, zero path leak)."""
+    from . import owned_paths, private_roots
+
+    # 1. Pure in-memory pack avoids filesystem writes entirely (works even inside confined scripts!).
+    try:
+        img = bpy.data.images.new(name=img_name or "VRM_Tex", width=1, height=1, alpha=True)
+        img.pack(data=raw_bytes, data_len=len(raw_bytes))
+        img.reload()
+        img.filepath = ""
+        img.filepath_raw = ""
+        if img.size[0] > 0 and img.size[1] > 0:
+            return img
+        bpy.data.images.remove(img, do_unlink=True)
+    except Exception:
+        pass
+
+    # 2. Fallback via registered private temp dir (e.g. if reload from packed data is unsupported).
+    ext = ".jpg" if "jpeg" in str(mime).lower() else ".png"
+    try:
+        with private_roots.TemporaryDirectory("angelo-vrm-img-") as tmp:
+            tp = os.path.join(tmp, f"vrm_img{ext}")
+            with owned_paths.angelo_writes(tmp):
+                with open(tp, "wb") as fh:
+                    fh.write(raw_bytes)
+            img = bpy.data.images.load(tp, check_existing=False)
+            img.name = img_name or "VRM_Tex"
+            img.pack()
+            img.filepath = ""
+            img.filepath_raw = ""
+            return img
+    except Exception as exc:
+        warnings.append(f"Failed to load embedded VRM image '{img_name}': {exc}")
+        return None
+
+
+def _hydrate_armature_metadata(arm, cfg, meta, doc, bin_chunk, _load_tex, _load_img, warnings):
+    """Hydrate complete VRM 1.0 or VRM 0.x metadata, license, permissions, and thumbnail onto ``cfg``."""
+    raw_meta = meta.get("meta") or {}
+    ver = meta["spec_version"]
+    cfg.spec_version = ver
+    cfg.version = str(raw_meta.get("version") or "1.0")
+    arm.data["angelo_vrm_configured"] = True
+
+    if ver == "1.0":
+        cfg.model_name = str(raw_meta.get("name") or "")
+        authors_raw = [str(a).strip() for a in (raw_meta.get("authors") or ()) if str(a).strip()]
+        cfg.authors = ", ".join(authors_raw)
+        if authors_raw:
+            arm.data["angelo_vrm_raw_authors"] = json.dumps(authors_raw, ensure_ascii=False)
+        cfg.copyright_info = str(raw_meta.get("copyrightInformation") or "")
+        cfg.contact_info = str(raw_meta.get("contactInformation") or "")
+        refs = [str(r).strip() for r in (raw_meta.get("references") or ()) if str(r).strip()]
+        cfg.references = ", ".join(refs)
+        cfg.third_party_licenses = str(raw_meta.get("thirdPartyLicenses") or "")
+        cfg.license_url = str(raw_meta.get("licenseUrl") or cfg.license_url)
+        cfg.other_license_url = str(raw_meta.get("otherLicenseUrl") or "")
+        if raw_meta.get("avatarPermission") in VRM1_AVATAR_PERMISSIONS:
+            cfg.avatar_permission = raw_meta["avatarPermission"]
+        cfg.allow_violent = bool(raw_meta.get("allowExcessivelyViolentUsage", False))
+        cfg.allow_sexual = bool(raw_meta.get("allowExcessivelySexualUsage", False))
+        if raw_meta.get("commercialUsage") in VRM1_COMMERCIAL_USAGE:
+            cfg.commercial_usage = raw_meta["commercialUsage"]
+        cfg.allow_political_religious = bool(raw_meta.get("allowPoliticalOrReligiousUsage", False))
+        cfg.allow_antisocial_hate = bool(raw_meta.get("allowAntisocialOrHateUsage", False))
+        if raw_meta.get("creditNotation") in VRM1_CREDIT_NOTATION:
+            cfg.credit_notation = raw_meta["creditNotation"]
+        cfg.allow_redistribution = bool(raw_meta.get("allowRedistribution", False))
+        if raw_meta.get("modification") in VRM1_MODIFICATION:
+            cfg.modification = raw_meta["modification"]
+        thumb_img_i = raw_meta.get("thumbnailImage")
+        if isinstance(thumb_img_i, int) and thumb_img_i >= 0:
+            thumb_img = _load_img(thumb_img_i)
+            if thumb_img is not None:
+                cfg.thumbnail = thumb_img
+    else:
+        cfg.model_name = str(raw_meta.get("title") or "")
+        author_s = str(raw_meta.get("author") or "").strip()
+        cfg.authors = author_s
+        if author_s:
+            arm.data["angelo_vrm_raw_authors"] = json.dumps([author_s], ensure_ascii=False)
+        cfg.contact_info = str(raw_meta.get("contactInformation") or "")
+        cfg.references = str(raw_meta.get("reference") or "")
+        cfg.other_permission_url = str(raw_meta.get("otherPermissionUrl") or "")
+        cfg.other_license_url = str(raw_meta.get("otherLicenseUrl") or "")
+        perm_v0 = str(raw_meta.get("allowedUserName") or "")
+        if perm_v0 in VRM0_TO_VRM1_AVATAR_PERMISSION:
+            cfg.avatar_permission = VRM0_TO_VRM1_AVATAR_PERMISSION[perm_v0]
+        cfg.allow_violent = str(raw_meta.get("violentUssageName") or "Disallow") == "Allow"
+        cfg.allow_sexual = str(raw_meta.get("sexualUssageName") or "Disallow") == "Allow"
+        comm_v0 = str(raw_meta.get("commercialUssageName") or "Disallow")
+        if comm_v0 in VRM0_TO_VRM1_COMMERCIAL:
+            cfg.commercial_usage = VRM0_TO_VRM1_COMMERCIAL[comm_v0]
+        lic_v0 = str(raw_meta.get("licenseName") or "")
+        if lic_v0 in VRM0_LICENSE_NAMES:
+            cfg.vrm0_license_name = lic_v0
+        thumb_tex_i = raw_meta.get("texture")
+        if isinstance(thumb_tex_i, int) and thumb_tex_i >= 0:
+            thumb_img = _load_tex(thumb_tex_i)
+            if thumb_img is not None:
+                cfg.thumbnail = thumb_img
+
+
+def import_vrm_file(filepath, context=None, *, build_mtoon_shaders=True):
+    """Transactionally import a ``.vrm`` avatar into Blender and hydrate ``Armature.angelo_vrm`` + MToon."""
     if bpy is None:
         raise RuntimeError("import_vrm_file requires Blender runtime.")
-    p = Path(filepath)
-    raw = p.read_bytes()
+    from . import v300_path_guard, vrm_export, vrm_materials
+
+    ctx = context or bpy.context
+    safe_p = v300_path_guard.require_read_path(filepath)
+    if not safe_p.is_file():
+        raise FileNotFoundError(f"VRM file not found: {safe_p.name}")
+    raw = safe_p.read_bytes()
+    doc, bin_chunk = vrm_glb.parse_glb(raw)
     meta = parse_vrm_metadata(raw)
-    before = set(bpy.data.objects)
-    bpy.ops.import_scene.gltf(filepath=str(p), **gltf_morph.import_options(p))
-    created = [o for o in bpy.data.objects if o not in before]
+
+    vrm_export._ensure_gltf_addon()
+    layer = ctx.view_layer
+    prev_active = getattr(layer.objects, "active", None)
+    if prev_active is not None and getattr(prev_active, "mode", "OBJECT") != "OBJECT":
+        try:
+            bpy.ops.object.mode_set(mode="OBJECT")
+        except Exception:
+            pass
+
+    before_objs = set(bpy.data.objects)
+    before_mats = set(bpy.data.materials)
+    before_imgs = set(bpy.data.images)
+    before_arms = set(bpy.data.armatures)
+    before_meshes = set(bpy.data.meshes)
+
+    res = bpy.ops.import_scene.gltf(filepath=str(safe_p), **gltf_morph.import_options(safe_p))
+    created = [o for o in bpy.data.objects if o not in before_objs]
+    if "FINISHED" not in res or not created:
+        # Roll back partial datablocks on failed import.
+        for coll, prev in (
+            (bpy.data.objects, before_objs),
+            (bpy.data.meshes, before_meshes),
+            (bpy.data.armatures, before_arms),
+            (bpy.data.materials, before_mats),
+            (bpy.data.images, before_imgs),
+        ):
+            for db in [x for x in coll if x not in prev]:
+                try:
+                    coll.remove(db, do_unlink=True)
+                except Exception:
+                    pass
+        raise RuntimeError(f"glTF importer failed to load VRM '{safe_p.name}'.")
+
+    warnings = []
+    # Map glTF mesh/node names strictly to newly created objects (prevents multi-avatar .001 collisions).
+    created_meshes = [o for o in created if o.type == "MESH"]
+    mesh_name_map = {}
+    for o in created_meshes:
+        mesh_name_map[o.name] = o.name
+        base = _strip_blender_suffix(o.name)
+        mesh_name_map.setdefault(base, o.name)
+        if o.data is not None:
+            mesh_name_map.setdefault(o.data.name, o.name)
+            mesh_name_map.setdefault(_strip_blender_suffix(o.data.name), o.name)
+
+    tex_cache = {}
+    img_cache = {}
+
+    def _load_glb_image_by_idx(img_idx):
+        if img_idx in img_cache:
+            return img_cache[img_idx]
+        extracted = vrm_glb.extract_glb_image_bytes(doc, bin_chunk, img_idx)
+        if extracted is None:
+            img_cache[img_idx] = None
+            return None
+        img_bytes, mime, img_name = extracted
+        loaded = _load_embedded_image(img_bytes, mime, img_name or f"VRM_Img_{img_idx}", warnings)
+        img_cache[img_idx] = loaded
+        return loaded
+
+    def _load_glb_texture(tex_idx):
+        if tex_idx in tex_cache:
+            return tex_cache[tex_idx]
+        textures = doc.get("textures") or ()
+        if not (isinstance(tex_idx, int) and 0 <= tex_idx < len(textures)):
+            tex_cache[tex_idx] = None
+            return None
+        img_idx = textures[tex_idx].get("source")
+        loaded = _load_glb_image_by_idx(img_idx) if isinstance(img_idx, int) else None
+        tex_cache[tex_idx] = loaded
+        return loaded
+
     arm = next((o for o in created if o.type == "ARMATURE"), None)
     if arm is not None and hasattr(arm.data, "angelo_vrm"):
         cfg = arm.data.angelo_vrm
-        cfg.spec_version = meta["spec_version"]
-        cfg.model_name = str(meta["meta"].get("name") or meta["meta"].get("title") or p.stem)
-        cfg.version = str(meta["meta"].get("version") or "1.0")
-        arm.data["angelo_vrm_configured"] = True
+        _hydrate_armature_metadata(arm, cfg, meta, doc, bin_chunk, _load_glb_texture, _load_glb_image_by_idx, warnings)
+
         look_at_meta = meta.get("look_at") or {}
-        if "h_inner" in look_at_meta:
-            cfg.look_at_h_inner = float(look_at_meta["h_inner"])
-        if "h_outer" in look_at_meta:
-            cfg.look_at_h_outer = float(look_at_meta["h_outer"])
-        if "v_down" in look_at_meta:
-            cfg.look_at_v_down = float(look_at_meta["v_down"])
-        if "v_up" in look_at_meta:
-            cfg.look_at_v_up = float(look_at_meta["v_up"])
+        if look_at_meta.get("type") in ("bone", "expression"):
+            cfg.look_at_type = look_at_meta["type"]
+        if look_at_meta.get("offset") is not None:
+            cfg.first_person_offset = tuple(float(c) for c in look_at_meta["offset"][:3])
+        for mkey, attr in (
+            ("h_inner", "look_at_h_inner"), ("h_outer", "look_at_h_outer"),
+            ("v_down", "look_at_v_down"), ("v_up", "look_at_v_up"),
+            ("h_inner_in", "look_at_h_inner_in"), ("h_outer_in", "look_at_h_outer_in"),
+            ("v_down_in", "look_at_v_down_in"), ("v_up_in", "look_at_v_up_in"),
+        ):
+            if mkey in look_at_meta:
+                setattr(cfg, attr, float(look_at_meta[mkey]))
+
+        # First-person mesh annotations (mapped strictly to this avatar's imported mesh names).
+        cfg.first_person_meshes.clear()
+        for fp_item in meta.get("first_person_meshes") or ():
+            mapped_m = mesh_name_map.get(fp_item["mesh"], fp_item["mesh"])
+            fi = cfg.first_person_meshes.add()
+            fi.mesh_name = mapped_m
+            fi.annotation = fp_item.get("annotation", "auto")
+
+        # Humanoid bones (check exact match + .001-stripped bone name).
+        bone_names = set(arm.data.bones.keys())
         for bkey, bname in meta["humanoid"].items():
-            if hasattr(cfg.humanoid, bkey) and bname in arm.data.bones:
+            if hasattr(cfg.humanoid, bkey) and bname in bone_names:
                 setattr(cfg.humanoid, bkey, bname)
+
+        # Expressions with overrides + material/texture extras preserved for round-trip.
         cfg.expressions.clear()
+        expr_extras = {}
         for ename, edef in meta["expressions"].items():
             item = cfg.expressions.add()
             item.name = ename
+            item.is_custom = bool(edef.get("is_custom", ename not in VRM1_EXPRESSION_PRESETS))
             item.is_binary = bool(edef.get("is_binary", False))
+            item.override_blink = edef.get("override_blink", "none")
+            item.override_look_at = edef.get("override_look_at", "none")
+            item.override_mouth = edef.get("override_mouth", "none")
             for b in edef.get("binds") or ():
                 bnd = item.binds.add()
-                bnd.mesh_name = b["mesh"]
+                bnd.mesh_name = mesh_name_map.get(b["mesh"], b["mesh"])
                 bnd.shape_key = b["shape_key"]
                 bnd.weight = float(b["weight"])
+            if edef.get("material_color_binds") or edef.get("texture_transform_binds"):
+                expr_extras[ename] = {
+                    k: edef[k] for k in ("material_color_binds", "texture_transform_binds") if edef.get(k)
+                }
+        if expr_extras:
+            arm.data["angelo_vrm_expr_extras"] = json.dumps(expr_extras, ensure_ascii=False)
+
+        # Colliders with FULL multi-group membership preserved.
         col_group_names = [str(g.get("name") or f"Group_{i}") for i, g in enumerate(meta.get("collider_groups") or ())]
-        col_idx_to_group = {}
+        col_idx_to_groups = {}
         for gi, g in enumerate(meta.get("collider_groups") or ()):
             gname = col_group_names[gi]
             for ci in g.get("colliders") or ():
                 if isinstance(ci, int):
-                    col_idx_to_group[ci] = gname
+                    col_idx_to_groups.setdefault(ci, [])
+                    if gname not in col_idx_to_groups[ci]:
+                        col_idx_to_groups[ci].append(gname)
+
         cfg.springs.clear()
         for sp in meta["springs"]:
             if not sp.get("joints"):
@@ -297,17 +706,77 @@ def import_vrm_file(filepath, context=None):
                 col_group_names[ci] if (isinstance(ci, int) and 0 <= ci < len(col_group_names)) else str(ci)
                 for ci in (sp.get("collider_groups") or ())
             ]
-            s_item.collider_groups = ",".join(c_names)
+            s_item.collider_groups = ", ".join(c_names)
+            # ALWAYS preserve explicit joint lists on VRM 1.0 imports (including uniform chains & exact endpoints).
+            real_joints = [j for j in sp["joints"] if j.get("bone") in bone_names]
+            if meta["spec_version"] == "1.0" and len(real_joints) >= 1 and hasattr(s_item, "joints"):
+                s_item.joints.clear()
+                for j in real_joints:
+                    ji = s_item.joints.add()
+                    ji.bone = j["bone"]
+                    ji.stiffness = float(j["stiffness"])
+                    ji.drag_force = float(j["drag_force"])
+                    ji.gravity_power = float(j["gravity_power"])
+                    if j.get("gravity_dir"):
+                        ji.gravity_dir = tuple(j["gravity_dir"][:3])
+                    ji.hit_radius = float(j["hit_radius"])
+
         cfg.colliders.clear()
         for idx, c in enumerate(meta["colliders"]):
             c_item = cfg.colliders.add()
-            c_item.group = str(c.get("group") or col_idx_to_group.get(idx) or f"Group_{idx}")
+            groups_for_c = col_idx_to_groups.get(idx) or ([str(c.get("group"))] if c.get("group") else [f"Group_{idx}"])
+            c_item.group = ", ".join(groups_for_c)
             c_item.shape = c["shape"]
             c_item.bone = c["bone"]
             c_item.radius = c["radius"]
             c_item.offset = tuple(c["offset"][:3])
             c_item.tail = tuple(c["tail"][:3])
-    return {"ok": True, "armature": arm.name if arm else "", "objects": [o.name for o in created], "vrm": meta}
+
+        if meta.get("node_constraints"):
+            arm.data["angelo_vrm_imported_constraints"] = json.dumps(meta["node_constraints"], ensure_ascii=False)
+        if meta.get("extended_colliders"):
+            arm.data["angelo_vrm_ext_colliders"] = json.dumps(meta["extended_colliders"], ensure_ascii=False)
+
+    # Hydrate MToon material parameters, auxiliary embedded textures, and live viewport shaders.
+    mtoon_map = meta.get("mtoon") or {}
+    mtoon_by_idx = meta.get("mtoon_by_index") or []
+    hydrated_materials = 0
+    if mtoon_map or mtoon_by_idx:
+        # Match newly created materials in index/order cleanly (handles duplicate material names & .001 suffixes).
+        created_mats = [m for m in bpy.data.materials if m not in before_mats]
+        used_idx_entries = set()
+        seen_mats = set()
+        for obj in created_meshes:
+            for slot in obj.material_slots:
+                mat = slot.material
+                if mat is None or mat.name in seen_mats:
+                    continue
+                seen_mats.add(mat.name)
+                m_cfg = None
+                base_n = _strip_blender_suffix(mat.name)
+                for idx_i, (orig_name, cfg_i) in enumerate(mtoon_by_idx):
+                    if idx_i in used_idx_entries or cfg_i is None:
+                        continue
+                    if orig_name == mat.name or orig_name == base_n:
+                        m_cfg = cfg_i
+                        used_idx_entries.add(idx_i)
+                        break
+                if m_cfg is None:
+                    m_cfg = _match_mtoon_entry(mat.name, mtoon_map)
+                if m_cfg is not None:
+                    if vrm_materials.hydrate_material_mtoon(
+                        mat, m_cfg, image_resolver=_load_glb_texture, build_viewport_shader=build_mtoon_shaders,
+                    ):
+                        hydrated_materials += 1
+
+    return {
+        "ok": True,
+        "armature": arm.name if arm else "",
+        "objects": [o.name for o in created],
+        "mtoon_hydrated": hydrated_materials,
+        "warnings": warnings,
+        "vrm": meta,
+    }
 
 
 def _armature_driven_meshes(arm):
@@ -324,7 +793,7 @@ def _armature_driven_meshes(arm):
 
 
 class VTuberSandbox:
-    """Real-time Blender 3D Viewport VTuber preview (ARKit -> VRM expressions + Head/VMC + SpringBones)."""
+    """Real-time Blender 3D Viewport VTuber preview using the unified parent-aware SpringBone driver."""
 
     def __init__(self, armature_name, *, receiver=None, webcam=None, fps=60.0):
         self.armature_name = str(armature_name)
@@ -332,10 +801,11 @@ class VTuberSandbox:
         self.webcam = webcam
         self.dt = 1.0 / float(max(15.0, min(120.0, fps)))
         self.running = False
+        self.driver = None
         self.world = SpringBoneWorld()
         self._last_t = time.monotonic()
         self._saved_shapes = {}  # (obj_name, key_name) -> original float value
-        self._saved_poses = {}   # bone_name -> (rotation_mode, quat_tuple, euler_tuple)
+        self._saved_poses = {}   # bone_name -> (rotation_mode, quat_tuple, euler_tuple, loc_tuple)
         self._init_world()
 
     def _init_world(self):
@@ -344,52 +814,24 @@ class VTuberSandbox:
         arm = bpy.data.objects.get(self.armature_name)
         if arm is None or arm.type != "ARMATURE":
             return
-        # Always snapshot initial shape-key values & pose rotations so stop() restores the scene cleanly.
+        # Always snapshot initial shape-key values & full pose transforms (incl. VMC hips location).
         for obj in _armature_driven_meshes(arm):
             for kb in obj.data.shape_keys.key_blocks:
                 self._saved_shapes[(obj.name, kb.name)] = float(kb.value)
         if arm.pose is not None:
             for pb in arm.pose.bones:
                 self._saved_poses[pb.name] = (
-                    pb.rotation_mode, tuple(pb.rotation_quaternion), tuple(pb.rotation_euler),
+                    pb.rotation_mode,
+                    tuple(pb.rotation_quaternion),
+                    tuple(pb.rotation_euler),
+                    tuple(pb.location),
                 )
-        if not hasattr(arm.data, "angelo_vrm"):
-            return
-        cfg, mw = arm.data.angelo_vrm, arm.matrix_world
-        # Attach all VRM SpringBone colliders to the world.
-        for c_item in getattr(cfg, "colliders", ()):
-            bone = arm.data.bones.get(c_item.bone) if c_item.bone else None
-            b_mat = (mw @ bone.matrix_local) if bone is not None else mw
-            off = Vector(tuple(c_item.offset))
-            tl = Vector(tuple(c_item.tail))
-            self.world.add_collider(SpringCollider(
-                shape=c_item.shape, head=tuple(b_mat @ off), tail=tuple(b_mat @ tl),
-                radius=c_item.radius, group=c_item.group or "default",
-                bone=c_item.bone or "", local_offset=tuple(c_item.offset), local_tail=tuple(c_item.tail),
-            ))
-        # Traverse full branching bone subtrees under each spring root (BFS).
-        seen_bones = set()
-        for sp in cfg.springs:
-            root = arm.data.bones.get(sp.root_bone)
-            if root is None:
-                continue
-            groups = tuple(g.strip() for g in str(getattr(sp, "collider_groups", "") or "").split(",") if g.strip())
-            queue = [root]
-            while queue:
-                bone = queue.pop(0)
-                if bone.name in seen_bones:
-                    continue
-                seen_bones.add(bone.name)
-                self.world.add_joint(SpringJoint(
-                    bone.name, mw @ bone.head_local, mw @ bone.tail_local,
-                    stiffness=sp.stiffness, drag_force=sp.drag_force,
-                    gravity_power=sp.gravity_power, gravity_dir=tuple(sp.gravity_dir),
-                    hit_radius=sp.hit_radius, collider_groups=groups,
-                ))
-                queue.extend(list(bone.children))
+        from . import vrm_spring_bake
+        self.driver = vrm_spring_bake.ArmatureSpringDriver(arm)
+        self.world = self.driver.world
 
     def restore(self):
-        """Restore initial shape-key values and pose-bone transforms captured before preview started."""
+        """Restore initial shape-key values and full pose-bone transforms captured before preview started."""
         if bpy is None:
             return
         for (obj_name, kb_name), val in self._saved_shapes.items():
@@ -400,25 +842,13 @@ class VTuberSandbox:
                     kb.value = val
         arm = bpy.data.objects.get(self.armature_name)
         if arm is not None and arm.type == "ARMATURE" and arm.pose is not None:
-            for bname, (rmode, rq, re) in self._saved_poses.items():
+            for bname, (rmode, rq, re, rloc) in self._saved_poses.items():
                 pb = arm.pose.bones.get(bname)
                 if pb is not None:
                     pb.rotation_mode = rmode
                     pb.rotation_quaternion = Quaternion(rq)
                     pb.rotation_euler = Euler(re)
-
-    def _update_colliders(self, arm):
-        if not self.world.colliders or arm.pose is None:
-            return
-        mw = arm.matrix_world
-        for col in self.world.colliders:
-            pb = arm.pose.bones.get(col.bone) if col.bone else None
-            b_mat = (mw @ pb.matrix) if pb is not None else mw
-            h = b_mat @ Vector(col.local_offset)
-            col.head[:] = (h.x, h.y, h.z)
-            if col.shape == "capsule":
-                t = b_mat @ Vector(col.local_tail)
-                col.tail[:] = (t.x, t.y, t.z)
+                    pb.location = Vector(rloc)
 
     def step(self):
         if bpy is None or not self.running:
@@ -465,39 +895,53 @@ class VTuberSandbox:
                     arm, cfg, pose, neutral_hips=getattr(self, "_neutral_hips", None),
                 )
 
-        if self.world.joints and arm.pose is not None:
-            self._update_colliders(arm)
-            mw = arm.matrix_world
-            heads = {j.bone_name: tuple(mw @ pb.head) for j in self.world.joints if (pb := arm.pose.bones.get(j.bone_name)) is not None}
-            res = self.world.step(dt, heads)
-            for bn, state in res.items():
+        # Advance SpringBones using the exact shared parent-before-child bone-local kernel.
+        if self.driver is not None and self.driver.ordered_bones and arm.pose is not None:
+            local_quats = self.driver.step(dt)
+            for bn, q_local in local_quats.items():
                 pb = arm.pose.bones.get(bn)
                 if pb is not None:
                     pb.rotation_mode = "QUATERNION"
-                    w, x, y, z = state["quat_wxyz"]
-                    pb.rotation_quaternion = Quaternion((w, x, y, z))
+                    pb.rotation_quaternion = q_local
         return self.dt if self.running else None
 
 
 _ACTIVE_SANDBOX = None
 _ACTIVE_SOURCE = "none"
-_LOAD_HANDLER_REGISTERED = False
 
 
 def _on_load_pre(_dummy=None):
-    """Stop active webcam/UDP sandbox cleanly before a new .blend loads (prevents camera leaks)."""
+    """Stop active webcam/UDP sandbox cleanly before a new .blend loads (prevents capture leaks)."""
     stop_vtuber_sandbox()
 
 
+if bpy is not None and hasattr(getattr(bpy, "app", None), "handlers"):
+    _persistent = getattr(bpy.app.handlers, "persistent", None)
+    if callable(_persistent):
+        _on_load_pre = _persistent(_on_load_pre)
+
+
 def _ensure_load_handler():
-    global _LOAD_HANDLER_REGISTERED
-    if _LOAD_HANDLER_REGISTERED or bpy is None:
+    if bpy is None:
         return
     handlers = getattr(getattr(bpy, "app", None), "handlers", None)
     load_pre = getattr(handlers, "load_pre", None)
     if load_pre is not None and _on_load_pre not in load_pre:
         load_pre.append(_on_load_pre)
-        _LOAD_HANDLER_REGISTERED = True
+
+
+def unregister_handlers():
+    """Stop active sandbox, remove its timer, and detach persistent load_pre handler cleanly."""
+    stop_vtuber_sandbox()
+    if bpy is None:
+        return
+    handlers = getattr(getattr(bpy, "app", None), "handlers", None)
+    load_pre = getattr(handlers, "load_pre", None)
+    if load_pre is not None and _on_load_pre in load_pre:
+        try:
+            load_pre.remove(_on_load_pre)
+        except ValueError:
+            pass
 
 
 @grant_guard.entry
@@ -519,6 +963,12 @@ def stop_vtuber_sandbox():
     sb, _ACTIVE_SANDBOX, _ACTIVE_SOURCE = _ACTIVE_SANDBOX, None, "none"
     if sb is not None:
         sb.running = False
+        if bpy is not None:
+            try:
+                if bpy.app.timers.is_registered(sb.step):
+                    bpy.app.timers.unregister(sb.step)
+            except Exception:
+                pass
         if sb.webcam is not None:
             try:
                 sb.webcam.stop()
@@ -568,6 +1018,7 @@ def sandbox_status():
 from .vrm_sandbox_ops import (  # noqa: E402, F401
     ANGELO_OT_face_audio_lipsync,
     ANGELO_OT_import_vrm,
+    ANGELO_OT_import_vrma,
     ANGELO_OT_vrm_sandbox_toggle,
     LAN_STREAM_SOURCES as _LAN_STREAM_SOURCES,
     MOCAP_SOURCE_ITEMS as _MOCAP_SOURCE_ITEMS,

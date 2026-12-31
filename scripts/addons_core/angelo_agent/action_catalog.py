@@ -298,7 +298,8 @@ def written_references(operation, *, validated=False):
     if operation['kind'] == 'object_convert' and not operation['parameters']['keep_original']:
         refs.append(operation['parameters']['source'])  # Deleted after conversion.
     return tuple(refs + material_rules.also(operation) + shape_key_spec.written_extra(operation)
-                 + _cloth_refit.cloth_refit_written_extra(operation) + _v250.v250_written_extra(operation) + _v260.v260_written_extra(operation))
+                 + _anime.anime_written_extra(operation) + _cloth_refit.cloth_refit_written_extra(operation)
+                 + _v250.v250_written_extra(operation) + _v260.v260_written_extra(operation))
 
 
 def deleted_references(operation):
@@ -361,7 +362,7 @@ def resource_dependencies(operation):
     return {'references': list(affected_references(operation)), 'mutates': mutates,
             'creates': list(creates), 'requires_object_mode': kind not in SETTINGS_EDIT_KINDS, 'properties': properties,
             'private_mesh': 'mesh' in mutates,
-            'private_action': 'animation' in (mutates if kind in ('hand_grab_prop', 'anim_motion_tools') else mutations(kind))}
+            'private_action': 'animation' in (mutates if kind in ('hand_grab_prop', 'anim_motion_tools', 'anim_leg_antipop') else mutations(kind))}
 _CATALOG_EPOCH = 0
 _BASE = (ACTION_SCHEMAS, tuple(ACTION_SCHEMAS.items()), dict(ACTION_SCHEMAS), CAPABILITIES,
          CREATE_KINDS, WRAPPED_KINDS, kind_notes.note, wrapped_op_kinds.note, mutations)

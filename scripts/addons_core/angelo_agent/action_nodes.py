@@ -103,11 +103,13 @@ def _keep(context, obj, mesh, operation, existing):
 
 
 def _new_principled(material):
-    """A new material's graph: one Principled BSDF into the Material Output, at Blender's defaults."""
+    """A new material's graph: one Principled BSDF into the Material Output, distributed left-to-right."""
     material.node_tree.nodes.clear()
     shader = material.node_tree.nodes.new('ShaderNodeBsdfPrincipled')
     output = material.node_tree.nodes.new('ShaderNodeOutputMaterial')
     material.node_tree.links.new(shader.outputs['BSDF'], output.inputs['Surface'])
+    from . import node_graph_auto_layout
+    node_graph_auto_layout.finalize_generated_tree(material.node_tree)
     return shader
 
 

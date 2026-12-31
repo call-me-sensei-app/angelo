@@ -14,8 +14,9 @@ FORMAT_EXTENSIONS = {
     "GLB": ".glb", "GLTF": ".glb", "FBX": ".fbx", "USD": ".usdc", "USDC": ".usdc", "USDA": ".usda", "USDZ": ".usdz",
     "OBJ": ".obj", "ABC": ".abc", "STL": ".stl", "PLY": ".ply", "3MF": ".3mf", "DAE": ".dae", "DXF": ".dxf",
     "X3D": ".x3d", "PMX": ".pmx", "STEP": ".step", "IGES": ".iges", "3DM": ".3dm", "BLEND": ".blend",
+    "VRM": ".vrm", "VRM0": ".vrm", "VRMA": ".vrma",
 }
-_EXTRA_EXPORT_FORMATS = frozenset({"3MF", "DAE", "DXF", "X3D", "PMX"})
+_EXTRA_EXPORT_FORMATS = frozenset({"3MF", "DAE", "DXF", "X3D", "PMX", "VRM", "VRM0", "VRMA"})
 _CAD_EXPORT_FORMATS = frozenset({"STEP", "IGES", "3DM"})
 _MAX_GLB_JSON_BYTES = 16 * 1024 * 1024
 _WINDOWS_RESERVED = job_spec._WINDOWS_DEVICES | frozenset({"CONIN$", "CONOUT$", "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³"})
@@ -38,10 +39,14 @@ def _analyze_export_modifiers_and_shape_keys(bpy, fmt, *, selection_only=False):
     scene = getattr(getattr(bpy, "context", None), "scene", None)
     real_sk_objs, all_non_arm_mods, needs_disable = [], [], False
     fmt_u = str(fmt or "").upper()
+    from .engine_export_state import is_camera_flatten_modifier
     for obj in getattr(scene, "objects", None) or ():
         if getattr(obj, "type", None) != "MESH" or (selection_only and hasattr(obj, "select_get") and not obj.select_get()):
             continue
-        mods = [m for m in (getattr(obj, "modifiers", None) or ()) if getattr(m, "show_render", True)]
+        mods = [
+            m for m in (getattr(obj, "modifiers", None) or ())
+            if getattr(m, "show_render", True) and not is_camera_flatten_modifier(m)
+        ]
         non_arm = [m.name for m in mods if getattr(m, "type", "") != "ARMATURE"]
         if non_arm:
             all_non_arm_mods.append({"object": obj.name, "modifiers": non_arm})
@@ -142,6 +147,8 @@ def resolve_request(target=None, export_format="AUTO"):
     if norm_target is not None:
         if raw_fmt == "GLTF":
             raw_fmt = "GLB"
+        if raw_fmt in {"VRM", "VRM0", "VRMA"}:
+            return norm_target, raw_fmt, FORMAT_EXTENSIONS[raw_fmt]
         fmt = engine_preflight.resolve_format(norm_target, raw_fmt)
         return norm_target, fmt, FORMAT_EXTENSIONS[fmt]
     fmt = "GLB" if raw_fmt in {"", "AUTO"} else raw_fmt
@@ -443,6 +450,12 @@ def _run_extra_export(window, fmt, staged_path, *, selection_only=False):
     if fmt == "DXF": from . import extra_exports_dxf; return extra_exports_dxf.export_dxf(window, str(staged_path), selection_only=selection_only)
     if fmt == "X3D": from . import extra_exports_x3d; return extra_exports_x3d.export_x3d(window, str(staged_path), selection_only=selection_only)
     if fmt == "PMX": from . import extra_exports_pmx; return extra_exports_pmx.export_pmx(window, str(staged_path), selection_only=selection_only)
+    if fmt in ("VRM", "VRM0"):
+        from . import vrm_export
+        return vrm_export.export_vrm(window, str(staged_path), spec_version=("1.0" if fmt == "VRM" else "0.0"), selection_only=selection_only)
+    if fmt == "VRMA":
+        from . import vrm_export
+        return vrm_export.export_vrma(window, str(staged_path))
     raise ValueError(f"Unsupported extra export format: {fmt}")
 
 

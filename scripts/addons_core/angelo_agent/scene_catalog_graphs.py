@@ -245,6 +245,10 @@ def read_catalog_geometry(modifier, metadata, work):
         from .studios.hair_dynamics.graph import read_verified_hair_dynamics_metadata
         if (hdyn := read_verified_hair_dynamics_metadata(modifier, metadata, work, TREE_FIELDS)) is not None:
             return hdyn
+    if tree.get("angelo_flex_folds_gn_v1") == 1:
+        from .studios.flex_folds.geonodes import read_verified_flex_folds_metadata
+        if (ff_meta := read_verified_flex_folds_metadata(modifier, metadata, work, TREE_FIELDS)) is not None:
+            return ff_meta
     if len(tree.nodes) > 16 or len(tree.links) > 32 or tree.animation_data is not None:
         _unsupported("size_or_animation")
     if tree.is_tool or tree.node_tool_idname:

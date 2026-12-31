@@ -237,34 +237,35 @@ def _target_area(window):
 
 
 def _draw():
-    from . import chat_view
+    from . import chat_view, ui_tokens
     area, region = bpy.context.area, bpy.context.region
     if not _open or area is None or area.session_uid != _open.get("area") or region is None:
         return
     scale = bpy.context.preferences.system.ui_scale
     from .director import is_director
     here = "director" if is_director(bpy.context.window) else "standard"
-    plan = welcome_screen.layout(chat_view, region.width, region.height, scale, _open.get("hover"), here,
-                                 _open.get("slide", 0), _fade(), _open.get("pressed"), _open.get("scroll", 0.0),
-                                 _open.pop("follow", None))
-    if _open.pop("rehover", None) and _open.get("pointer"):   # A wheel turn moved the screen under the pointer.
-        target = welcome_screen.hit(plan, *_open["pointer"])
-        _open["hover"] = target if target and target[0] != "outside" else None
+    with ui_tokens.themed():
         plan = welcome_screen.layout(chat_view, region.width, region.height, scale, _open.get("hover"), here,
-                                     _open.get("slide", 0), _fade(), _open.get("pressed"), plan["scroll"]["offset"])
-    _open["plan"], _open["scroll"] = plan, plan["scroll"]["offset"]   # Taller than the view: it scrolls.
-    connect_hero.paint_beneath(area, region, plan["card"])  # The showcase, not the empty scene, under its scrim.
-    import gpu
-    gpu.state.blend_set('ALPHA')
-    canvas_rtl.begin(region.width)  # Mirrored in a right-to-left language.
-    try:
-        welcome_screen.draw(chat_view, plan)
-        # The screen colours its own hover; pressed and keyboard focus come from the shared canvas states.
-        canvas_controls.draw(chat_view, plan["hits"], _open.get("hover"), _open.get("pressed"), _open.get("focus"),
-                             scale=plan["scale"], layers=False)
-    finally:
-        canvas_rtl.end()
-    gpu.state.blend_set('NONE')
+                                     _open.get("slide", 0), _fade(), _open.get("pressed"), _open.get("scroll", 0.0),
+                                     _open.pop("follow", None))
+        if _open.pop("rehover", None) and _open.get("pointer"):   # A wheel turn moved the screen under the pointer.
+            target = welcome_screen.hit(plan, *_open["pointer"])
+            _open["hover"] = target if target and target[0] != "outside" else None
+            plan = welcome_screen.layout(chat_view, region.width, region.height, scale, _open.get("hover"), here,
+                                         _open.get("slide", 0), _fade(), _open.get("pressed"), plan["scroll"]["offset"])
+        _open["plan"], _open["scroll"] = plan, plan["scroll"]["offset"]   # Taller than the view: it scrolls.
+        connect_hero.paint_beneath(area, region, plan["card"])  # The showcase, not the empty scene, under its scrim.
+        import gpu
+        gpu.state.blend_set('ALPHA')
+        canvas_rtl.begin(region.width)  # Mirrored in a right-to-left language.
+        try:
+            welcome_screen.draw(chat_view, plan)
+            # The screen colours its own hover; pressed and keyboard focus come from the shared canvas states.
+            canvas_controls.draw(chat_view, plan["hits"], _open.get("hover"), _open.get("pressed"), _open.get("focus"),
+                                 scale=plan["scale"], layers=False)
+        finally:
+            canvas_rtl.end()
+        gpu.state.blend_set('NONE')
 
 
 def _close(context, choice):

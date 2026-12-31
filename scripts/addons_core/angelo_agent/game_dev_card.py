@@ -14,6 +14,7 @@ from . import (
 from .ui_kit_field import FieldState
 from .ui_text import iface_, is_rtl, join, language, n_
 from .studios.gsplat_rig import card_section as gs_sec
+from .studios.level_blockout import card_section as ld_sec
 
 KIND = "game_dev"
 WIDTH = 440
@@ -58,6 +59,7 @@ TABS = (
     ("BAKE_CAGE", TAB_BAKE_CAGE),
     ("SHADERS", TAB_SHADERS),
     ("GSPLAT", gs_sec.TAB_GSPLAT),
+    ("BLOCKOUT", ld_sec.TAB_BLOCKOUT),
 )
 VAT_MODES = (
     ("SOFT_BODY", n_("Soft-Body / Cloth")),
@@ -145,6 +147,7 @@ class GameDevCard(kit.BaseCard):
         "shader_inspect", "shader_translate", "shader_bake", "shader_export",
         "gs_mesh_to_anim", "gs_bind_captured", "gs_update_rig", "gs_heatmap",
         "gs_optimize", "gs_unbind", "gs_remove", "gs_export_4dgs",
+        *ld_sec.BLOCKOUT_ACTIONS,
     })
 
     def __init__(self, source):
@@ -225,10 +228,36 @@ class GameDevCard(kit.BaseCard):
             self.tab = "BAKE_CAGE"
         elif tok in ("SHADERS", "SHADER_TRANSLATE", "TRANSLATE"):
             self.tab = "SHADERS"
+        elif tok in ("BLOCKOUT", "LEVEL_BLOCKOUT", "GREYBOX", "LD"):
+            self.tab = "BLOCKOUT"
         elif tok == "ASSETS":
             self.tab = "ASSETS"
         self.open_choice = None
         self._version += 1
+
+    def reveal_control(self, action, value=None):
+        """Unfold card and select the tab owning ``action`` for Coach spotlighting."""
+        if self.fold.folded:
+            self.fold.folded = False
+            SESSION["collapsed"] = False
+        act = str(action or "")
+        if act in ld_sec.BLOCKOUT_ACTIONS or act.startswith("ld_"):
+            self.tab = "BLOCKOUT"
+        elif act.startswith("shader_"):
+            self.tab = "SHADERS"
+        elif act.startswith("cage_") and act != "cage_bake":
+            self.tab = "BAKE_CAGE"
+        elif act.startswith("gs_"):
+            self.tab = "GSPLAT"
+        elif act in ("vat_bake", "flipbook_pack", "livelink_v2", "ai_mesh_cleanup", "game_ready_run", "game_ready_restore"):
+            self.tab = "VAT_CLEANUP"
+        elif act in ("export_link", "inspect_link"):
+            self.tab = "LIVE_LINK"
+        elif act in ("cage_bake", "uv_prep", "lod_chain", "collision_hulls", "preflight"):
+            self.tab = "ASSETS"
+        self.open_choice = None
+        self._version += 1
+        return True
 
     def _sync_defaults(self, snap):
         if not self._seeded_output and not self.output_field.text and snap.default_output_dir:
@@ -354,6 +383,8 @@ class GameDevCard(kit.BaseCard):
             self._build_bake_cage(b, snap)
         elif self.tab == "SHADERS":
             self._build_shaders(b, snap)
+        elif self.tab == "BLOCKOUT":
+            self._build_blockout(b, snap)
         elif self.tab == "GSPLAT":
             gs_sec.build_gsplat_tab(self, b, snap)
         else:
@@ -505,6 +536,27 @@ class GameDevCard(kit.BaseCard):
         b.buttons([
             ("shader_bake", None, iface_("Bake Fallbacks"), "secondary", has_mesh),
             ("shader_export", None, iface_("Export Shader Bundle"), "secondary", has_mesh),
+            ("done", None, iface_(DONE), "secondary", True),
+        ], align="left", height=28)
+
+    def _build_blockout(self, b, snap):
+        has_mesh = bool(snap.mesh_name)
+        b.paragraph(iface_(ld_sec.BLOCKOUT_HINT), 11.5, kit.MUTED, leading=1.25)
+        b.gap(4)
+        b.buttons([
+            ("ld_spawn_dummy", None, iface_("Scale Dummy"), "secondary", True),
+            ("ld_create_shape", None, iface_("Add Ramp / Stairs"), "primary", True),
+        ], align="left", height=28)
+        b.gap(3)
+        b.buttons([
+            ("ld_check_traversal", None, iface_("Check Traversal"), "secondary", True),
+            ("ld_sync_booleans", None, iface_("Sync Booleans"), "secondary", True),
+            ("ld_apply_grid", None, iface_("Triplanar Grid"), "secondary", has_mesh),
+        ], align="left", height=28)
+        b.gap(3)
+        b.buttons([
+            ("ld_place_marker", None, iface_("Spawn Marker"), "secondary", True),
+            ("ld_toggle_walkability", None, iface_("Walkability Overlay"), "secondary", True),
             ("done", None, iface_(DONE), "secondary", True),
         ], align="left", height=28)
 

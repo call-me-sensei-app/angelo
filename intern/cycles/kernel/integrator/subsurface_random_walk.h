@@ -170,17 +170,22 @@ ccl_device_forceinline float diffusion_length_dwivedi(const float alpha)
   return 1.0f / sqrtf(1.0f - powf(alpha, 2.44294f - 0.0215813f * alpha + 0.578637f / alpha));
 }
 
+ccl_device_forceinline float3 direction_from_cosine_basis(
+    const float3 T, const float3 B, const float3 D, const float cos_theta, const float randv)
+{
+  const float phi = M_2PI_F * randv;
+  const float3 dir = spherical_cos_to_direction(cos_theta, phi);
+  return to_global(dir, T, B, D);
+}
+
 ccl_device_forceinline float3 direction_from_cosine(const float3 D,
                                                     const float cos_theta,
                                                     const float randv)
 {
-  const float phi = M_2PI_F * randv;
-  const float3 dir = spherical_cos_to_direction(cos_theta, phi);
-
   float3 T;
   float3 B;
   make_orthonormals(D, &T, &B);
-  return to_global(dir, T, B, D);
+  return direction_from_cosine_basis(T, B, D, cos_theta, randv);
 }
 
 ccl_device_forceinline Spectrum subsurface_random_walk_pdf(Spectrum sigma_t,
@@ -295,6 +300,12 @@ ccl_device_inline bool subsurface_random_walk(KernelGlobals kg,
   const float guided_fraction_org = guided_fraction;
 #  endif
 
+  /* Precompute loop-invariant tangent frame and plane offset for entry normal N. */
+  float3 N_T;
+  float3 N_B;
+  make_orthonormals(N, &N_T, &N_B);
+  const float dot_P_N = dot(P, N);
+
   for (int bounce = 0; bounce < BSSRDF_MAX_BOUNCES; bounce++) {
     /* Advance random number offset. */
     rng_state.rng_offset += PRNG_BOUNCE_NUM;
@@ -333,6 +344,7 @@ ccl_device_inline bool subsurface_random_walk(KernelGlobals kg,
     float forward_stretching = 1.0f;
     float backward_pdf_factor = 0.0f;
     float backward_stretching = 1.0f;
+    float cos_scaled = 0.0f;
 
     /* For the initial ray, we already know the direction, so just do classic distance sampling. */
     if (bounce > 0) {
@@ -349,7 +361,7 @@ ccl_device_inline bool subsurface_random_walk(KernelGlobals kg,
         /* Compute distance of the random walk between the tangent plane at the starting point
          * and the assumed opposite interface (the parallel plane that contains the point we
          * found in our ray query for the opposite side). */
-        const float x = clamp(dot(ray.P - P, -N), 0.0f, opposite_distance);
+        const float x = clamp(dot_P_N - dot(ray.P, N), 0.0f, opposite_distance);
         backward_fraction = 1.0f /
                             (1.0f + expf((opposite_distance - 2.0f * x) * inv_diffusion_length));
         guide_backward = path_state_rng_1D(kg, &rng_state, PRNG_SUBSURFACE_GUIDE_DIRECTION) <
@@ -367,7 +379,7 @@ ccl_device_inline bool subsurface_random_walk(KernelGlobals kg,
         if (guide_backward) {
           cos_theta = -cos_theta;
         }
-        const float3 newD = direction_from_cosine(N, cos_theta, rand_scatter.y);
+        const float3 newD = direction_from_cosine_basis(N_T, N_B, N, cos_theta, rand_scatter.y);
         hg_pdf = phase_henyey_greenstein(dot(ray.D, newD), anisotropy);
         ray.D = newD;
       }
@@ -393,7 +405,7 @@ ccl_device_inline bool subsurface_random_walk(KernelGlobals kg,
       /* Prepare distance sampling.
        * For the backwards case, this also needs the sign swapped since now directions against
        * `sd->N` (and therefore with negative cos_theta) are preferred. */
-      const float cos_scaled = cos_theta * inv_diffusion_length;
+      cos_scaled = cos_theta * inv_diffusion_length;
       forward_stretching = 1.0f - cos_scaled;
       backward_stretching = 1.0f + cos_scaled;
       if (guided) {
@@ -447,20 +459,33 @@ ccl_device_inline bool subsurface_random_walk(KernelGlobals kg,
     Spectrum pdf = subsurface_random_walk_pdf(sigma_t, t, hit, &transmittance);
     if (bounce > 0) {
       /* Compute PDF just like we do for classic sampling, but with the stretched sigma_t. */
-      Spectrum guided_pdf = subsurface_random_walk_pdf(
-          forward_stretching * sigma_t, t, hit, nullptr);
-
-      if (have_opposite_interface) {
-        /* First step of MIS: Depending on geometry we might have two methods for guided
-         * sampling, so perform MIS between them. */
-        const Spectrum back_pdf = subsurface_random_walk_pdf(
-            backward_stretching * sigma_t, t, hit, nullptr);
+      Spectrum guided_pdf;
+      if (have_opposite_interface && reduce_max(sigma_t) * t < 40.0f) {
+        /* Factor exp(-sigma_t * t) (= transmittance) and share exp((cos_scaled * t) * sigma_t)
+         * across forward (1 - cos_scaled) and backward (1 + cos_scaled) transmittances. */
+        const Spectrum stretch_exp = exp((cos_scaled * t) * sigma_t);
+        const Spectrum fwd_T = transmittance * stretch_exp;
+        const Spectrum bwd_T = transmittance / stretch_exp;
+        guided_pdf = hit ? fwd_T : (forward_stretching * sigma_t) * fwd_T;
+        const Spectrum back_pdf = hit ? bwd_T : (backward_stretching * sigma_t) * bwd_T;
         guided_pdf = mix(
             guided_pdf * forward_pdf_factor, back_pdf * backward_pdf_factor, backward_fraction);
       }
       else {
-        /* Just include phase sampling factor otherwise. */
-        guided_pdf *= forward_pdf_factor;
+        guided_pdf = subsurface_random_walk_pdf(forward_stretching * sigma_t, t, hit, nullptr);
+
+        if (have_opposite_interface) {
+          /* First step of MIS: Depending on geometry we might have two methods for guided
+           * sampling, so perform MIS between them. */
+          const Spectrum back_pdf = subsurface_random_walk_pdf(
+              backward_stretching * sigma_t, t, hit, nullptr);
+          guided_pdf = mix(
+              guided_pdf * forward_pdf_factor, back_pdf * backward_pdf_factor, backward_fraction);
+        }
+        else {
+          /* Just include phase sampling factor otherwise. */
+          guided_pdf *= forward_pdf_factor;
+        }
       }
 
       /* Now we apply the MIS balance heuristic between the classic and guided sampling. */

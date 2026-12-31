@@ -23,22 +23,35 @@ Architecture & Modes
   * Works accurately under arbitrary 180° torso rotations, supports Cycles/EEVEE multi-step motion blur, never modifies
     your rig bones or vertex weights, and leaves an un-jiggled mesh bit-exact (``0.0 mm`` drift).
 * **Bone Mode (``mode="BONE"`` — game/VTuber export ready):**
-  * Automatically reuses existing breast/glute bones on Rigify (preferring control bones over ``DEF-``), VRM/VRoid,
-    MMD, DAZ, and CC4 rigs using whole-token boundary matching (excluding false positives like ``button_chest``), or
-    injects unconnected leaf bones (``jiggle_breast.L/R``, ``jiggle_glute.L/R``) with zero-drift anchor weight stealing
-    (``w_jiggle = f * w_anchor``, ``w_anchor' = (1 - f) * w_anchor``), 4-bone influence cap, and exact backup restoration
-    on ``REMOVE``.
+  * Automatically reuses existing breast/glute bones on Rigify (preferring control bones over ``DEF-`` and anchoring to
+    their true parent bone such as ``ORG-spine.003``), VRM/VRoid, MMD, DAZ, and CC4 rigs using whole-token boundary
+    matching (excluding false positives like ``button_chest``), or injects unconnected leaf bones (``jiggle_breast.L/R``,
+    ``jiggle_glute.L/R``) with zero-drift rigid-cluster anchor weight stealing (including Rigify ``DEF-pelvis.L/R``
+    siblings with slot-freeing consolidation into the primary anchor under the 4-bone influence cap) and exact backup
+    restoration on ``REMOVE``.
   * Bakes secondary motion non-destructively into a Blender 5.3 native ``Action.layers`` ``OFFSET`` layer
     (``Angelo_Jiggle``) with ``Base`` identity anchor keys so muting or deleting the jiggle layer restores the exact
     original animation (including NLA-only rigs).
-* **Exact Closed-Form Physics & Anatomical Regions:**
-  * Analytically integrates the damped harmonic oscillator (no RK4/Euler instability or timestep blow-up across 24–120 fps),
-    with exact periodic loop closure (``loop=True``), cut/teleport detection, asymmetric ``tanh`` inward/medial wall
-    clamping, apex-compensated volume-preserving squash-and-stretch, and 4 presets (``FIRM``, ``NATURAL``, ``SOFT``,
-    ``STYLIZED``) plus 4 clothing support modifiers (``NONE``, ``LIGHT``, ``FITTED``, ``TIGHT``).
-  * Automatically locates bilateral breast and glute lobes from chest/pelvis anchor bones and 64×48 depth-map rolling-ball
-    chest/pelvis wall baselines, warns via ``needs_check`` on loose/skirted silhouettes, and transfers weights to fitted
-    garments via nearest-body lookup so clothing moves in lockstep without clipping.
+* **Coupled Cloth + Soft-Tissue IPC Mode (``mode="COUPLED_IPC"`` — two-way frictional contact):**
+  * Drives an animated rigged character's torso kinematically (``hold = -1.0``) while simulating breast and glute regions
+    as volumetric Finite-Cell ``FLESH_TISSUE`` soft bodies coupled two-way with zero-self-intersection frictional cloth
+    garments via Angelo's native C++ ``bf_intern_angelo_deformable`` Exact IPC solver (macOS Metal/CPU, Windows CUDA/CPU,
+    Linux CUDA/CPU).
+  * Supports unrigged loose garments (slip dresses, open necklines), multi-zone garment stiffness maps
+    (``fabric_zone_mode="ANATOMICAL"`` or explicit ``fabric_zones`` vertex-group panels via ``fabric_of``), non-destructive
+    post-Armature Geometry Nodes Shape-Key playback, and quantitative contact telemetry (``median_side_gap_mm``,
+    ``median_center_gap_mm``, ``side_within_3mm_pct``, ``center_drapes_freely``, ``vertical_cushioning_pct``).
+* **Anisotropic Piecewise Physics & Anatomical Regions:**
+  * Analytically integrates a 3-axis anisotropic piecewise asymmetric damped harmonic oscillator (sub-stepped closed-form
+    propagators at ``<= 1/120 s`` for frame-rate invariance across 24–120 fps, stiffer inward chest/pelvis wall rebound
+    and softer downward drop vs snappy upward rebound), with exact Newton-shot periodic loop closure (``loop=True``),
+    cut/teleport detection, asymmetric ``tanh`` inward/medial wall clamping, multi-axis volume-preserving squash-and-stretch
+    driven by both outward normal and vertical bounce (``sx * sy * sz == 1.0``), and 4 presets (``FIRM``, ``NATURAL``,
+    ``SOFT``, ``STYLIZED``) plus 4 clothing support modifiers (``NONE``, ``LIGHT``, ``FITTED``, ``TIGHT``).
+  * Automatically locates bilateral breast and glute lobes from half-space-filtered 64×48 depth-map baselines, anchors
+    to upper-chest/existing-bone parents, applies a cohesive ``C²`` dome weight profile, warns via ``needs_check`` on
+    loose/skirted silhouettes, and transfers weights to fitted garments via nearest-body lookup so clothing moves in
+    lockstep without clipping.
   * Coexists cleanly with Angelo's native **Flesh** modifier (``Armature -> Angelo_BodyJiggle -> Flesh -> Subsurf``) with
     automatic ``flesh_attenuation``.
 * **Interactive Viewport Editor & Non-Destructive Preview:**

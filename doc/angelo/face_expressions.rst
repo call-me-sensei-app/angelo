@@ -308,10 +308,16 @@ Face capture
 (``EyeBlinkLeft``, ``eyeBlink_L``, ``eye_blink.L``), with time as a ``Timecode`` column (``HH:MM:SS:FF`` or
 ``HH:MM:SS:FF.fff``; the rate read from the frame numbers' range when the take lasts a second or more, else passed), a
 seconds column (``time``, ``seconds``, ``timestamp``) or a frame column at a passed rate. Values are clamped to 0..1;
-other columns (head and eye angles, counts) are listed as ignored. ``curves`` resamples to the scene's whole frames
-from the start frame, smooths with a Gaussian over time (no lag; default 0.02 s), scales by strength and thins keys a
-straight line between neighbours reproduces within 0.002. The operator adds a linear curve per key whose name reads
-as a shape to each chosen face's Key's current Action (above), and lengthens the scene to the take. Up to 256 MB /
+other columns (head and eye angles, counts) are listed as ignored. ``face_rig_capture.curves`` supports
+``smoothing_mode`` in ``"GAUSSIAN"`` (preserved as the direct Python API default, zero-lag 0.02 s Gaussian),
+``"ADAPTIVE"`` (blink-safe region-adaptive zero-phase smoothing run at native capture rate before peak-preserving
+frame resampling, with ``smooth`` seconds mapped continuously to adaptive strength), or ``"NONE"`` (raw bypass),
+scales by **Expression Scale** (``strength``), and thins keys a straight line between neighbours reproduces within
+0.002. Both the ``angelo.face_capture`` import operator and **Live** recordings default to ``smoothing_mode="ADAPTIVE"``;
+the operator preflights all target owners before modifying or deleting any earlier take curves, adds a linear curve per
+key whose name reads as a shape to each chosen face's Key (or Face Control Board) current Action, and lengthens the
+scene to the take. The **Face Expressions** card also exposes inline **Stabilize Face**, **Raw | Smooth**, and
+**Revert Raw** controls for non-destructive post-capture cleanup on both Shape Keys and Control Boards. Up to 256 MB /
 2,000,000 rows and an hour. Refused, naming what was found: a seconds column stepping outside 1-1,000 rows per second
 (a column in milliseconds reads 1,000 times too long), a row's time out of order with the rows around it by more than
 100 median steps (a broken row), a take past an hour, and a passed rate the rows disagree with by more than 10 times. A
@@ -330,8 +336,9 @@ Live; the card then says to set the app's target to this computer's address and 
 the app and the phone's address, a phone gone quiet (no frame for 1.5 s; the face keeps its last frame), and a
 recording's length. **Copy** puts ``address:port`` on the clipboard. **Record** (offered once frames arrive) keeps the
 frames from that moment; **Stop and Key** keys them as one take onto the
-faces from the frame the recording started on, as an imported take is keyed (``face_rig_capture.curves``, smoothed
-0.02 s); a take that cannot be keyed (a refusal found only then) keeps recording with every frame, and says why;
+faces from the frame the recording started on, as an imported take is keyed (``face_rig_capture.curves`` with
+``smoothing_mode="ADAPTIVE"``, smoothed at native arrival rate before resampling); a take that cannot be keyed (or any
+unexpected error during commit) keeps recording with every frame, and says why;
 the card's Stop Live keeps it and the port open, and closing the card always closes the port, saying the take was
 lost (known limit: if the recording's scene itself is deleted while recording, **Stop and Key** refuses without
 consuming the take so you can restore the scene with Undo first, whereas closing the card while that scene is gone

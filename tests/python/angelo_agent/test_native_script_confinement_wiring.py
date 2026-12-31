@@ -392,6 +392,29 @@ class ConfinementWiringTests(unittest.TestCase):
         source = (ADDON / "grant_guard.py").read_text(encoding="utf-8")
         self.assertEqual(source.count("script_confinement.confined()"), 2, "script_running and inside_agent_code")
 
+    def test_staging_grants_reach_native_writers_without_weakening_confined_scripts(self):
+        """Issue #18: held job staging folders allow Angelo's own native render/export writers while confined
+        scripts remain blocked, and worker-thread checks never call frames_confined() without the GIL."""
+        root = HERE.parents[2] / "source/blender/python/intern"
+        intern_hh = (root / "bpy_angelo_guard_confine_intern.hh").read_text(encoding="utf-8")
+        self.assertIn("bool may_write_for(const std::string &path, const std::string *tag, bool allow_staging = false);",
+                      intern_hh)
+        access = (root / "bpy_angelo_guard_confine_writable_access.cc").read_text(encoding="utf-8")
+        self.assertIn("PyGILState_Check() && frames_confined()", access)
+        self.assertIn("python_frames_confined()", access)
+        self.assertIn("may_write_checked(path, tag, allow_staging)", access)
+        writer_ops = (root / "bpy_angelo_guard_confine_writer_ops.cc").read_text(encoding="utf-8")
+        self.assertIn("return may_write_for(path, nullptr, true);", writer_ops)
+        self.assertIn("may_write_for(now, nullptr, true)", writer_ops)
+        self.assertIn("may_write_for(operator_absolute_path(scene->r.pic), &tag, true)", writer_ops)
+        writers = (root / "bpy_angelo_guard_confine_writers.cc").read_text(encoding="utf-8")
+        own_block = writers[writers.index("if (own > 0) {"):writers.index("return PathAccess::Allowed;",
+                                                                          writers.index("if (own > 0) {"))]
+        self.assertIn("roots_cover(own, path)", own_block)
+        self.assertIn("angelo_guard::may_write_for(plain, nullptr, true)", own_block)
+        self.assertIn("owned_paths.angelo_writes(self.staging.path)",
+                      (ADDON / "job_exports.py").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

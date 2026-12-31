@@ -63,16 +63,17 @@ def _json_bytes(obj) -> int:
 class SessionResultStore:
     """Thread-safe bounded LRU store mapping ``$res_N`` handles to full tool payloads."""
 
-    def __init__(self, max_entries=MAX_STORED_REFS):
+    def __init__(self, max_entries=MAX_STORED_REFS, *, prefix="$res_"):
         self._lock = threading.Lock()
         self._max = max(4, int(max_entries))
+        self._prefix = str(prefix or "$res_")
         self._counter = 0
         self._items = OrderedDict()
 
     def stash(self, payload, *, tag=""):
         with self._lock:
             self._counter += 1
-            ref = f"$res_{self._counter}"
+            ref = f"{self._prefix}{self._counter}"
             self._items[ref] = {"payload": copy.deepcopy(payload), "tag": str(tag or "")}
             self._items.move_to_end(ref)
             while len(self._items) > self._max:
@@ -170,7 +171,7 @@ class SessionResultStore:
         }
 
 
-_GLOBAL_STORE = SessionResultStore()
+_GLOBAL_STORE = SessionResultStore(prefix="$gres_")
 
 
 def default_store():
@@ -293,6 +294,56 @@ def compact_payload_to_budget(payload, *, tag="query", max_bytes=DEFAULT_QUERY_M
                     data["world_graph"] = {"node_count": len(data["world_graph"].get("nodes") or ())}
     if _json_bytes(trimmed) <= limit:
         return trimmed
+    # Trim dict-valued batch results (e.g. batch catalog_search) per sub-query so 'results' is preserved up to 8 queries.
+    if isinstance(trimmed.get("results"), dict):
+        for qk, sub in trimmed["results"].items():
+            if not isinstance(sub, dict): continue
+            mlist = sub.get("matches")
+            if isinstance(mlist, list):
+                for m in mlist:
+                    if isinstance(m, dict):
+                        if isinstance(m.get("description"), str) and len(m["description"]) > 72:
+                            m["description"] = m["description"][:69] + "..."
+                        if "parameters" in m and _json_bytes(m["parameters"]) > 140:
+                            m["parameters"] = list(m["parameters"].keys())[:6] if isinstance(m["parameters"], dict) else "<omitted>"
+                        if isinstance(m.get("param_names"), list) and len(m["param_names"]) > 5:
+                            m["param_names"] = m["param_names"][:5]
+            ulist = sub.get("unavailable_in_mode")
+            if isinstance(ulist, list) and ulist:
+                u0 = dict(ulist[0]) if isinstance(ulist[0], dict) else ulist[0]
+                if isinstance(u0, dict) and isinstance(u0.get("use_instead"), str) and len(u0["use_instead"]) > 96:
+                    u0["use_instead"] = u0["use_instead"][:93] + "..."
+                sub["unavailable_in_mode"] = [u0]
+        for qk, sub in trimmed["results"].items():
+            mlist = sub.get("matches") if isinstance(sub, dict) else None
+            if isinstance(mlist, list):
+                while len(mlist) > 1 and _json_bytes(trimmed) > limit - 220:
+                    mlist.pop(); trimmed["truncated"] = True
+        if _json_bytes(trimmed) > limit - 180:
+            compact_res = {}
+            for qk, sub in trimmed["results"].items():
+                if not isinstance(sub, dict):
+                    compact_res[qk] = sub; continue
+                item = {
+                    **{k: sub[k] for k in ("scope", "query", "total_tools") if k in sub},
+                    "matches": [
+                        {k: m[k] for k in ("name", "kind", "call_via") if k in m} if isinstance(m, dict) else m
+                        for m in (sub.get("matches") or ())[:2]
+                    ],
+                }
+                if sub.get("unavailable_in_mode"):
+                    u0 = sub["unavailable_in_mode"][0]
+                    if isinstance(u0, dict): item["unavailable_in_mode"] = [u0]
+                compact_res[qk] = item
+            trimmed["results"] = compact_res
+            trimmed["truncated"] = True
+        if _json_bytes(trimmed) > limit - 180:
+            trimmed["results"] = {
+                str(qk)[:40]: [m.get("name", m.get("kind", "")) for m in (sub.get("matches") or ())[:1] if isinstance(m, dict)]
+                if isinstance(sub, dict) else sub
+                for qk, sub in trimmed["results"].items()
+            }
+            trimmed["truncated"] = True
     # Trim largest known list/dict fields first
     for list_key in ("matches", "results", "objects", "items", "changes", "operations"):
         val = trimmed.get(list_key)

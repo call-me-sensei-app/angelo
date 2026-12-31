@@ -681,4 +681,12 @@ HELPERS = frozenset({
     "v330_benchmark_tasks.py",   # Wave 2C 10-task benchmark definitions, milestone scoring & ablation arms.
     "v330_benchmark_checkers.py",   # Wave 2C independent raw-bpy .blend checkers for the 10 benchmark tasks.
     "pmx_fixtures.py",   # Synthetic PMX model & PNG fixtures for PMX Blender and GUI suites (no Blender).
+    # v4.1.0 shared host/live E2E fixtures and helpers for Hair Guide Cage, Parametric Character & Tailor/Airflow/IPC.
+    "hair_guide_cage_fixtures.py",
+    "parametric_character_e2e_audit.py",
+    "v410_host_airflow.py", "v410_host_fixture.py", "v410_host_pipeline.py", "v410_host_pointcache.py",
+    "v410_host_refinement.py", "v410_host_rollback.py", "v410_host_tailor.py",
+    "v410_live_airflow.py", "v410_live_fixture.py", "v410_live_graph_rollback.py", "v410_live_groom_rollback.py",
+    "v410_live_pipeline.py", "v410_live_pointcache.py", "v410_live_publication.py", "v410_live_refine_animation.py",
+    "v410_live_refine_rollback.py", "v410_live_refinement.py", "v410_live_retessellation.py", "v410_live_tailor.py",
 })

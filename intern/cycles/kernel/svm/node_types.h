@@ -643,6 +643,24 @@ struct SVMNodeTexVoronoi {
 static_assert(alignof(SVMNodeTexVoronoi) <= alignof(uint));
 static_assert(sizeof(SVMNodeTexVoronoi) % sizeof(uint) == 0);
 
+/* NODE_TEX_VORONOI_3TAP */
+struct SVMNodeTexVoronoi3Tap {
+  float scale;
+  float randomness;
+  uint8_t normalize;
+  SVMStackOffset coord_c;
+  SVMStackOffset coord_dx;
+  SVMStackOffset coord_dy;
+  SVMStackOffset distance_c_offset;
+  SVMStackOffset color_c_offset;
+  SVMStackOffset position_c_offset;
+  SVMStackOffset distance_dx_offset;
+  SVMStackOffset distance_dy_offset;
+  uint8_t _pad[3];
+};
+static_assert(alignof(SVMNodeTexVoronoi3Tap) <= alignof(uint));
+static_assert(sizeof(SVMNodeTexVoronoi3Tap) % sizeof(uint) == 0);
+
 /* NODE_TEX_GABOR */
 struct SVMNodeTexGabor {
   NodeGaborType gabor_type;
@@ -1342,5 +1360,138 @@ struct SVMNodeSceneTime {
 };
 static_assert(alignof(SVMNodeSceneTime) <= alignof(uint));
 static_assert(sizeof(SVMNodeSceneTime) % sizeof(uint) == 0);
+
+/* NODE_TEX_ANGELO_SOLID */
+struct SVMNodeTexAngeloSolid {
+  int matter;
+  int face_mode;
+  SVMInputFloat3 normal;
+  SVMInputFloat3 tint;
+  SVMInputFloat3 half_size;
+  SVMInputFloat scale;
+  SVMInputFloat seed;
+  SVMInputFloat burn;
+  SVMInputFloat wet;
+  SVMInputFloat wear;
+  SVMInputFloat min_footprint;
+  SVMStackOffset coordinates;
+  SVMStackOffset color_offset;
+  SVMStackOffset normal_offset;
+  SVMStackOffset roughness_offset;
+  SVMStackOffset height_offset;
+  SVMStackOffset metallic_offset;
+  uint8_t _pad[2];
+};
+static_assert(alignof(SVMNodeTexAngeloSolid) <= alignof(uint));
+static_assert(sizeof(SVMNodeTexAngeloSolid) % sizeof(uint) == 0);
+
+/* NODE_TEX_ANGELO_EARTH */
+struct SVMNodeTexAngeloEarth {
+  int earth_type;
+  SVMInputFloat3 normal;
+  SVMInputFloat scale;
+  SVMInputFloat depth;
+  SVMInputFloat loose;
+  SVMInputFloat saturation;
+  SVMInputFloat water_film;
+  SVMInputFloat wear;
+  SVMInputFloat cover;
+  SVMInputFloat min_footprint;
+  SVMStackOffset coordinates;
+  SVMStackOffset color_offset;
+  SVMStackOffset normal_offset;
+  SVMStackOffset roughness_offset;
+  SVMStackOffset height_offset;
+  uint8_t _pad[3];
+};
+static_assert(alignof(SVMNodeTexAngeloEarth) <= alignof(uint));
+static_assert(sizeof(SVMNodeTexAngeloEarth) % sizeof(uint) == 0);
+
+/* NODE_TEX_ANGELO_SNOW */
+struct SVMNodeTexAngeloSnow {
+  int snow_preset;
+  SVMInputFloat3 normal;
+  SVMInputFloat3 under_color;
+  SVMInputFloat scale;
+  SVMInputFloat density;
+  SVMInputFloat grain_size;
+  SVMInputFloat broken;
+  SVMInputFloat groomed;
+  SVMInputFloat wind;
+  SVMInputFloat wind_angle;
+  SVMInputFloat wetness;
+  SVMInputFloat thickness;
+  SVMInputFloat glint_scale;
+  SVMInputFloat min_footprint;
+  SVMStackOffset coordinates;
+  SVMStackOffset color_offset;
+  SVMStackOffset normal_offset;
+  SVMStackOffset roughness_offset;
+  SVMStackOffset height_offset;
+  SVMStackOffset reach_offset;
+  SVMStackOffset glint_normal_offset;
+  SVMStackOffset glint_mask_offset;
+  SVMStackOffset glint_color_offset;
+  SVMStackOffset glint_roughness_offset;
+  uint8_t _pad[2];
+};
+static_assert(alignof(SVMNodeTexAngeloSnow) <= alignof(uint));
+static_assert(sizeof(SVMNodeTexAngeloSnow) % sizeof(uint) == 0);
+
+/* NODE_TEX_ANGELO_CLOTH */
+struct SVMNodeTexAngeloCloth {
+  int cloth_family;
+  int cloth_preset;
+  SVMInputFloat3 normal;
+  SVMInputFloat3 tint;
+  SVMInputFloat tint_strength;
+  SVMInputFloat scale;
+  SVMInputFloat seed;
+  SVMInputFloat width;
+  SVMInputFloat wear;
+  SVMInputFloat rip;
+  SVMInputFloat min_footprint;
+  SVMStackOffset coordinates;
+  SVMStackOffset color_offset;
+  SVMStackOffset normal_offset;
+  SVMStackOffset roughness_offset;
+  SVMStackOffset height_offset;
+  SVMStackOffset metallic_offset;
+  SVMStackOffset alpha_offset;
+  SVMStackOffset tangent_offset;
+};
+static_assert(alignof(SVMNodeTexAngeloCloth) <= alignof(uint));
+static_assert(sizeof(SVMNodeTexAngeloCloth) % sizeof(uint) == 0);
+
+/* NODE_TEX_ANGELO_SCRATCHES */
+struct SVMNodeTexAngeloScratches {
+  int pattern;
+  SVMInputFloat3 normal;
+  SVMInputFloat3 ref_tangent;
+  SVMInputFloat scale;
+  SVMInputFloat density;
+  SVMInputFloat width;
+  SVMInputFloat length;
+  SVMInputFloat direction;
+  SVMInputFloat spread;
+  SVMInputFloat curvature;
+  SVMInputFloat roughness;
+  SVMInputFloat anisotropy;
+  SVMInputFloat relief;
+  SVMInputFloat seed;
+  SVMInputFloat min_footprint;
+  SVMStackOffset coordinates;
+  SVMStackOffset mask_offset;
+  SVMStackOffset anisotropic_offset;
+  SVMStackOffset tangent_offset;
+  SVMStackOffset rotation_offset;
+  SVMStackOffset roughness_offset;
+  SVMStackOffset depth_order_offset;
+  SVMStackOffset normal_offset;
+  SVMStackOffset scratch_dir_offset;
+  uint8_t _pad[3];
+};
+static_assert(alignof(SVMNodeTexAngeloScratches) <= alignof(uint));
+static_assert(sizeof(SVMNodeTexAngeloScratches) % sizeof(uint) == 0);
 
 CCL_NAMESPACE_END

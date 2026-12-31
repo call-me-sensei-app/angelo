@@ -275,8 +275,10 @@ void PathTraceWorkGPU::alloc_integrator_queue()
 
 void PathTraceWorkGPU::alloc_integrator_sorting()
 {
-  if (device_scene_->data.max_shaders <= 1) {
-    /* Single-shader scenes (common for game props and baking) need no shader sorting.
+  if (device_scene_->data.max_shaders <= 1 ||
+      device_scene_->num_surface_shader_sort_classes <= 1)
+  {
+    /* Single-shader (or single execution-class) scenes need no shader sorting.
      * Keep sort_partition_divisor >= 1 so INTEGRATOR_SORT_KEY never divides by zero. */
     num_sort_partitions_ = 1;
     use_local_atomic_sort_ = false;
@@ -745,8 +747,10 @@ void PathTraceWorkGPU::enqueue_path_iteration(DeviceKernel kernel, const int num
   IntegratorQueueCounter *queue_counter = integrator_queue_counter_.data();
   const int num_queued = queue_counter->num_queued[kernel];
 
-  if (kernel_uses_sorting(kernel)) {
-    /* Compute array of active paths, sorted by shader. */
+  if (kernel_uses_sorting(kernel) && (!use_local_atomic_sort_ || num_queued > 64)) {
+    /* Compute array of active paths, sorted by shader. When using local atomic sorting
+     * (no persistent sort_key_counter maintained on device), skip two-pass sorting for tiny
+     * <= 64-path bounce tails that fit in 1-2 warps/wavefronts. */
     work_size = num_queued;
     d_path_index = queued_paths_.device_pointer;
 
@@ -1563,7 +1567,9 @@ int PathTraceWorkGPU::shadow_catcher_count_possible_splits()
 
 bool PathTraceWorkGPU::kernel_uses_sorting(DeviceKernel kernel)
 {
-  if (device_scene_->data.max_shaders <= 1) {
+  if (device_scene_->data.max_shaders <= 1 ||
+      device_scene_->num_surface_shader_sort_classes <= 1)
+  {
     return false;
   }
   return (kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE ||

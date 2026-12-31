@@ -89,11 +89,11 @@ ccl_device_inline Float3Type svm_texco_camera(KernelGlobals kg,
 }
 
 template<typename Float3Type>
-ccl_device_noinline Float3Type svm_node_tex_coord_eval(KernelGlobals kg,
-                                                       ccl_private ShaderData *sd,
-                                                       const PathRayVisibility path_visibility,
-                                                       const NodeTexCoord type,
-                                                       ccl_private int *offset)
+ccl_device_inline Float3Type svm_node_tex_coord_eval(KernelGlobals kg,
+                                                     ccl_private ShaderData *sd,
+                                                     const PathRayVisibility path_visibility,
+                                                     const NodeTexCoord type,
+                                                     ccl_private int *offset)
 {
   Float3Type data;
 

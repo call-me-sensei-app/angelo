@@ -13,6 +13,7 @@ from . import (
 from .char_studio_spec import WEAVE_PRESET_SPECS
 from .studios.cornea_eye import card_section as eye_sec
 from .studios.gnm_head import card_section as gnm_sec
+from .studios.parametric_character import card_section as param_sec
 from .studios.gnm_head.card_section import (  # noqa: F401
     GNM_MODE_CHOICES,
     GNM_PRESET_CHOICES,
@@ -101,7 +102,7 @@ SLIDER_SPECS = {
     "plantar_load": ("plantar_load", 0.0, 1.0, 0.05), "arch_lift": ("arch_lift", -0.8, 0.8, 0.05),
     "toe_splay": ("toe_splay", 0.0, 1.2, 0.05),
     "nail_bed_depth": ("nail_bed_depth", 0.0, 1.0, 0.05), "toe_groove_strength": ("toe_groove_strength", 0.0, 1.0, 0.05),
-    "relief": ("relief", 0.0, 1.8, 0.05), **gnm_sec.GNM_SLIDER_SPECS, **eye_sec.EYE_SLIDER_SPECS,
+    "relief": ("relief", 0.0, 1.8, 0.05), **gnm_sec.GNM_SLIDER_SPECS, **eye_sec.EYE_SLIDER_SPECS, **param_sec.CHAR_COUPLED_SLIDER_SPECS,
 }
 
 CHIP_DONE, CHIP_WARN, ERROR_KIND, INFO_KIND = "done", "needs_you", "error", "info"  # i18n: status kinds
@@ -128,6 +129,13 @@ class Snapshot:
     gnm_setup_running: bool = False
     gnm_setup_failed: bool = False
     gnm_setup_status: str = ""
+    gnm_is_head: bool = False
+    gnm_active_version: str = ""
+    gnm_slider_count: int = 0
+    gnm_sliders_mm: tuple = ()
+    gnm_pbr_res: int = 0
+    gnm_facial_hair_summary: str = ""
+    coupled_recipe: tuple = ()
 
 
 class CharStudioCard(kit.BaseCard):
@@ -139,7 +147,7 @@ class CharStudioCard(kit.BaseCard):
         "skin_reduce", "bake_textile", "paint_fit_map",
         *gnm_sec.GNM_SCENE_ACTIONS,
         "avatar_analyze", "avatar_mask", "avatar_restore", "avatar_atlas", "avatar_export_copy",
-        *eye_sec.EYE_SCENE_ACTIONS,
+        *eye_sec.EYE_SCENE_ACTIONS, *param_sec.CHAR_COUPLED_SCENE_ACTIONS,
     })
 
     def __init__(self, source):
@@ -152,6 +160,7 @@ class CharStudioCard(kit.BaseCard):
         self._splay_dirty = False
         self.shoulder_scale = self.chest_scale = self.waist_scale = self.hip_scale = self.thigh_scale = 1.0
         self.write_as_shape_key = True
+        param_sec.init_char_coupled_state(self)
         self.plantar_load = 0.45
         self.arch_lift = 0.20
         self.toe_splay = 0.0
@@ -204,9 +213,25 @@ class CharStudioCard(kit.BaseCard):
 
     def _sync_obj(self, snap):
         if snap.object_name != self._height_obj:
+            prev_obj = self._height_obj
             self._height_obj = snap.object_name
             self._height_dirty = False
             self.height_cm = round(snap.measured_height_cm, 1) if 120.0 <= snap.measured_height_cm <= 210.0 else 165.0
+            if prev_obj or snap.gnm_sliders_mm:
+                gnm_sec._sync_mm_value_from_snap(self, snap)
+            param_sec.hydrate_char_coupled_state(self, snap)
+
+    def add_gnm_portrait_photos(self, filepaths):
+        cur = list(getattr(self, "gnm_portrait_paths", ()) or ())
+        for fp in filepaths:
+            s = str(fp or "").strip()
+            if s and s not in cur and len(cur) < 5:
+                cur.append(s)
+        self.gnm_portrait_paths = cur[:5]
+        self.head_open = True
+        self.gnm_mode = "HEAD"
+        self.gnm_head_tab = "PORTRAIT"
+        self._version += 1
 
     def version(self):
         snap = self.source.snapshot()
@@ -222,6 +247,7 @@ class CharStudioCard(kit.BaseCard):
             self.ext_open, self.skin_open, self.textile_open, self.avatar_open,
             self.avatar_platform, self.avatar_mode, eye_sec.eye_version_key(self),
             gnm_sec.gnm_version_key(self, snap),
+            snap.coupled_recipe, param_sec.char_coupled_version_key(self),
             self.open_choice, self.status, self.error,
             self.fold.folded, SESSION["anchor"], self._version, language(),
         )
@@ -309,6 +335,7 @@ class CharStudioCard(kit.BaseCard):
             b.toggle("toggle_sk", None, iface_(SHAPE_KEY_TOGGLE), self.write_as_shape_key)
             b.gap(3)
             b.buttons([("apply_proportions", None, iface_(APPLY_PROP_BTN), "primary", has_obj)], align="left", height=28)
+            param_sec.build_char_coupled_controls(self, b, kit, has_obj, has_recipe=bool(snap.coupled_recipe))
         b.gap(3)
 
         b.disclosure("toggle_ext", iface_(EXT_SECTION), self.ext_open)
@@ -411,7 +438,9 @@ class CharStudioCard(kit.BaseCard):
                 "toggle_clearance": "apply_chord_clearance",
             }[action]
             setattr(self, attr, not getattr(self, attr))
-        elif gnm_sec.handle_gnm_action(self, action, value):
+        elif param_sec.handle_char_coupled_ui_action(self, action):
+            pass
+        elif gnm_sec.handle_gnm_action(self, action, value, snap=self.source.snapshot()):
             pass
         elif action == "weave_type":
             self.weave_type = str(value)
@@ -425,7 +454,7 @@ class CharStudioCard(kit.BaseCard):
         elif action in ("camera_preset", "max_influences", "resolution", "fit_mode", "avatar_platform", "avatar_mode"):
             setattr(self, action, str(value))
             self.open_choice = None
-        elif ctrl.step_slider(self, action, value, SLIDER_SPECS):
+        elif ctrl.step_slider(self, action, value, {**SLIDER_SPECS, **gnm_sec.dynamic_gnm_slider_specs(self)}):
             skey = value[0] if isinstance(value, tuple) and value else value
             if skey == "height_cm":
                 self._height_dirty = True
@@ -451,10 +480,11 @@ class CharStudioCard(kit.BaseCard):
                 "avatar_platform": self.avatar_platform, "avatar_mode": self.avatar_mode,
                 **gnm_sec.collect_gnm_params(self),
                 **eye_sec.collect_eye_params(self),
+                **param_sec.collect_char_coupled_params(self, action),
             }
             ok, kind, title, body = self.source.apply(action, host, params=params)
             self.error, self.status = ("" if ok else title), ((kind, title, body) if (ok and title) else None)
-            if ok and action in ("measure", "apply_proportions"):
+            if ok and action in ("measure", "apply_proportions", "apply_coupled_recipe", "reset_coupled_recipe"):
                 snap_now = self.source.snapshot()
                 self._height_obj, self._height_dirty = snap_now.object_name, False
                 if 120.0 <= snap_now.measured_height_cm <= 210.0: self.height_cm = round(snap_now.measured_height_cm, 1)

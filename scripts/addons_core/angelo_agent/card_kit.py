@@ -39,6 +39,7 @@ from .card_kit_fit import fit, scroll_box_at  # noqa: E402,F401  Forwarded to ho
 from .ui_kit_select import (dismiss_popover, has_live_popover, invalidate_popover,  # noqa: E402,F401
                             popover_key)   # Forwarded to hosts.
 from .ui_kit_builder import KitBuilder  # noqa: E402
+from .card_kit_rhythm import Rhythm, buttons_flow, flow  # noqa: E402
 from . import card_kit_focus as focus_by_place  # noqa: E402
 from .card_kit_focus import tab_step  # noqa: E402,F401  Forwarded: every kit host steps Tab with ``kit.tab_step``.
 
@@ -202,8 +203,9 @@ def turn(plan, ui, event, x, y):
     return True
 
 
-class Builder(KitBuilder):
-    """Collects a card's content top-down, then places it in a region (``KitBuilder`` adds ``ui_kit`` components)."""
+class Builder(KitBuilder, Rhythm):
+    """Collects a card's content top-down, then places it in a region (``KitBuilder`` adds ``ui_kit`` components;
+    ``Rhythm`` the cursor, ``gap`` and the spacing floors between what it emits: card_kit_rhythm)."""
 
     def __init__(self, view, scale, width, ui=None, padding=26):
         self.view, self.s, self.ui = view, scale, ui or UiState()
@@ -233,18 +235,16 @@ class Builder(KitBuilder):
         return [line.rstrip("\n") for line, _ in self.view.wrap(text, max(40, int(width)), round(size, 2), font)]
 
     # -- content -------------------------------------------------------------------------------
-    def gap(self, pixels):
-        self.y += pixels * self.s
-
-    def paragraph(self, text, size, color=None, x=None, width=None, leading=1.5, mono=False):
-        """Wrapped text at the cursor; returns the number of lines."""
+    def paragraph(self, text, size, color=None, x=None, width=None, leading=1.5, mono=False, role=None):
+        """Wrapped text at the cursor; returns the number of lines. ``role``: its kind (card_kit_rhythm.paragraph_kind)."""
         x, color = self.pad if x is None else x, tk.MUTED if color is None else color
         lines = self.lines(text, width or self.inner, size * self.s, mono)
-        height = size * self.s * leading
+        kind, height = self._text_settle(lines, size, color, x, role), size * self.s * leading
         for line in lines:
             if line:
                 self.items.append(("text", line, x, self.y, size * self.s, height, color, mono))
             self.y += height
+        self._ended(kind)
         return len(lines)
 
     def heading(self, text, size=21, color=None, x=None, width=None):
@@ -258,6 +258,7 @@ class Builder(KitBuilder):
         dot = tk.TEAL if dot is None else dot
         indent = 20 * self.s
         for text in texts:
+            self._settle("text")   # The dot goes where the line will.
             top = self.y
             count = self.paragraph(text, size, color, x=self.pad + indent, width=self.inner - indent)
             self.items.append(("dot", self.pad + 5 * self.s, top + size * self.s * 0.75, 3.2 * self.s, dot))
@@ -266,16 +267,18 @@ class Builder(KitBuilder):
     def icon(self, kind, x, y, size):
         self.items.append(("icon", kind, x, y, size * self.s))
 
+    @flow("rule")
     def rule(self):
         self.items.append(("rule", self.pad, self.y, self.inner))
         self.y += 1 * self.s
 
+    @buttons_flow
     def buttons(self, specs, align="right", size=13.5, height=36, left=()):
         """A row of buttons ``[(action, value, label, style, enabled)]``; rows wrap if they do not fit.
 
         ``left`` buttons start at the left edge of the same row when everything fits on one line.
         """
-        s, gap, padx, h = self.s, 10 * self.s, 18 * self.s, height * self.s
+        s, gap, padx, h = self.s, tk.GAP_INLINE * self.s, 18 * self.s, height * self.s
 
         def sized(spec):   # A label wider than the card wraps, in a button as wide as the card (a translation at 4x).
             width = self.measure(spec[2], size * s) + 2 * padx
@@ -310,8 +313,8 @@ class Builder(KitBuilder):
             x = self.pad + (self.inner - row_width(right_part) if align == "right" else 0)
             for item in right_part:
                 x = self._button(item, x, size, tall)
-            self.y += tall + gap
-        self.y -= gap
+            self.y += tall + tk.GAP_ROW * s   # A wrapped row keeps the rhythm of stacked rows (card_kit_rhythm).
+        self.y -= tk.GAP_ROW * s
         self.actions = tuple(self.items[first:])   # A footer while nothing else lies at or below it.
 
     def _button(self, item, x, size, h):
@@ -320,11 +323,12 @@ class Builder(KitBuilder):
         if enabled:
             self.hits.append((x, self.y, width, h, action, value))
             self.focus.append((action, value))
-        return x + width + 10 * self.s
+        return x + width + tk.GAP_INLINE * self.s
 
     # A checkbox and a disclosure row (card_kit_rows).
     checkbox, disclosure, covers = rows.checkbox, rows.disclosure, rows.covers
 
+    @flow("control")
     def scrollbox(self, key, content, height, size=11.5, mono=True):
         """A clipped, wheel-scrollable text area: the crash report as it will be sent, or the full release notes.
 
@@ -358,6 +362,7 @@ class Builder(KitBuilder):
     def spinner(self, x, y, radius):
         self.items.append(("spinner", x, y, radius * self.s))
 
+    @flow("control")
     def progress(self, fraction, height=6):
         """A full-width bar: a dark track with a teal fill for ``fraction`` (0 to 1) of it."""
         h = height * self.s
@@ -370,7 +375,7 @@ class Builder(KitBuilder):
 
     # -- placing -------------------------------------------------------------------------------
     def height(self):
-        return self.y + self.pad
+        return self._y + self.pad   # Raw: asking the height never commits a floor (card_kit_rhythm).
 
     def place(self, x0, y_top, modal, region):
         """The ``Plan`` with the card's top-left corner at ``(x0, y_top)`` (region pixels, y up), moved inside the free
@@ -378,6 +383,7 @@ class Builder(KitBuilder):
         Adjust Last Operation, the shelf's pills) but never past the region's top, so no card keeps a control under
         them. Taller than the room left above them, it scrolls below its heading (``card_kit_fit.auto_scroll``). Ops a
         card adds after placing read ``plan.card``."""
+        self.seal()   # Content complete: no spacing floor trails it (card_kit_rhythm).
         full, s = section.natural_height(self), self.s   # Unlimited: a limited section may grow back.
         x0, y_top, inset = card_room.place(self.ui, x0, y_top, self.width, full, s, region)
         if region is not None:   # Its own scroll section if the card then fits, else all of it below its heading.

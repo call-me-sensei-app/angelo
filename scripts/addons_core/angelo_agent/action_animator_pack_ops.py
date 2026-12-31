@@ -116,7 +116,10 @@ def apply_anim_motion_tools(context, obj, operation):
     fs = params.get("frame_start")
     fe = params.get("frame_end")
 
-    if op in ("TEMP_PIVOT", "MULTI_PIVOT_APPLY", "MULTI_PIVOT_INSPECT"):
+    if op in (
+        "TEMP_PIVOT", "MULTI_PIVOT_APPLY", "MULTI_PIVOT_INSPECT",
+        "PIVOT_BANK_SET", "PIVOT_BANK_PRESETS", "PIVOT_BANK_ROTATE", "PIVOT_BANK_REMOVE",
+    ):
         from .action_pivot_ops import apply_pivot_motion_op
         return apply_pivot_motion_op(context, obj, operation)
 

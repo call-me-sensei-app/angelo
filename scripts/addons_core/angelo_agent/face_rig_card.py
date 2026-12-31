@@ -392,7 +392,7 @@ class FaceCard(kit.BaseCard):
         if action in {"find_cancel", "find_confirmed"}:
             self.confirm_find = False
             action = "find" if action == "find_confirmed" else "noop"
-        if action in {"port", "live", "live_stop", "record"}:
+        if action in {"port", "live", "live_stop", "record", "face_stabilize", "face_toggle_raw", "face_revert_raw"}:
             self.error = self._live_act(action, value, face, host)
             self._version += 1
             host.redraw()

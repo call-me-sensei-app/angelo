@@ -209,6 +209,7 @@ def _draw():
     if _view["view"] is None:
         from .card_view import View
         _view["view"] = View()
+    from . import ui_tokens
     from .library_overlay_draw import free_span
     view, scale = _view["view"], context.preferences.system.ui_scale
     top, left, right = free_span(area, region)   # The note is drawn unmirrored: the span as on screen.
@@ -219,9 +220,10 @@ def _draw():
         shown.pop(pointer, None)
         return
     x, y, w, h = spot
-    view.shape(x, y, w, h, kit.PANEL, h / 2)
-    ui_kit.outline((x, y, w, h), h / 2, max(1.0, scale), kit.LINE)
-    view.text(text, x + PAD * scale, y + (h - SIZE * scale) / 2 + 2 * scale, SIZE * scale, kit.TEXT)
+    with ui_tokens.themed():
+        view.shape(x, y, w, h, kit.PANEL, h / 2)
+        ui_kit.outline((x, y, w, h), h / 2, max(1.0, scale), kit.LINE)
+        view.text(text, x + PAD * scale, y + (h - SIZE * scale) / 2 + 2 * scale, SIZE * scale, kit.TEXT)
     shown[pointer] = True
 
 

@@ -183,13 +183,14 @@ def _place(state, kind, wait, cx, cy, size):
     replay([place], time.monotonic())
 
 
-def paint(state, painter):
+def paint(state, painter, *, mark=True):
     """Draw ``painter(now)`` now or, while the chat's picture is kept, over it on every marble frame.
 
     For live-row parts that change with time and nothing else (the clock chip, ``chat_rows._live_clock``): a frame
-    then costs the painter, not a layout of the whole chat.
+    then costs the painter, not a layout of the whole chat. Pass ``mark=False`` for non-marble overlays (such as the
+    blinking composer caret) so they do not keep the marble wait timer unpaused when every marble mark is off-screen.
     """
-    place = {"state": state, "kind": "paint", "paint": painter}
+    place = {"state": state, "kind": "paint", "paint": painter, "mark": mark}
     if placing:
         import gpu
         place.update(matrix=gpu.matrix.get_model_view_matrix().copy(), scissor=scissor_rect.current())

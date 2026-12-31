@@ -141,8 +141,9 @@ _MINIMAL_PARAM_OVERRIDES = {
     "mesh_loop_cut": {"edge_indices": [0], "cuts": 1},
     "fcurve_edit": {"operation": "SET_INTERPOLATION", "data_path": "location", "interpolation": "BEZIER"},
     "sim_cache_manage": {"operation": "INSPECT", "cache_dir": "Caches/AngeloSim"},
-    "fluid_whitewater_sim": {"liquid_object": "Angelo_Liquid", "advect_steps": 2},
-    "fluid_vdb_sequence": {"sim_mode": "SMOKE", "frames": 4, "output_dir": "Exports/AngeloVDB"},
+    "fluid_liquid_sim": {"preset": "ESPRESSO_POUR", "quality_tier": "DRAFT", "frames": 8, "cache_sequence": True, "alias": "cup"},
+    "fluid_whitewater_sim": {"liquid_object": "$cup", "bubble_mode": "SURFACE_BUBBLES", "bubble_count": 32},
+    "fluid_vdb_sequence": {"sim_mode": "STEAM_PLUME", "advection_mode": "BFECC", "liquid_object": "$cup", "frames": 8, "output_dir": "Exports/AngeloVDB"},
     "gnm_head_studio": {"operation": "PACK_STATUS"},
     "char_foot_contact": {"operation": "INSPECT"},
     "hair_dynamics_sim": {"operation": "INSPECT", "groom_object": "Groom"},
@@ -189,6 +190,7 @@ _MINIMAL_PARAM_OVERRIDES = {
     "vfx_shot_ops": {"operation": "HELP"},
     "crowd_studio_ops": {"operation": "INSPECT"},
     "painterly_studio_ops": {"operation": "INSPECT"},
+    "vrm_studio_ops": {"operation": "INSPECT"},
 }
 
 # Explicit, fail-closed allow-list of pure read-only scene-program operations.
@@ -198,7 +200,7 @@ READ_ONLY_OP_VALUES = {
     "scene_checkpoint": ("operation", frozenset({"LIST", "DIFF"})),
     "character_conform": ("operation", frozenset({"INSPECT", "REPAIR_PROXY"})),
     "rig_transfer": ("operation", frozenset({"INSPECT"})),
-    "anim_leg_antipop": ("operation", frozenset({"INSPECT"})),
+    "anim_leg_antipop": ("operation", frozenset({"INSPECT", "LIVE_SOFT_IK_INSPECT"})),
     "anim_motion_tools": ("operation", frozenset({"SELECTION_SET_INSPECT", "PATH_INSPECT", "MULTI_PIVOT_INSPECT"})),
     "scene_take_manage": ("operation", frozenset({"LIST"})),
     "light_mixer_adjust": ("operation", frozenset({"LIST"})),
@@ -209,18 +211,26 @@ READ_ONLY_OP_VALUES = {
     "arch_ifc_io": ("operation", frozenset({"INSPECT_IFC"})),
     "digital_asset_package": ("operation", frozenset({"INSPECT_ASSET"})),
     "foliage_studio": ("operation", frozenset({"LIST_LIBRARY", "DESCRIBE"})),
-    "garment_pattern_graph": ("operation", frozenset({"INSPECT"})),
+    "garment_pattern_graph": ("operation", frozenset({"INSPECT", "SUGGEST_SEAMS", "TAILOR_INSPECT"})),
     "garment_pattern_tools": ("operation", frozenset({"MEASURE_EASE", "MEASURE_TAPE"})),
+    "garment_procedural_shell": ("operation", frozenset({"YARN_WEAVE_INSPECT", "COSTUME_TRIM_INSPECT", "FINISHED_VIEW_INSPECT", "TAILOR_INSPECT"})),
+    "deformable_physics_sim": ("operation", frozenset({"INSPECT_IPC", "INSPECT_SWEEP", "CHECK_FIT_SLIDE"})),
+    "multiphysics_coupled_sim": ("operation", frozenset({
+        "INSPECT_JOLT", "DOMAIN_PREVIEW", "INSPECT_FLOW", "INSPECT_RECIPE",
+        "INSPECT_PIPELINE", "VALIDATE_PIPELINE", "PLAN_SIMULATION", "INSPECT_RESULT", "COMPARE_RESULTS",
+    })),
+    "fluid_liquid_sim": ("operation", frozenset({"INSPECT_APIC"})),
     "game_preflight_export": ("operation", frozenset({"PREFLIGHT_AUDIT"})),
     "arch_sun_study": ("operation", frozenset({"ANNUAL_SOLSTICE_AUDIT"})),
     "jewelry_preflight": ("operation", frozenset({"METAL_WEIGHT"})),
     "motion_prompt_timeline": ("operation", frozenset({"PLAN_INCREMENTAL"})),
     "char_pose_support": ("operation", frozenset({"POSE_OVERLAP_AUDIT"})),
     "sim_cache_manage": ("operation", frozenset({"INSPECT", "VERIFY"})),
-    "gnm_head_studio": ("operation", frozenset({"PACK_STATUS"})),
+    "gnm_head_studio": ("operation", frozenset({"PACK_STATUS", "LIST_SLIDERS", "INSPECT_HEAD"})),
     "char_foot_contact": ("operation", frozenset({"INSPECT"})),
     "hair_dynamics_sim": ("operation", frozenset({"INSPECT"})),
-    "pose_library_ops": ("operation", frozenset({"LIST"})),
+    "stylized_hair_panel": ("operation", frozenset({"INSPECT"})),
+    "pose_library_ops": ("operation", frozenset({"LIST", "SEARCH_BANK", "INSPECT_POSE"})),
     "treegen_studio": ("operation", frozenset({"CATALOG"})),
     "print_prep_ops": ("operation", frozenset({"FASTENER_SPEC"})),
     "dcc_parity_tools": ("operation", frozenset({"CUTTER_LIST"})),
@@ -247,12 +257,13 @@ READ_ONLY_OP_VALUES = {
     "shader_translate_ops": ("operation", frozenset({"INSPECT", "DIAGNOSE", "TRANSLATE"})),
     "gsplat_studio_ops": ("operation", frozenset({"INSPECT", "DIAGNOSE"})),
     "puppet_25d_ops": ("operation", frozenset({"INSPECT"})),
-    "rig_anim_studio_ops": ("operation", frozenset({"INSPECT"})),
+    "rig_anim_studio_ops": ("operation", frozenset({"INSPECT", "SECONDARY_CHAIN_INSPECT"})),
     "gsplat_rig_ops": ("operation", frozenset({"INSPECT"})),
     "weathering_ops": ("operation", frozenset({"INSPECT", "DIAGNOSE"})),
     "motion_ref_deck_ops": ("operation", frozenset({"INSPECT"})),
     "cornea_eye_ops": ("operation", frozenset({"INSPECT", "DETECT"})),
     "twist_corrective_ops": ("operation", frozenset({"INSPECT", "DIAGNOSE", "PLAN", "VALIDATE_DEFORM"})),
+    "vrm_studio_ops": ("operation", frozenset({"INSPECT", "VALIDATE"})),
     "painterly_foliage_ops": ("operation", frozenset({"INSPECT"})),
     "body_jiggle_ops": ("operation", frozenset({"INSPECT", "TEST_BOUNCE"})),
     "blend_compact_ops": ("operation", frozenset({"ANALYZE", "VERIFY_ANGELO"})),
@@ -441,8 +452,121 @@ def _compact_param_summary(schema):
     return params_out, example
 
 
-def minimal_example_for_action(kind, schema=None, *, scene_kinds=None, create_kinds=None):
-    """Return a valid, copy-pasteable minimal operation dict for ``kind``."""
+_QUERY_SUBOP_EXAMPLES = (
+    ("garment_procedural_shell", ("yarn", "weave", "woven", "warp", "weft", "knit", "fiber", "fuzz"),
+     lambda q: (
+         {"operation": "YARN_WEAVE_REMOVE"} if "remove" in q
+         else ({"operation": "YARN_WEAVE_INSPECT"} if "inspect" in q
+               else {"operation": "YARN_WEAVE_ADD", "weave_pattern": "TWILL_2_2", "coverage": "ROI_PATCH", "hem_stripes": 2, "fuzz_density": 0.25, "render_mode": "CURVES"})
+     )),
+    ("garment_procedural_shell", ("multi", "tier", "idol", "petticoat", "bell", "多层"),
+     lambda _q: {
+         "operation": "MULTI_TIER_SKIRT", "body_object": SAMPLE_REF_HANDLE,
+         "tier_preset": "IDOL_4_TIER", "pleat_count": 12, "tier_radial_gap_mm": 8.0,
+     }),
+    ("garment_procedural_shell", ("tack", "trim tack", "trim_tack"),
+     lambda q: (
+         {"operation": "TRIM_TACK_REMOVE", "tack_id": "tack_1"} if "remove" in q
+         else {"operation": "TRIM_TACK_ADD", "tack_id": "tack_1", "tack_kind": "BUTTON", "tack_anchor_tri": 0}
+     )),
+    ("garment_procedural_shell", ("trim", "ribbon", "bow", "cord", "braid", "epaulette", "fringe", "lace", "ruffle", "star", "ornament", "haberdashery", "リボン", "フリル"),
+     lambda q: (
+         {"operation": "COSTUME_TRIM_REMOVE"} if "remove" in q
+         else ({"operation": "COSTUME_TRIM_INSPECT"} if "inspect" in q
+               else {"operation": "COSTUME_TRIM_ADD", "trim_kind": "RIBBON_BOW", "trim_zone": "CHEST_CENTER", "alias": "chest_bow"})
+     )),
+    ("garment_trim_shade", ("trim", "ribbon", "bow", "cord", "epaulette", "lace", "ruffle", "star", "haberdashery", "リボン"),
+     lambda _q: {
+         "fabric_preset": "COTTON_POPLIN", "costume_trim": "RIBBON_BOW", "costume_trim_zone": "CHEST_CENTER",
+     }),
+    ("deformable_physics_sim", ("sweep", "variant", "grid"),
+     lambda q: (
+         {"operation": "APPLY_SWEEP_VARIANT", "variant_index": 0} if "apply" in q
+         else ({"operation": "CLEAR_SWEEP"} if "clear" in q
+               else ({"operation": "INSPECT_SWEEP"} if "inspect" in q
+                     else {"operation": "PARAM_SWEEP", "solver_mode": "IPC_EXACT", "frames": 8, "sweep_stiffness": [0.4, 1.0, 2.5], "sweep_fold_memory": [0.15, 0.8], "spawn_grid": True}))
+     )),
+    ("garment_pattern_create", ("multi", "tier", "idol", "petticoat", "gothic", "peplum", "bell", "多层", "百褶"),
+     lambda _q: {
+         "body_object": SAMPLE_REF_HANDLE, "alias": "idol_skirt", "block": "PLEATED_SKIRT",
+         "tier_preset": "IDOL_4_TIER", "pleat_count": 12, "tier_radial_gap_mm": 8.0,
+     }),
+    ("garment_pattern_create", ("pleat", "knife", "box", "accordion", "skirt"),
+     lambda _q: {
+         "body_object": SAMPLE_REF_HANDLE, "alias": "skirt", "block": "PLEATED_SKIRT",
+         "pleat_count": 12, "pleat_style": "KNIFE", "pleat_depth_ratio": 0.7,
+     }),
+    ("anime_eye_kit", ("curve", "lash", "brow", "pupil", "star", "heart", "diamond", "idol", "traced", "星", "瞳", "ハート"),
+     lambda _q: {
+         "face_curve_preset": "IDOL_STAR", "pupil_shape": "STAR", "name_prefix": "Idol_Eyes",
+     }),
+    ("char_measure", ("cross", "section", "slice", "profile", "mm", "millimeter", "fat", "coupled"),
+     lambda _q: {"include_cross_sections": True, "cross_section_rings": 48}),
+    ("char_proportion_sculpt", ("fat", "coupled", "recipe", "cross", "section", "slice", "cascade", "skirt", "hair"),
+     lambda _q: {"body_fat": 0.4, "skirt_length_scale": 1.15, "hair_length_scale": 1.2, "save_recipe": True}),
+    ("rig_anim_studio_ops", ("secondary", "skirt", "ribbon", "coat", "ponytail", "spring", "thigh", "collider", "kawaii", "physbone", "スカート", "치마", "裙"),
+     lambda q: (
+         {"operation": "SECONDARY_CHAIN_REMOVE", "armature": SAMPLE_REF_HANDLE, "target_mesh": SAMPLE_REF_HANDLE} if "remove" in q
+         else ({"operation": "SECONDARY_CHAIN_INSPECT", "armature": SAMPLE_REF_HANDLE, "target_mesh": SAMPLE_REF_HANDLE} if "inspect" in q
+               else {"operation": "SECONDARY_CHAIN_BUILD", "target_mesh": SAMPLE_REF_HANDLE, "armature": SAMPLE_REF_HANDLE, "chain_layout": "RADIAL_SKIRT", "chain_count": 8, "segments_per_chain": 4, "spring_preset": "BOUNCY_IDOL", "add_colliders": True})
+     )),
+    # v4.1.0 Tailor Craft, Finished View, Two-Way Airflow, Adaptive IPC & Unified Simulation Pipeline IR
+    ("multiphysics_coupled_sim", ("pipeline", "plan", "result", "compare", "restore", "node", "airflow", "wind", "nozzle", "dryer", "fan", "swirl", "flow", "streamline", "recipe", "domain"),
+     lambda q: (
+         {"operation": "COMPARE_RESULTS"} if "compare" in q
+         else ({"operation": "PLAN_SIMULATION"} if "plan" in q
+               else ({"operation": "VALIDATE_PIPELINE"} if "validate" in q
+                     else ({"operation": "INSPECT_RESULT"} if ("result" in q and "restore" not in q)
+                           else ({"operation": "RESTORE_RESULT"} if ("restore" in q and "result" in q)
+                                 else ({"operation": "PATCH_PIPELINE", "pipeline_patch": {"set_params": {"solve_ipc": {"frames": 24}}}} if "patch" in q
+                                       else ({"operation": "INSPECT_PIPELINE"} if any(k in q for k in ("pipeline", "node"))
+                                             else ({"operation": "DOMAIN_PREVIEW", "airflow": {"enabled": True, "preset": "HAIR_DRYER"}} if ("domain" in q or "preview" in q)
+                                                   else ({"operation": "INSPECT_RECIPE", "airflow": {"enabled": True, "preset": "HAIR_DRYER"}} if "recipe" in q
+                                                         else ({"operation": "CLEAR_FLOW_VIEW"} if ("clear" in q and "flow" in q)
+                                                               else ({"operation": "INSPECT_FLOW"} if ("inspect" in q or "check" in q)
+                                                                     else ({"operation": "BAKE_FLOW_VIEW", "airflow": {"enabled": True, "flow_view_mode": "STREAMLINES"}} if any(k in q for k in ("flow view", "flow_view", "streamline", "slice", "tracer"))
+                                                                           else ({"operation": "SIMULATE", "cloth_objects": [SAMPLE_REF_HANDLE], "frames": 16, "airflow": {"enabled": True, "preset": "SPINNING_FAN", "two_way": True, "nozzles": [{"shape": "DISK", "velocity_mps": [0.0, 0.0, 7.5], "velocity_space": "LOCAL", "radius_m": 0.22, "swirl_rad_s": 8.0}]}} if any(k in q for k in ("swirl", "nozzle", "fan"))
+                                                                                 else ({"operation": "CONFIGURE", "airflow": {"enabled": True, "preset": "WIND_TUNNEL"}} if "config" in q
+                                                                                       else {"operation": "SIMULATE", "cloth_objects": [SAMPLE_REF_HANDLE], "frames": 16, "airflow": {"enabled": True, "preset": "HAIR_DRYER", "two_way": True}})))))))))))))
+     )),
+    ("garment_pattern_graph", ("seam", "suggest", "tailor", "ease", "allowance", "fold", "apply", "remove", "inspect"),
+     lambda q: (
+         {"operation": "TAILOR_INSPECT", "garment_object": SAMPLE_REF_HANDLE} if ("tailor" in q and "inspect" in q)
+         else ({"operation": "REMOVE_SEAM", "garment_object": SAMPLE_REF_HANDLE, "seam_id": "seam_1"} if "remove" in q
+               else ({"operation": "SUGGEST_SEAMS", "garment_object": SAMPLE_REF_HANDLE} if any(k in q for k in ("suggest", "match", "ease", "picker"))
+                     else ({"operation": "APPLY_SEAM", "garment_object": SAMPLE_REF_HANDLE, "seam_id": "seam_1", "seam_pairs": [[0, 1]]} if "apply" in q
+                           else ({"operation": "INSPECT", "garment_object": SAMPLE_REF_HANDLE} if "inspect" in q
+                                 else {"operation": "ADD_SEAM", "garment_object": SAMPLE_REF_HANDLE, "seams": [{"id": "side_seam", "panel_a": "front", "edge_a": [0, 1], "panel_b": "back", "edge_b": [0, 1], "allowance_mode": "PRESSED_OPEN", "allowance_width_mm": 12.0}]}))))
+     )),
+    ("garment_procedural_shell", ("finished", "groove", "piping", "lining", "topstitch", "tack", "allowance", "tailor"),
+     lambda q: (
+         {"operation": "FINISHED_VIEW_INSPECT"} if ("finished" in q and "inspect" in q)
+         else ({"operation": "FINISHED_VIEW_REMOVE"} if ("finished" in q and "remove" in q)
+               else ({"operation": "TAILOR_INSPECT"} if ("tailor" in q and "inspect" in q)
+                     else ({"operation": "TOPSTITCH_REMOVE", "topstitch_id": "topstitch_1"} if ("topstitch" in q and "remove" in q)
+                           else ({"operation": "TOPSTITCH_ADD", "topstitch_id": "topstitch_1"} if "topstitch" in q
+                                 else ({"operation": "TRIM_TACK_REMOVE", "tack_id": "tack_1"} if ("tack" in q and "remove" in q)
+                                       else ({"operation": "TRIM_TACK_ADD", "tack_id": "tack_1", "tack_kind": "BUTTON", "tack_anchor_tri": 0} if "tack" in q
+                                             else ({"operation": "SEAM_ALLOWANCE_SET", "seam_id": "default", "allowance_mode": "PRESSED_OPEN", "allowance_width_mm": 12.0} if "allowance" in q
+                                                   else {"operation": "FINISHED_VIEW_BUILD", "fv_smoothness": 1, "fv_thickness_mm": 2.0, "fv_plies": 1, "fv_seam_lines": True})))))))
+     )),
+    ("deformable_physics_sim", ("refine", "coarse", "multipass", "adaptive", "fit", "slide", "waist", "hold", "start", "frame", "first", "layered", "airflow", "inspect"),
+     lambda q: (
+         {"operation": "CHECK_FIT_SLIDE", "body_object": SAMPLE_REF_HANDLE} if any(k in q for k in ("fit", "slide"))
+         else ({"operation": "INSPECT_IPC"} if "inspect" in q
+               else ({"operation": "RESTORE_COARSE_MESH"} if any(k in q for k in ("restore", "coarse"))
+                     else ({"operation": "HOLD_WAIST", "body_object": SAMPLE_REF_HANDLE} if any(k in q for k in ("waist", "hold"))
+                           else ({"operation": "BACK_TO_FIRST_START"} if "first" in q
+                                 else ({"operation": "START_FROM_FRAME"} if any(k in q for k in ("start", "frame", "layered"))
+                                       else ({"operation": "SIMULATE_TIMELINE", "solver_mode": "IPC_EXACT", "frames": 12, "airflow": {"enabled": True, "preset": "WIND_TUNNEL"}} if "airflow" in q
+                                             else ({"operation": "SIMULATE_TIMELINE", "solver_mode": "IPC_EXACT", "frames": 12, "refine_passes": 2, "refine_max_increase": 2.0} if ("multipass" in q or "sim" in q)
+                                                   else {"operation": "REFINE_SHELLS", "refine_max_increase": 2.0})))))))
+     )),
+)
+
+
+def minimal_example_for_action(kind, schema=None, *, scene_kinds=None, create_kinds=None, query=""):
+    """Return a valid, copy-pasteable minimal operation dict for ``kind`` (query-aware for sub-ops)."""
     if schema is None or scene_kinds is None or create_kinds is None:
         from . import agent_catalog_ux as ux
         all_schemas, _notes, all_scene = ux._collect_all_actions()
@@ -452,10 +576,18 @@ def minimal_example_for_action(kind, schema=None, *, scene_kinds=None, create_ki
             scene_kinds = all_scene
         if create_kinds is None:
             create_kinds = ux._create_kinds()
-    if kind in _MINIMAL_PARAM_OVERRIDES:
-        ex_params = copy.deepcopy(_MINIMAL_PARAM_OVERRIDES[kind])
-    else:
-        _p_out, ex_params = _compact_param_summary(schema)
+    ex_params = None
+    q_low = str(query or "").strip().lower()
+    if q_low:
+        for ex_kind, keywords, builder in _QUERY_SUBOP_EXAMPLES:
+            if ex_kind == kind and any(kw in q_low for kw in keywords):
+                ex_params = builder(q_low)
+                break
+    if ex_params is None:
+        if kind in _MINIMAL_PARAM_OVERRIDES:
+            ex_params = copy.deepcopy(_MINIMAL_PARAM_OVERRIDES[kind])
+        else:
+            _p_out, ex_params = _compact_param_summary(schema)
     target = None if kind in create_kinds else (SAMPLE_SCENE_HANDLE if kind in scene_kinds else SAMPLE_OBJECT_HANDLE)
     return {"kind": kind, "target": target, "parameters": ex_params}
 
@@ -518,6 +650,9 @@ def is_read_only_operation(operation):
         op_u = str(params.get("operation") or "").upper()
         if op_u == "MANAGE_LAYERS":
             return str(params.get("layer_action") or "").upper() == "LIST"
+    from . import action_v410_registry as _v410
+    if kind in _v410.V410_SCHEMAS:
+        return _v410.is_v410_read_only(kind, params)
     rule = READ_ONLY_OP_VALUES.get(kind)
     if rule is not None:
         field, allowed_vals = rule
@@ -558,7 +693,7 @@ def _catalog_summary_pointer(res):
     }
 
 
-def run_pure_catalog_program(arguments):
+def run_pure_catalog_program(arguments, *, tool_context=None):
     """Execute an ``action_catalog_search``-only program in pure Python (no stage, approval, or Undo)."""
     from .agent_catalog_ux import search_action_catalog
     ops = arguments.get("operations") or []
@@ -569,13 +704,17 @@ def run_pure_catalog_program(arguments):
             lim = max(1, min(25, int(p.get("limit", 6))))
         except (TypeError, ValueError):
             lim = 6
+        sc = str(p.get("scope") or "ACTION").strip().upper()
         res = search_action_catalog(
             query=p.get("query", ""), category=p.get("category"), limit=lim,
-            compact=p.get("compact"), include_schema=bool(p.get("include_schema", False)))
+            compact=p.get("compact"), include_schema=bool(p.get("include_schema", False)),
+            scope=sc, tool_context=(tool_context if sc == "TOOL" else None))
         op_results.append({"index": idx, "kind": "action_catalog_search", "result": res})
     out = {"success": True, "status": "completed", "read_only": True, "scene_changed": False, "operation_results": op_results}
     if len(op_results) == 1:
-        out["catalog"] = _catalog_summary_pointer(op_results[0]["result"])
+        r0 = op_results[0]["result"]
+        if str(r0.get("scope") or "ACTION").upper() == "ACTION":
+            out["catalog"] = _catalog_summary_pointer(r0)
     return out
 
 

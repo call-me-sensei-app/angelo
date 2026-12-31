@@ -35,6 +35,8 @@ LAYER_PALETTES = {
     "damp": (0.03, 0.03, 0.028),
     "peel": _palette_rgb("WORN_STEEL", "edge_color", (0.62, 0.63, 0.65)),
     "dust": (0.36, 0.33, 0.27),
+    "snow": (0.91, 0.95, 0.98),
+    "frost": (0.78, 0.88, 0.96),
 }
 
 PRESET_SPECS = {
@@ -118,6 +120,17 @@ PRESET_SPECS = {
         "growth_mode": "IVY",
         "scatter_density": 5.0,
     },
+    "WINTER_SNOWFALL": {
+        "label": n_("Winter Snowfall & Frost"),
+        "palette_ref": "ARCHITECTURAL_CONCRETE",
+        "swatch": (0.86, 0.92, 0.97),
+        "knobs": {"strength": 1.0, "rust": 0.0, "moss": 0.0, "grime": 0.05, "damp": 0.25, "peel": 0.0, "dust": 0.85,
+                  "snow": 0.95, "frost": 0.55},
+        "masks": {"ground_height_m": 0.60, "contact_radius_m": 0.45, "drip_length_m": 0.4, "slope_up_deg": 52.0},
+        "shell": {"dent_depth_m": 0.0, "erosion": 0.0},
+        "growth_mode": "NONE",
+        "scatter_density": 0.0,
+    },
 }
 
 
@@ -125,9 +138,11 @@ def resolve_preset_knobs(preset_name: str, overrides: dict | None = None) -> dic
     """Return merged per-object weathering knob floats for ``preset_name`` + explicit overrides."""
     spec = PRESET_SPECS.get(str(preset_name or "RUSTED_CORRUGATED").upper(), PRESET_SPECS["RUSTED_CORRUGATED"])
     knobs = dict(spec["knobs"])
+    knobs.setdefault("snow", 0.0)
+    knobs.setdefault("frost", 0.0)
     knobs["erosion"] = float(spec["shell"].get("erosion", 0.0))
     if overrides:
-        for key in ("strength", "rust", "moss", "grime", "damp", "peel", "dust", "erosion"):
+        for key in ("strength", "rust", "moss", "grime", "damp", "peel", "dust", "snow", "frost", "erosion"):
             val = overrides.get(key)
             if val is not None:
                 knobs[key] = max(0.0, min(1.0, float(val)))

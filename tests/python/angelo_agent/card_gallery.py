@@ -380,7 +380,7 @@ def _pixel_art(stack):
     receipt = {"object": "Crate", "size": [64, 64], "colours_used": 12, "density_px_per_m": {"mean": 31.8},
                "palette": ["#%02x%02x%02x" % (i, i, i) for i in range(0, 240, 15)]}
     actions = SimpleNamespace(run=lambda spec: dict(receipt), paint=_noop, export=_noop,
-                              painter=lambda receipt: (lambda rect: None))
+                              painter=lambda receipt: (lambda rect, alpha: None))
     card = pixel_art_card.PixelArtCard("Crate", ["Rock"], actions, spec={"start_painting": False})
     card.act("make", None, SimpleNamespace(redraw=_noop, close=_noop))
     return card

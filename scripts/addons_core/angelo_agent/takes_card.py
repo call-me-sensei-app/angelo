@@ -527,7 +527,7 @@ class TakesCard(kit.BaseCard):
                     ("page_prev", None, iface_(PAGE_PREV_BTN), "secondary", page > 0),
                     ("page_next", None, iface_(PAGE_NEXT_BTN), "secondary", page + 1 < pages),
                 ], align="left", height=26)
-                b.paragraph(iface_(PAGE_STATUS, page=page + 1, pages=pages), 11.5, kit.MUTED, leading=1.2)
+                b.caption(iface_(PAGE_STATUS, page=page + 1, pages=pages), 11.5)
 
         b.gap(4)
         b.rule()

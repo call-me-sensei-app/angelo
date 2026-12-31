@@ -1,0 +1,321 @@
+{
+  "schema": "angelo-ajian-motion-bank/1",
+  "source_repo": "https://github.com/Ajian-Motion/ajian-motion",
+  "source_author": "TY (@dycwjb5992363 / ycwdjb599-hub)",
+  "source_license": "MIT",
+  "source_revision": "094e335ac1611b89491a735a37c0c8d267dc2167",
+  "bank_sha256": "5a2cf88dd72fdfad0ad303a2179b38f6fb3705d7dd91dd6f782718beb8844c88",
+  "weights_sha256": "9c6ce0bfca6598273a0e00aaf4d400237e3ed1b6fd7d99be50fc5534d42e57cd",
+  "weights_dtype": "float32",
+  "weights_param_count": 636199,
+  "weights_keys": [
+    "scale",
+    "center",
+    "w",
+    "first.weight",
+    "first.bias",
+    "blocks.0.n.weight",
+    "blocks.0.n.bias",
+    "blocks.0.l.weight",
+    "blocks.0.l.bias",
+    "blocks.0.r.weight",
+    "blocks.0.r.bias",
+    "blocks.1.n.weight",
+    "blocks.1.n.bias",
+    "blocks.1.l.weight",
+    "blocks.1.l.bias",
+    "blocks.1.r.weight",
+    "blocks.1.r.bias",
+    "blocks.2.n.weight",
+    "blocks.2.n.bias",
+    "blocks.2.l.weight",
+    "blocks.2.l.bias",
+    "blocks.2.r.weight",
+    "blocks.2.r.bias",
+    "blocks.3.n.weight",
+    "blocks.3.n.bias",
+    "blocks.3.l.weight",
+    "blocks.3.l.bias",
+    "blocks.3.r.weight",
+    "blocks.3.r.bias",
+    "blocks.4.n.weight",
+    "blocks.4.n.bias",
+    "blocks.4.l.weight",
+    "blocks.4.l.bias",
+    "blocks.4.r.weight",
+    "blocks.4.r.bias",
+    "blocks.5.n.weight",
+    "blocks.5.n.bias",
+    "blocks.5.l.weight",
+    "blocks.5.l.bias",
+    "blocks.5.r.weight",
+    "blocks.5.r.bias",
+    "blocks.6.n.weight",
+    "blocks.6.n.bias",
+    "blocks.6.l.weight",
+    "blocks.6.l.bias",
+    "blocks.6.r.weight",
+    "blocks.6.r.bias",
+    "blocks.7.n.weight",
+    "blocks.7.n.bias",
+    "blocks.7.l.weight",
+    "blocks.7.l.bias",
+    "blocks.7.r.weight",
+    "blocks.7.r.bias",
+    "blocks.8.n.weight",
+    "blocks.8.n.bias",
+    "blocks.8.l.weight",
+    "blocks.8.l.bias",
+    "blocks.8.r.weight",
+    "blocks.8.r.bias",
+    "last.0.weight",
+    "last.0.bias",
+    "last.1.weight",
+    "last.1.bias",
+    "last.3.weight",
+    "last.3.bias"
+  ],
+  "max_quantization_error_deg": 0.003183,
+  "groups": [
+    "Kitchen",
+    "Moving"
+  ],
+  "gait_controllers": [
+    "walk",
+    "run",
+    "sprint"
+  ],
+  "clips": [
+    {
+      "id": "06-wave",
+      "key": "06_wave",
+      "title": "Turn and wave",
+      "group": "Moving",
+      "source": "Coordination \u00b7 Procedural",
+      "duration": 5.233333,
+      "frames": 158,
+      "fps": 30.0,
+      "props": [],
+      "has_kitchen": false
+    },
+    {
+      "id": "04-shoes",
+      "key": "04_shoes",
+      "title": "Check a shoe",
+      "group": "Moving",
+      "source": "Coordination \u00b7 Procedural",
+      "duration": 4.85,
+      "frames": 147,
+      "fps": 30.103,
+      "props": [],
+      "has_kitchen": false
+    },
+    {
+      "id": "tray-stop",
+      "key": "tray_stop",
+      "title": "Steady a tray",
+      "group": "Moving",
+      "source": "Coordination \u00b7 Procedural",
+      "duration": 3.866667,
+      "frames": 117,
+      "fps": 30.0,
+      "props": [
+        {
+          "name": "payload",
+          "shape": "tray",
+          "parameter": 0.0
+        }
+      ],
+      "has_kitchen": false
+    },
+    {
+      "id": "run-hello",
+      "key": "run_hello",
+      "title": "Wave on a run",
+      "group": "Moving",
+      "source": "Coordination \u00b7 Procedural",
+      "duration": 4.2,
+      "frames": 127,
+      "fps": 30.0,
+      "props": [],
+      "has_kitchen": false
+    },
+    {
+      "id": "raise-cup",
+      "key": "raise_cup",
+      "title": "From low to high",
+      "group": "Moving",
+      "source": "Coordination \u00b7 Procedural",
+      "duration": 6.416667,
+      "frames": 193,
+      "fps": 29.922,
+      "props": [
+        {
+          "name": "cup",
+          "shape": "cup",
+          "parameter": 0.0
+        },
+        {
+          "name": "stand",
+          "shape": "stand",
+          "parameter": 0.738
+        },
+        {
+          "name": "landing",
+          "shape": "stand",
+          "parameter": 0.817
+        }
+      ],
+      "has_kitchen": false
+    },
+    {
+      "id": "offer-left",
+      "key": "offer_left",
+      "title": "Offer with a left step",
+      "group": "Moving",
+      "source": "Coordination \u00b7 Procedural",
+      "duration": 2.8,
+      "frames": 85,
+      "fps": 30.0,
+      "props": [
+        {
+          "name": "payload",
+          "shape": "box",
+          "parameter": 0.086
+        }
+      ],
+      "has_kitchen": false
+    },
+    {
+      "id": "set-case",
+      "key": "set_case",
+      "title": "Set it down",
+      "group": "Moving",
+      "source": "Coordination \u00b7 Procedural",
+      "duration": 4.583333,
+      "frames": 139,
+      "fps": 30.109,
+      "props": [
+        {
+          "name": "payload",
+          "shape": "artcase",
+          "parameter": 0.0
+        },
+        {
+          "name": "desk0",
+          "shape": "table",
+          "parameter": 0.662
+        }
+      ],
+      "has_kitchen": false
+    },
+    {
+      "id": "forward",
+      "key": "forward",
+      "title": "Step forward",
+      "group": "Moving",
+      "source": "Procedural",
+      "duration": 4.833333,
+      "frames": 146,
+      "fps": 30.0,
+      "props": [],
+      "has_kitchen": false
+    },
+    {
+      "id": "back",
+      "key": "back",
+      "title": "Step back",
+      "group": "Moving",
+      "source": "Procedural",
+      "duration": 4.066667,
+      "frames": 123,
+      "fps": 30.0,
+      "props": [],
+      "has_kitchen": false
+    },
+    {
+      "id": "left",
+      "key": "left",
+      "title": "Step left",
+      "group": "Moving",
+      "source": "Procedural",
+      "duration": 4.5,
+      "frames": 136,
+      "fps": 30.0,
+      "props": [],
+      "has_kitchen": false
+    },
+    {
+      "id": "right",
+      "key": "right",
+      "title": "Step right",
+      "group": "Moving",
+      "source": "Procedural",
+      "duration": 3.7,
+      "frames": 112,
+      "fps": 30.0,
+      "props": [],
+      "has_kitchen": false
+    },
+    {
+      "id": "open",
+      "key": "open",
+      "title": "Turn to look",
+      "group": "Moving",
+      "source": "Procedural",
+      "duration": 7.0,
+      "frames": 211,
+      "fps": 30.0,
+      "props": [],
+      "has_kitchen": false
+    },
+    {
+      "id": "align",
+      "key": "align",
+      "title": "Turn and align",
+      "group": "Moving",
+      "source": "Procedural",
+      "duration": 7.0,
+      "frames": 211,
+      "fps": 30.0,
+      "props": [],
+      "has_kitchen": false
+    },
+    {
+      "id": "sit",
+      "key": "sit",
+      "title": "Sit down",
+      "group": "Moving",
+      "source": "Procedural",
+      "duration": 2.9,
+      "frames": 88,
+      "fps": 30.0,
+      "props": [
+        {
+          "name": "prop_seat",
+          "shape": "seat",
+          "parameter": 0.45
+        }
+      ],
+      "has_kitchen": false
+    },
+    {
+      "id": "chop-wrist",
+      "key": "chop_wrist",
+      "title": "Quick wrist chops",
+      "group": "Kitchen",
+      "source": "Wrist-led cutting, take B",
+      "duration": 5.866667,
+      "frames": 705,
+      "fps": 120.0,
+      "props": [
+        {
+          "name": "knife",
+          "shape": "knife",
+          "parameter": 0.0
+        }
+      ],
+      "has_kitchen": true
+    }
+  ]
+}

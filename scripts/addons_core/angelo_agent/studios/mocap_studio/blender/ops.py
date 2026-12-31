@@ -151,10 +151,12 @@ from ..solve.triangulate import (
     triangulate_multi_actor_sequence,
     triangulate_sequence,
 )
-from ..spec import MOCAP_OP_HELP, MOCAP_STUDIO_OPS
+from ..spec import CLEAN_MODES, MOCAP_OP_HELP, MOCAP_STUDIO_OPS
 from .apply import (
     apply_armature_delta_in_animated_pose,
+    clean_face_mesh_action,
     duplicate_action_safely,
+    find_animated_face_mesh,
     hash_action_fcurves,
     pose_bone_local_quat_to_armature_delta,
     read_armature_action_clip,
@@ -645,24 +647,27 @@ def apply_mocap_studio_ops(context, operation, *, gate=None, stage=None):
                         face_w = None
                         face_conf = None
                         f_frames = actor.get("face_frames") or []
-                        if f_frames:
+                        if f_frames and bool(args.get("include_face", True)):
                             from ...gnm_head.openxr_bridge import OPENXR_68_EXPRESSIONS, arkit52_to_openxr68, normalize_openxr_name
                             oxr_idx = {nm: i for i, nm in enumerate(OPENXR_68_EXPRESSIONS)}
+                            _ambig_oxr = frozenset({"mouthleft", "mouthright", "tongueout"})
                             face_w = np.zeros((len(pw), 68), dtype=np.float32)
                             face_conf = np.zeros(len(pw), dtype=np.float32)
                             for fi, raw_f in enumerate(f_frames[: len(pw)]):
-                                if not isinstance(raw_f, dict):
+                                if not isinstance(raw_f, dict) or not raw_f:
                                     continue
-                                hit = False
-                                for k, v in raw_f.items():
-                                    fv = float(v)
-                                    if not math.isfinite(fv):
+                                oxr_u = 0
+                                ark_u = 0
+                                for k in raw_f.keys():
+                                    kl = str(k).strip().lower().replace("_", "")
+                                    if kl in _ambig_oxr:
                                         continue
-                                    nm = normalize_openxr_name(k)
-                                    if nm in oxr_idx:
-                                        face_w[fi, oxr_idx[nm]] = float(np.clip(fv, 0.0, 1.0))
-                                        hit = True
-                                if not hit and raw_f:
+                                    if normalize_openxr_name(k) is not None:
+                                        oxr_u += 1
+                                    elif face_rig_spec.canonical(k) is not None:
+                                        ark_u += 1
+                                hit = False
+                                if ark_u > oxr_u:
                                     ark_in = {}
                                     for k, v in raw_f.items():
                                         fv = float(v)
@@ -673,6 +678,26 @@ def apply_mocap_studio_ops(context, operation, *, gate=None, stage=None):
                                         if nm in oxr_idx:
                                             face_w[fi, oxr_idx[nm]] = float(v)
                                             hit = True
+                                else:
+                                    for k, v in raw_f.items():
+                                        fv = float(v)
+                                        if not math.isfinite(fv):
+                                            continue
+                                        nm = normalize_openxr_name(k)
+                                        if nm in oxr_idx:
+                                            face_w[fi, oxr_idx[nm]] = float(np.clip(fv, 0.0, 1.0))
+                                            hit = True
+                                    if not hit:
+                                        ark_in = {}
+                                        for k, v in raw_f.items():
+                                            fv = float(v)
+                                            if math.isfinite(fv):
+                                                ark_in[face_rig_spec.canonical(k) or k] = float(np.clip(fv, 0.0, 1.0))
+                                        conv = arkit52_to_openxr68(ark_in)
+                                        for nm, v in conv.items():
+                                            if nm in oxr_idx:
+                                                face_w[fi, oxr_idx[nm]] = float(v)
+                                                hit = True
                                 if hit:
                                     face_conf[fi] = 0.9
                         header, arrays, meta = build_rigid_motion_clip(
@@ -744,10 +769,23 @@ def apply_mocap_studio_ops(context, operation, *, gate=None, stage=None):
                         action_name=f"{fp_checked.stem}_{aid}",
                     )
                     act_name = act.name
-                    if face_obj is not None and actor.get("face_frames"):
+                    if bool(args.get("include_face", True)) and face_obj is not None and actor.get("face_frames"):
+                        f_rows = actor["face_frames"]
+                        g_arr = actor.get("gaze_frames")
+                        f_sm = str(args.get("face_smoothing") or "ADAPTIVE").upper()
+                        f_st = float(args.get("face_smoothing_strength", 1.0))
+                        if f_sm != "NONE" and f_st > 1e-6 and len(f_rows) >= 3:
+                            from ..solve.face_smooth import stabilize_face_curves, stabilize_gaze_rad
+                            all_k = sorted({k for row in f_rows if isinstance(row, dict) for k in row.keys()})
+                            if all_k:
+                                raw_m = {k: np.array([float((row or {}).get(k, 0.0)) for row in f_rows], dtype=np.float64) for k in all_k}
+                                cln_m, _fs = stabilize_face_curves(raw_m, fps=src_fps, preset=f_sm, strength=f_st)
+                                f_rows = [{k: float(cln_m[k][i]) for k in all_k} for i in range(len(f_rows))]
+                            if g_arr is not None and len(g_arr) >= 3:
+                                g_arr = stabilize_gaze_rad(np.asarray(g_arr, dtype=np.float32), fps=src_fps, preset=f_sm, strength=f_st)
                         f_res = apply_face_clip_routed(
-                            scene, face_obj, arm, frames, actor["face_frames"],
-                            gaze_yaw_pitch=actor.get("gaze_frames"),
+                            scene, face_obj, arm, frames, f_rows,
+                            gaze_yaw_pitch=g_arr,
                             action_name=f"{act_name}_Face",
                         )
                         shapes_n = int(f_res["keys_written"])
@@ -881,6 +919,8 @@ def apply_mocap_studio_ops(context, operation, *, gate=None, stage=None):
                 max_actors=int(args.get("max_actors", 2)),
                 include_hands=bool(args.get("include_hands", True)),
                 include_face=bool(args.get("include_face", True)),
+                face_smoothing=str(args.get("face_smoothing") or "ADAPTIVE").upper(),
+                face_smoothing_strength=float(args.get("face_smoothing_strength", 1.0)),
                 actor_height_m=args.get("actor_height_m"),
                 root_motion=str(args.get("root_motion") or "KEEP"),
                 max_frames=min(motion_clip.MAX_FRAMES, max(2, int(args.get("max_frames") or motion_clip.MAX_FRAMES))),
@@ -905,6 +945,379 @@ def apply_mocap_studio_ops(context, operation, *, gate=None, stage=None):
             scene_changed=True,
             max_bytes=1900,
         )
+
+    # 4b. PHOTO_TO_POSE (Single still image or single-frame keypoints JSON -> editable 3D body + 42-joint hand pose)
+    if op == "PHOTO_TO_POSE":
+        import tempfile
+        from mathutils import Vector
+        from .... import (
+            job_mocap_video,
+            motion_clip,
+            motion_engine,
+            motion_install,
+            motion_models,
+            motion_runtime,
+            retarget as core_retarget,
+            rig_pose_write,
+        )
+        from ...pose_library.pose_bank_apply import (
+            _evaluated_lowest_mesh_z,
+            inspect_armature_pose_quality,
+            resolve_armature_roles,
+        )
+        from ...pose_library.pose_bank_guards import (
+            clamp_armature_pose_rom,
+            count_pose_rom_constraints,
+            install_pose_rom_constraints,
+            resolve_armature_collisions,
+            set_rom_constraints_muted,
+        )
+        from ..solve.mono_pose import build_rigid_motion_clip
+
+        fp = args.get("filepath")
+        if not fp:
+            return make_error_receipt(
+                "mocap_studio_ops", "NOT_FOUND",
+                "PHOTO_TO_POSE requires args.filepath (still photo .png/.jpg/.webp or keypoints .json)",
+                field="args.filepath",
+            )
+        try:
+            fp_checked = Path(require_read_path(fp, forbid_symlinks=True))
+        except RefusalError as exc:
+            return make_error_receipt("mocap_studio_ops", exc.code or "READ_ONLY", str(exc), field="args.filepath")
+        if not fp_checked.is_file():
+            return make_error_receipt(
+                "mocap_studio_ops", "NOT_FOUND",
+                f"PHOTO_TO_POSE source file does not exist: {fp}",
+                field="args.filepath",
+            )
+
+        max_actors = max(1, min(6, int(args.get("max_actors", 2))))
+        include_hands = bool(args.get("include_hands", True))
+        lock_ground = bool(args.get("lock_ground", True))
+        ground_z = float(args.get("ground_z", 0.0))
+        enforce_limits = bool(args.get("enforce_limits", True))
+        avoid_collisions = bool(args.get("avoid_collisions", True))
+        install_constraints = bool(args.get("install_constraints", True))
+        spawn_mannequin = bool(args.get("spawn_mannequin", False))
+        keyframe = bool(args.get("keyframe", False))
+        gender = str(args.get("gender") or "FEMALE").upper()
+        vl = getattr(context, "view_layer", None) or getattr(bpy.context, "view_layer", None)
+
+        def _dup_single_frame(raw, expected_pts: int):
+            if raw is None:
+                return None
+            arr = np.asarray(raw, dtype=np.float64)
+            if arr.ndim == 2 and arr.shape[0] >= expected_pts and arr.shape[1] >= 3:
+                f0 = arr[:expected_pts, :3]
+                return np.stack([f0, f0], axis=0)
+            if arr.ndim == 3 and arr.shape[0] >= 1 and arr.shape[1] >= expected_pts and arr.shape[2] >= 3:
+                f0 = arr[0, :expected_pts, :3]
+                return np.stack([f0, f0], axis=0)
+            return None
+
+        with tempfile.TemporaryDirectory(prefix="angelo_photo_pose_") as tmp_dir:
+            clip_entries: list[dict] = []
+            backend_name = "keypoints_json"
+            if fp_checked.suffix.lower() == ".json":
+                try:
+                    doc = json.loads(fp_checked.read_text(encoding="utf-8"))
+                except Exception as exc:
+                    return make_error_receipt("mocap_studio_ops", "VALIDATION", f"Invalid JSON: {exc}", field="args.filepath")
+                raw_actors = doc.get("actors") if isinstance(doc, dict) and isinstance(doc.get("actors"), list) else None
+                if not raw_actors:
+                    raw_actors = [doc] if isinstance(doc, dict) else []
+                img_w = int(doc.get("width") or 1280) if isinstance(doc, dict) else 1280
+                img_h = int(doc.get("height") or 720) if isinstance(doc, dict) else 720
+                for idx_a, a_doc in enumerate(raw_actors[:max_actors]):
+                    if not isinstance(a_doc, dict):
+                        continue
+                    pw = _dup_single_frame(a_doc.get("pose_world_33") or a_doc.get("pose_world") or a_doc.get("landmarks_3d"), 33)
+                    if pw is None:
+                        continue
+                    pi = _dup_single_frame(a_doc.get("pose_image_33") or a_doc.get("pose_img_33"), 33)
+                    lh = _dup_single_frame(a_doc.get("left_hand_21"), 21) if include_hands else None
+                    rh = _dup_single_frame(a_doc.get("right_hand_21"), 21) if include_hands else None
+                    lh_v = np.array([True, True], dtype=bool) if lh is not None else None
+                    rh_v = np.array([True, True], dtype=bool) if rh is not None else None
+                    bl_space = bool(a_doc.get("already_blender_space", doc.get("already_blender_space", False) if isinstance(doc, dict) else False))
+                    header, arrays, meta = build_rigid_motion_clip(
+                        pw,
+                        pose_img_33=pi,
+                        left_hand_21=lh,
+                        left_hand_valid=lh_v,
+                        right_hand_21=rh,
+                        right_hand_valid=rh_v,
+                        width=int(a_doc.get("width") or img_w),
+                        height=int(a_doc.get("height") or img_h),
+                        fps=30.0,
+                        actor_height_m=args.get("actor_height_m"),
+                        root_motion="IN_PLACE",
+                        already_blender_space=bl_space,
+                        source_label="Angelo Photo-to-Pose Keypoints JSON",
+                    )
+                    stem = Path(tmp_dir) / f"photo_actor_{idx_a + 1}"
+                    np.savez_compressed(f"{stem}.npz", **arrays)
+                    Path(f"{stem}.json").write_text(json.dumps(header), encoding="utf-8")
+                    obs = meta.get("observed") or {}
+                    clip_entries.append({
+                        "actor_id": str(a_doc.get("actor_id") or f"A{idx_a + 1}"),
+                        "clip_stem": str(stem),
+                        "hands_detected": {"left": lh is not None, "right": rh is not None},
+                        "body_observed_pct": float(obs.get("body_pct", 100.0)),
+                    })
+                if not clip_entries:
+                    return make_error_receipt(
+                        "mocap_studio_ops", "VALIDATION",
+                        "Keypoints JSON must contain pose_world_33 (shape [33,3] or [T,33,3]) or actors[].pose_world_33.",
+                        field="args.filepath",
+                    )
+            else:
+                backend_name = "video_capture_photo"
+                base = motion_install.root()
+                if base is None or not (
+                    motion_install.installed(base, job_mocap_video.VIDEO_PACK)
+                    and motion_runtime.installed(base, job_mocap_video.VIDEO_ENGINE)
+                ):
+                    pack_mb = round(float(motion_models.pack_size("video_capture")) / 1e6, 1) if "video_capture" in motion_models.PACKS else 109.3
+                    dl_call = {"kind": "gnm_head_studio", "parameters": {"operation": "DOWNLOAD_PACK", "pack": "CAPTURE"}}
+                    return make_error_receipt(
+                        "mocap_studio_ops",
+                        "PACK_REQUIRED",
+                        f"Video Capture pack ({pack_mb} MB, Apache-2.0) and private runtime are required for Photo-to-Pose on images. "
+                        "Call gnm_head_studio(operation='DOWNLOAD_PACK', pack='CAPTURE') to request user approval, or download it in Animator Pack -> MoCap -> Video.",
+                        field="args.filepath",
+                        data={"pack": job_mocap_video.VIDEO_PACK, "suggested_call": dl_call},
+                        suggested_call=dl_call,
+                    )
+                try:
+                    worker = motion_runtime.engine(base, job_mocap_video.VIDEO_ENGINE)
+                    pending = worker.request(
+                        "photo_pose",
+                        filepath=str(fp_checked),
+                        out=str(Path(tmp_dir) / "photo"),
+                        max_actors=max_actors,
+                        include_hands=include_hands,
+                        actor_height_m=args.get("actor_height_m"),
+                    )
+                    ans = worker.wait(pending, timeout=float(args.get("timeout_s", 90.0)))
+                except (motion_engine.EngineError, RuntimeError, OSError) as exc:
+                    return make_error_receipt(
+                        "mocap_studio_ops", "PHOTO_POSE_FAILED",
+                        f"Photo-to-Pose worker failed: {exc}",
+                        field="args.filepath",
+                    )
+                if not ans.get("ok"):
+                    return make_error_receipt(
+                        "mocap_studio_ops",
+                        str(ans.get("error") or "PHOTO_POSE_FAILED").upper(),
+                        str(ans.get("detail") or "Photo-to-Pose detection failed"),
+                        field="args.filepath",
+                    )
+                clip_entries = list(ans.get("actors") or [])
+                if not clip_entries:
+                    return make_error_receipt(
+                        "mocap_studio_ops", "NO_PERSON",
+                        "No human pose detected in photo.",
+                        field="args.filepath",
+                    )
+
+            explicit_primary = target or args.get("target")
+            if explicit_primary:
+                chk_arm = scene.objects.get(str(explicit_primary))
+                if chk_arm is None or chk_arm.type != "ARMATURE":
+                    return make_error_receipt(
+                        "mocap_studio_ops", "NOT_FOUND",
+                        f"Target armature '{explicit_primary}' not found in scene.",
+                        field="target",
+                    )
+
+            cur_frame = int(scene.frame_current)
+            applied_actors = []
+            for idx_e, entry in enumerate(clip_entries):
+                aid = str(entry.get("actor_id") or f"A{idx_e + 1}")
+                arm_obj = _resolve_actor_armature(scene, aid, idx_e, target, args)
+                if arm_obj is None and idx_e == 0 and not explicit_primary:
+                    act_obj = getattr(context, "active_object", None) or getattr(bpy.context, "active_object", None)
+                    if act_obj is not None and act_obj.type == "ARMATURE":
+                        arm_obj = act_obj
+                spawned = False
+                if arm_obj is None and spawn_mannequin:
+                    from ....ref_sandbox_build import spawn_studio_mannequin
+                    cut = "WOMENS" if gender in ("FEMALE", "WOMENS") else "MENS"
+                    arm_obj, _body_obj, _floor_obj = spawn_studio_mannequin(scene, cut=cut, mode="POSES")
+                    if arm_obj is not None and idx_e > 0:
+                        arm_obj.location.x += float(idx_e) * 0.85
+                    spawned = arm_obj is not None
+                if arm_obj is None:
+                    if idx_e == 0:
+                        return make_error_receipt(
+                            "mocap_studio_ops", "NO_TARGET",
+                            "No target armature found in scene. Select/add a humanoid rig or pass args.spawn_mannequin=True.",
+                            field="target",
+                        )
+                    continue
+
+                clip_stem = Path(str(entry["clip_stem"]))
+                clip = motion_clip.read(clip_stem)
+                motion_clip.settle_on_floor(clip)
+                temp_source = None
+                prev_ad = arm_obj.animation_data
+                prev_act = prev_ad.action if prev_ad is not None else None
+                created_tmp_act = None
+                try:
+                    temp_source = motion_clip.build_source(
+                        clip, f"_angelo_photo_src_{idx_e}", scene.collection, scene, start_frame=cur_frame,
+                    )
+                    core_retarget.retarget(
+                        temp_source,
+                        arm_obj,
+                        root_motion="IN_PLACE",
+                        limbs="FK",
+                        plant_feet=False,
+                    )
+                    if arm_obj.animation_data and arm_obj.animation_data.action and arm_obj.animation_data.action != prev_act:
+                        created_tmp_act = arm_obj.animation_data.action
+                    scene.frame_set(cur_frame)
+                    if vl is not None:
+                        vl.update()
+
+                    # Snapshot solved pose transforms so we can cleanly drop temp action without losing pose
+                    pose_snap = {}
+                    for pb in arm_obj.pose.bones:
+                        pose_snap[pb.name] = (
+                            pb.location.copy(),
+                            pb.rotation_mode,
+                            pb.rotation_quaternion.copy(),
+                            pb.rotation_euler.copy(),
+                            tuple(pb.rotation_axis_angle),
+                            pb.scale.copy(),
+                        )
+                finally:
+                    if arm_obj.animation_data is not None:
+                        arm_obj.animation_data.action = prev_act
+                    if created_tmp_act is not None and created_tmp_act.users == 0:
+                        try:
+                            bpy.data.actions.remove(created_tmp_act)
+                        except Exception:
+                            pass
+                    if temp_source is not None:
+                        src_act = temp_source.animation_data.action if temp_source.animation_data else None
+                        src_data = temp_source.data
+                        try:
+                            bpy.data.objects.remove(temp_source, do_unlink=True)
+                        except Exception:
+                            pass
+                        if src_data is not None and src_data.users == 0:
+                            try:
+                                bpy.data.armatures.remove(src_data)
+                            except Exception:
+                                pass
+                        if src_act is not None and src_act.users == 0:
+                            try:
+                                bpy.data.actions.remove(src_act)
+                            except Exception:
+                                pass
+
+                # Write snapshotted static pose back onto target armature (muting any existing PoseROM constraints while solving)
+                set_rom_constraints_muted(arm_obj, True)
+                bones_written = 0
+                rom_clamped: dict[str, float] = {}
+                col_res = {"pushes": 0, "partner_shifted_mm": 0.0, "remaining_collisions": 0, "max_penetration_mm": 0.0}
+                try:
+                    for bname, (loc, rmode, rquat, reul, raa, scl) in pose_snap.items():
+                        pb = arm_obj.pose.bones.get(bname)
+                        if pb is None:
+                            continue
+                        pb.location = loc
+                        pb.rotation_mode = rmode
+                        if rmode == "QUATERNION":
+                            pb.rotation_quaternion = rquat
+                        elif rmode == "AXIS_ANGLE":
+                            pb.rotation_axis_angle = raa
+                        else:
+                            pb.rotation_euler = reul
+                        pb.scale = scl
+                        bones_written += 1
+
+                    if vl is not None:
+                        vl.update()
+
+                    roles_t, _ = resolve_armature_roles(arm_obj)
+                    if enforce_limits and roles_t:
+                        rom_clamped.update(clamp_armature_pose_rom(arm_obj, roles_t, view_layer=vl))
+                    if avoid_collisions and roles_t:
+                        col_res = resolve_armature_collisions(scene, arm_obj, roles_t, view_layer=vl)
+                        if enforce_limits and col_res["pushes"] > 0:
+                            rom_clamped.update(clamp_armature_pose_rom(arm_obj, roles_t, view_layer=vl))
+
+                    # Ground cleanly to ground_z via Hips bone (or object Z fallback)
+                    ground_gap_mm = 0.0
+                    if lock_ground:
+                        low_z = _evaluated_lowest_mesh_z(scene, arm_obj, view_layer=vl)
+                        if low_z is None:
+                            mw = arm_obj.matrix_world
+                            low_z = min(
+                                min(float((mw @ pb.head).z), float((mw @ pb.tail).z))
+                                for pb in arm_obj.pose.bones
+                            )
+                        dz = float(ground_z) - float(low_z)
+                        if abs(dz) > 1e-4:
+                            hips_bn = roles_t.get("Hips")
+                            if hips_bn and hips_bn in arm_obj.pose.bones and hips_bn in arm_obj.data.bones:
+                                mw_rot = arm_obj.matrix_world.to_3x3().normalized()
+                                h_rest_w = (mw_rot @ arm_obj.data.bones[hips_bn].matrix_local.to_3x3()).normalized()
+                                arm_obj.pose.bones[hips_bn].location += h_rest_w.inverted() @ Vector((0.0, 0.0, dz))
+                            else:
+                                arm_obj.location.z += dz
+                        if vl is not None:
+                            vl.update()
+                        low_after = _evaluated_lowest_mesh_z(scene, arm_obj, view_layer=vl)
+                        if low_after is not None:
+                            ground_gap_mm = round((low_after - float(ground_z)) * 1000.0, 2)
+                finally:
+                    set_rom_constraints_muted(arm_obj, False)
+
+                if install_constraints and roles_t:
+                    install_pose_rom_constraints(arm_obj, roles_t)
+
+                if keyframe:
+                    for pb in arm_obj.pose.bones:
+                        dp = rig_pose_write.ROTATION_PATH.get(pb.rotation_mode, "rotation_euler")
+                        pb.keyframe_insert(data_path=dp, frame=cur_frame)
+                        if pb.location.length > 1e-5:
+                            pb.keyframe_insert(data_path="location", frame=cur_frame)
+
+                qual = inspect_armature_pose_quality(scene, arm_obj, ground_z=ground_z, view_layer=vl)
+                applied_actors.append({
+                    "actor_id": aid,
+                    "target": arm_obj.name,
+                    "spawned_mannequin": spawned,
+                    "bones_written": bones_written,
+                    "hands_detected": entry.get("hands_detected"),
+                    "body_observed_pct": entry.get("body_observed_pct"),
+                    "ground_gap_mm": ground_gap_mm,
+                    "is_balanced": qual["is_balanced"],
+                    "rom_clean": qual["rom_clean"],
+                    "rom_clamped_bones": rom_clamped,
+                    "collision_pushes": col_res["pushes"],
+                    "remaining_collisions": qual["total_collision_count"],
+                    "constraints_installed": count_pose_rom_constraints(arm_obj),
+                })
+
+            return _ok_receipt(
+                op,
+                {
+                    "backend": backend_name,
+                    "source": fp_checked.name,
+                    "actors": applied_actors,
+                    "actor_count": len(applied_actors),
+                    "keyframed": keyframe,
+                },
+                t0,
+                scene_changed=True,
+                max_bytes=1900,
+            )
 
     # 5. TRIANGULATE (Multi-camera multi-person TTO: self-calibrating Schur BA + unlabeled epipolar tracking + pentadiagonal smoothing + capsule anti-interpenetration)
     if op == "TRIANGULATE":
@@ -1211,12 +1624,210 @@ def apply_mocap_studio_ops(context, operation, *, gate=None, stage=None):
             max_bytes=1900,
         )
 
-    # 8. CLEAN (MoCap Doctor: Check / Fix / One-Euro / SavGol / Pop Repair / Unwrap — preserves raw Action!)
+    # 8. CLEAN (MoCap Doctor: Check / Fix / One-Euro / SavGol / Pop Repair / Unwrap / Face Adaptive / Revert Face)
     if op == "CLEAN":
-        arm = _resolve_armature(scene, target or args.get("target"))
+        from .apply import (
+            _resolve_face_anim_owner,
+            find_animated_face_meshes,
+            revert_face_to_raw,
+        )
+        mode = str(args.get("mode") or "FIX").upper()
+        if mode not in CLEAN_MODES:
+            return make_error_receipt(
+                "mocap_studio_ops", "VALIDATION",
+                f"Unknown CLEAN mode {mode!r}; expected one of {', '.join(CLEAN_MODES)}.",
+                field="args.mode",
+            )
+        explicit_tgt = target or args.get("target")
+        explicit_face = args.get("face_mesh")
+
+        # Strict target resolution: an invalid explicit target NEVER silently falls back to another character!
+        tgt_obj = None
+        if explicit_tgt:
+            tgt_obj = scene.objects.get(str(explicit_tgt))
+            if tgt_obj is None:
+                return make_error_receipt(
+                    "mocap_studio_ops", "NOT_FOUND",
+                    f"Explicit CLEAN target '{explicit_tgt}' not found in scene.",
+                    field="target",
+                )
+
+        arm = None
+        if tgt_obj is not None:
+            if tgt_obj.type == "ARMATURE":
+                arm = tgt_obj
+        else:
+            arm = _resolve_armature(scene, None)
+
+        face_meshes: list = []
+        if explicit_face:
+            explicit_fm_obj = scene.objects.get(str(explicit_face))
+            if explicit_fm_obj is None:
+                return make_error_receipt(
+                    "mocap_studio_ops", "NOT_FOUND",
+                    f"Explicit args.face_mesh '{explicit_face}' not found in scene.",
+                    field="args.face_mesh",
+                )
+            face_meshes = [explicit_fm_obj]
+            if arm is None and explicit_fm_obj.parent is not None and explicit_fm_obj.parent.type == "ARMATURE":
+                arm = explicit_fm_obj.parent
+        elif tgt_obj is not None and tgt_obj.type != "ARMATURE":
+            owner_chk, _idt, _tmd, _brd = _resolve_face_anim_owner(tgt_obj)
+            if owner_chk is not None or (tgt_obj.type == "MESH" and getattr(tgt_obj.data, "shape_keys", None) is not None):
+                face_meshes = [tgt_obj]
+                if tgt_obj.parent is not None and tgt_obj.parent.type == "ARMATURE":
+                    arm = tgt_obj.parent
+            else:
+                return make_error_receipt(
+                    "mocap_studio_ops", "VALIDATION",
+                    f"Target '{tgt_obj.name}' ({tgt_obj.type}) is neither an armature nor an animated face mesh / control board.",
+                    field="target",
+                )
+        elif arm is not None and (mode in ("FACE_ADAPTIVE", "REVERT_FACE") or bool(args.get("include_face", True))):
+            face_meshes = find_animated_face_meshes(scene, arm)
+        elif arm is None and tgt_obj is None:
+            act_o = getattr(context, "active_object", None)
+            if act_o is not None:
+                owner_chk, _idt, _tmd, _brd = _resolve_face_anim_owner(act_o)
+                if owner_chk is not None or (act_o.type == "MESH" and getattr(act_o.data, "shape_keys", None) is not None):
+                    face_meshes = [act_o]
+
+        face_mesh = face_meshes[0] if face_meshes else None
+
+        # Normalize canonical parameter aliases (face_preset <-> face_smoothing, face_strength <-> face_smoothing_strength)
+        raw_face_preset = args.get("face_preset") if args.get("face_preset") is not None else args.get("face_smoothing")
+        face_preset = str(raw_face_preset or "ADAPTIVE").upper()
+        raw_face_strength = (
+            args.get("face_strength")
+            if args.get("face_strength") is not None
+            else args.get("face_smoothing_strength", 1.0)
+        )
+        face_strength = float(raw_face_strength)
+        face_source = str(args.get("source") or args.get("face_source") or "AUTO").upper()
+        preserve_raw = bool(args.get("preserve_raw_action", True))
+        want_face = mode in ("FACE_ADAPTIVE", "REVERT_FACE") or (
+            bool(args.get("include_face", True)) and face_mesh is not None and mode in ("CHECK", "FIX")
+        )
+
+        # Standalone face target guard: refuse body-only CLEAN modes on non-armature targets
+        is_standalone_face = (arm is None and face_mesh is not None) or (
+            tgt_obj is not None and tgt_obj.type != "ARMATURE" and mode in ("CHECK", "FACE_ADAPTIVE", "REVERT_FACE")
+        )
+        if face_mesh is not None and (arm is None or (tgt_obj is not None and tgt_obj.type != "ARMATURE")) and mode not in ("CHECK", "FACE_ADAPTIVE", "REVERT_FACE"):
+            return make_error_receipt(
+                "mocap_studio_ops", "VALIDATION",
+                f"Mode '{mode}' requires an armature target; on face mesh '{face_mesh.name}' use CHECK, FACE_ADAPTIVE, or REVERT_FACE.",
+                field="args.mode",
+            )
+
+        # REVERT_FACE: restore preserved original raw facial Action(s) without recomputation
+        if mode == "REVERT_FACE":
+            if not face_meshes:
+                return make_error_receipt(
+                    "mocap_studio_ops", "NOT_FOUND",
+                    "No face mesh or control board found for CLEAN(mode=REVERT_FACE).",
+                    field="args.face_mesh",
+                )
+            reverted_list = []
+            for idx_m, fm in enumerate(face_meshes):
+                rv = revert_face_to_raw(fm, arm_obj=(arm if idx_m == 0 else None))
+                if rv.get("ok"):
+                    reverted_list.append(rv)
+            if not reverted_list:
+                return make_error_receipt(
+                    "mocap_studio_ops", "NO_RAW_ACTION",
+                    f"No preserved raw facial Action found on '{face_meshes[0].name}'.",
+                    field="args.face_mesh",
+                )
+            primary_rv = reverted_list[0]
+            return make_success_receipt(
+                "mocap_studio_ops", op,
+                data={
+                    "mode": "REVERT_FACE",
+                    "reverted": True,
+                    "target": primary_rv["face_mesh"],
+                    "action": primary_rv["active_action"],
+                    "raw_action": primary_rv["raw_action"],
+                    "reverted_meshes": [r["face_mesh"] for r in reverted_list],
+                    "face_metrics": primary_rv,
+                    "next": ["CLEAN(mode=FACE_ADAPTIVE)"],
+                },
+                elapsed_ms=(time.monotonic() - t0) * 1000.0,
+                scene_changed=True,
+            )
+
+        # Face-only path: FACE_ADAPTIVE mode OR standalone face mesh CHECK/FACE_ADAPTIVE
+        if mode == "FACE_ADAPTIVE" or is_standalone_face:
+            if not face_meshes:
+                return make_error_receipt(
+                    "mocap_studio_ops", "NOT_FOUND",
+                    "No face mesh with animated shape keys or control board found for CLEAN(mode=FACE_ADAPTIVE).",
+                    field="args.face_mesh",
+                )
+            mesh_results = []
+            for idx_m, fm in enumerate(face_meshes):
+                try:
+                    fr_m = clean_face_mesh_action(
+                        scene,
+                        fm,
+                        arm_obj=(arm if idx_m == 0 else None),
+                        preset=face_preset,
+                        strength=face_strength,
+                        frame_start=args.get("frame_start"),
+                        frame_end=args.get("frame_end"),
+                        preserve_raw_action=preserve_raw,
+                        preserve_arm_raw_action=preserve_raw,
+                        check_only=(mode == "CHECK"),
+                        source=face_source,
+                    )
+                except ValueError as exc:
+                    return make_error_receipt("mocap_studio_ops", "VALIDATION", str(exc), field="args")
+                if fr_m.get("has_animation"):
+                    mesh_results.append(fr_m)
+            if not mesh_results:
+                return make_error_receipt(
+                    "mocap_studio_ops", "NO_FACE_ANIMATION",
+                    f"Face target '{face_meshes[0].name}' has no animated facial F-curves.",
+                    field="args.face_mesh",
+                )
+            f_res = mesh_results[0]
+            if len(mesh_results) > 1:
+                f_res["additional_meshes"] = [r["face_mesh"] for r in mesh_results[1:]]
+                f_res["channels_smoothed"] = sum(int(r.get("channels_smoothed") or 0) for r in mesh_results)
+            next_list = []
+            if mode == "CHECK":
+                next_list.append("CLEAN(mode=FACE_ADAPTIVE)")
+            else:
+                b_tot = int(f_res.get("blink_peaks_total") or 0)
+                b_kept = int(f_res.get("blink_peaks_preserved") or 0)
+                if b_tot > 0 and b_kept < b_tot:
+                    next_list.append("CLEAN(mode=FACE_ADAPTIVE, face_preset=LIGHT, source=RAW)")
+                elif float(f_res.get("jitter_before") or 0.0) > 0.005 and float(f_res.get("jitter_reduction_pct") or 0.0) < 35.0 and face_preset != "STRONG":
+                    next_list.append("CLEAN(mode=FACE_ADAPTIVE, face_preset=STRONG, source=RAW)")
+                if f_res.get("can_revert"):
+                    next_list.append("CLEAN(mode=REVERT_FACE)")
+            unchanged = bool(f_res.get("unchanged", False))
+            return make_success_receipt(
+                "mocap_studio_ops", op,
+                data={
+                    "mode": mode,
+                    "target": f_res["face_mesh"],
+                    "action": f_res.get("action") or f_res.get("active_action"),
+                    "raw_action": f_res.get("raw_action"),
+                    "frames": f_res.get("frames", [0, 0]),
+                    "jitter_reduction_pct": f_res.get("jitter_reduction_pct", 0.0),
+                    "blink_peaks_preserved": f_res.get("blink_peaks_preserved", 0),
+                    "blink_peaks_total": f_res.get("blink_peaks_total", 0),
+                    "can_revert": bool(f_res.get("can_revert", False)),
+                    "face_metrics": f_res,
+                    "next": next_list,
+                },
+                elapsed_ms=(time.monotonic() - t0) * 1000.0,
+                scene_changed=(mode != "CHECK" and not unchanged),
+            )
+
         if arm is None:
             return make_error_receipt("mocap_studio_ops", "NOT_FOUND", "No target armature found for CLEAN", field="target")
-        mode = str(args.get("mode") or "FIX").upper()
         clip = read_armature_action_clip(scene, arm, frame_start=args.get("frame_start"), frame_end=args.get("frame_end"))
         frames = clip["frames"]
         fps = clip["fps"]
@@ -1230,6 +1841,15 @@ def apply_mocap_studio_ops(context, operation, *, gate=None, stage=None):
                 worst.append({"frame": int(frames[fi]), "joint": bones[ji], "issue": "limb_pop"})
 
         if mode == "CHECK":
+            face_check = None
+            if want_face and face_mesh is not None:
+                fc_res = clean_face_mesh_action(
+                    scene, face_mesh, arm_obj=arm,
+                    frame_start=args.get("frame_start"), frame_end=args.get("frame_end"),
+                    check_only=True,
+                )
+                if fc_res.get("has_animation"):
+                    face_check = fc_res
             return make_success_receipt(
                 "mocap_studio_ops", op,
                 data={
@@ -1238,6 +1858,7 @@ def apply_mocap_studio_ops(context, operation, *, gate=None, stage=None):
                     "frames": [int(frames[0]), int(frames[-1])] if len(frames) else [0, 0],
                     "pops_found": int(np.sum(pops_before)),
                     "worst": worst,
+                    **({"face_jitter_rms": face_check.get("jitter_rms", 0.0), "blink_peaks_total": face_check.get("blink_peaks_total", 0), "face_metrics": face_check} if face_check is not None else {}),
                     "next": ["CLEAN(mode=FIX)", "CONTACTS(mode=PIN)"],
                 },
                 elapsed_ms=(time.monotonic() - t0) * 1000.0,
@@ -1246,7 +1867,7 @@ def apply_mocap_studio_ops(context, operation, *, gate=None, stage=None):
 
         raw_hash_before = hash_action_fcurves(arm)
         raw_action_name = arm.animation_data.action.name if (arm.animation_data and arm.animation_data.action) else None
-        if bool(args.get("preserve_raw_action", True)) and raw_action_name:
+        if preserve_raw and raw_action_name:
             duplicate_action_safely(arm, suffix="_Clean")
 
         # Strict pipeline order: repair pops FIRST, then velocity-aware filter!
@@ -1270,6 +1891,7 @@ def apply_mocap_studio_ops(context, operation, *, gate=None, stage=None):
 
         # Never overwrite twist/helper bones driven by rotation drivers or unkeyed non-animated bones!
         from ..._shared.fcurve_io import iter_fcurves as _iter_fcs
+        from .face_router import _find_eye_bones
         driven_rot_bones: set[str] = set()
         if arm.animation_data is not None and getattr(arm.animation_data, "drivers", None):
             for drv_fc in arm.animation_data.drivers:
@@ -1282,10 +1904,14 @@ def apply_mocap_studio_ops(context, operation, *, gate=None, stage=None):
             if dp.startswith('pose.bones["') and '"].rotation_' in dp:
                 keyed_rot_bones.add(dp.split('"', 2)[1])
 
+        # Always protect eye bones from body One-Euro smoothing (gaze saccades need face_smooth, never body filter!)
+        el, er, _lim = _find_eye_bones(arm)
+        eye_skip: set[str] = {b for b in (el, er) if b}
+
         new_quats = {
             bn: q_stack[:, j, :]
             for j, bn in enumerate(bones)
-            if bn not in driven_rot_bones and (not keyed_rot_bones or bn in keyed_rot_bones)
+            if bn not in driven_rot_bones and bn not in eye_skip and bn in keyed_rot_bones
         }
         new_locs = {}
         hips_b = clip["role_map"].get("hips")
@@ -1299,6 +1925,32 @@ def apply_mocap_studio_ops(context, operation, *, gate=None, stage=None):
 
         act = write_armature_action_clip(arm, frames, new_quats, new_locs or None)
         pops_after = int(np.sum(detect_quaternion_pops(q_stack, fps=fps, mad_sigma=float(args.get("pop_mad_sigma", 6.0)))))
+
+        face_clean_res = None
+        if want_face and face_meshes and face_preset != "NONE" and face_strength > 1e-6:
+            f_outs = []
+            for idx_m, fm in enumerate(face_meshes):
+                try:
+                    fc_out = clean_face_mesh_action(
+                        scene,
+                        fm,
+                        arm_obj=(arm if idx_m == 0 else None),
+                        preset=face_preset,
+                        strength=face_strength,
+                        frame_start=args.get("frame_start"),
+                        frame_end=args.get("frame_end"),
+                        preserve_raw_action=preserve_raw,
+                        preserve_arm_raw_action=False,  # arm Action already duplicated above when preserve_raw=True
+                        source=face_source,
+                    )
+                    if fc_out.get("has_animation"):
+                        f_outs.append(fc_out)
+                except ValueError:
+                    pass
+            if f_outs:
+                face_clean_res = f_outs[0]
+                if len(f_outs) > 1:
+                    face_clean_res["additional_meshes"] = [r["face_mesh"] for r in f_outs[1:]]
 
         return make_success_receipt(
             "mocap_studio_ops", op,
@@ -1314,6 +1966,12 @@ def apply_mocap_studio_ops(context, operation, *, gate=None, stage=None):
                     "pops_repaired": rep.pops_repaired if rep else 0,
                     "flagged_long_gaps": len(rep.flagged_long_gaps) if rep else 0,
                 },
+                **({
+                    "jitter_reduction_pct": face_clean_res.get("jitter_reduction_pct", 0.0),
+                    "blink_peaks_preserved": face_clean_res.get("blink_peaks_preserved", 0),
+                    "blink_peaks_total": face_clean_res.get("blink_peaks_total", 0),
+                    "face_metrics": face_clean_res,
+                } if face_clean_res is not None else {}),
                 "worst": worst,
                 "next": ["BALANCE", "CONTACTS"],
             },

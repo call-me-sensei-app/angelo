@@ -1,26 +1,17 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""The Conversations popover: the chat header's title opens it on the chat canvas (popover kind ``"conversations"``;
-``chat_view`` owns opening, outside clicks and its generic Esc, as for the + menu).
-
-Search (typing always goes to the field; title and requests, ``conversation_search``), New chat, every chat with its
-title and when it was last used, its state while it works or waits, and on the row under the pointer or the keyboard
-its Rename and Delete buttons. Rename edits the title in place (Return saves, Esc cancels, an empty name brings the
-automatic title back). Delete asks first, in the row, naming the chat; a deleted chat shows Undo at the top and is
-listed under Recently Deleted (the footer link) with Restore. A refusal (a chat still working...) is said in the same
-banner. Keys: Up/Down/Home/End move, Return opens (or answers the question), F2 renames, Delete (forward delete, with an
-empty search) asks to delete, Esc steps back (the question, the rename, the search, the page) and then closes.
-Geometry: ``conversations_layout``; actions: ``conversations_ui``.
-"""
+"""The Conversations popover: search, New chat, Continue in new chat, rename, delete, restore.
+Geometry: ``conversations_layout``; actions: ``conversations_ui``."""
 
 import contextlib
 
-from . import canvas_rtl, composer_keys, conversation_scope, conversations_layout as layout, scissor_rect, ui_tokens
+from . import canvas_rtl, composer_keys, conversation_scope, conversations_layout as layout, scissor_rect, session_inherit, ui_tokens
 from .ui_kit_field import FieldState, field_key
 from .ui_text import iface_, join, n_, plural_
 
 SEARCH = n_("Search chats")
 NEW = n_("New chat")
+CONTINUE = n_("Continue in new chat")
 UNDO = n_("Undo")
 DELETED = n_("Deleted “{title}”.")
 DELETED_PAGE = n_("Recently Deleted")
@@ -99,6 +90,7 @@ def _draw(view, state, controller, width, height, clipping):
     if not popup.get("conversations"):
         _start(popup)
     records = ui._sessions.ordered()
+    popup.update(can_inherit=session_inherit.can_inherit(controller), state_dir=ui.state_directory())
     found = layout.rows(records, _matches(ui, popup, records), popup, popup["deleted"], open_doc=conversation_scope.open_document(ui))
     if popup.get("rows_for") != (rows_for := [(row["kind"], row["id"]) for row in found]):
         popup["rows_for"], stops = rows_for, layout.stops(found)
@@ -175,7 +167,7 @@ def _clip(view, rect):
 def _button(view, state, popup, rect, action, value, label, width, height, clip=None, fill=None, ink=None):
     lit = _lit(popup, action, value) or _focused(popup, action, value)
     view.shape(*rect, (ui_tokens.CORAL_HOVER if lit else ui_tokens.CORAL) if fill is ui_tokens.CORAL
-               else (ui_tokens.HIGHLIGHT if lit else fill or ui_tokens.RAISED), 7)
+               else (ui_tokens.HIGHLIGHT if lit else fill or ui_tokens.CANVAS), 7)
     size = 12
     text = view.elide(label, rect[2] - 12, size)
     view.text(text, rect[0] + (rect[2] - view.measure(text, size)) / 2, rect[1] + rect[3] / 2 - 4, size,
@@ -255,6 +247,12 @@ def _row(view, state, popup, controller, index, row, rect, clip, width, height):
     elif kind == "new":
         view.icon("plus", rx + 17, ry + rh / 2, ui_tokens.TEAL)
         view.text(iface_(NEW), rx + 34, ry + rh / 2 - 4.5, 13)
+        _hit(view, state, rect, action, None, width, height, clip)
+    elif kind == "continue":
+        cx, cy = rx + 17, ry + rh / 2
+        for a, b in (((-5, 0), (5, 0)), ((1, 4), (5, 0)), ((1, -4), (5, 0))):
+            view.stroke(cx + a[0], cy + a[1], cx + b[0], cy + b[1], ui_tokens.TEAL, 1.4)
+        view.text(view.elide(iface_(CONTINUE), rw - 44, 13), rx + 34, ry + rh / 2 - 4.5, 13)
         _hit(view, state, rect, action, None, width, height, clip)
     elif kind == "rename":
         field = (rx + 6, ry + rh - 6 - 30, rw - 12, 30)
@@ -413,6 +411,9 @@ def dispatch(context, controller, state, action, value):
     elif name == "new":
         state.pop("popover", None)
         bpy.ops.angelo.new_chat()
+    elif name == "continue":
+        state.pop("popover", None)
+        bpy.ops.angelo.inherit_chat(session_id=controller.state["id"])
     elif name == "open":
         state.pop("popover", None)
         if value != controller.state["id"]:

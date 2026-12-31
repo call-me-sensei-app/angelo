@@ -92,7 +92,7 @@ jsb.reset_cache()
 
 ARTIFACT_DIR = Path(
     os.environ.get("ANGELO_JUPITER_ARTIFACT_DIR")
-    or "/Users/juminoz/.gemini/antigravity/brain/175c95ee-67dd-4fec-9b82-a6842710d753"
+    or os.path.join(os.environ.get("TMPDIR", "/tmp"), "angelo-jupiter-e2e")
 )
 ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
 

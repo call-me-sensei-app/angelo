@@ -55,6 +55,18 @@ from .openxr_bridge import (
     normalize_openxr_name,
     openxr68_to_arkit52,
 )
+from .ops_v410 import (
+    apply_head_sliders_mm,
+    bake_head_skin_pbr,
+    collect_photo_paths,
+    groom_head_facial_hair,
+    inspect_head_state,
+    list_sliders_receipt,
+    refit_anchored_facial_hair,
+    revert_head_history,
+)
+from .sliders_mm import apply_millimeter_sliders
+from .sliders_spec import append_history_snapshot, make_history_entry
 
 GNM_META_PROP = "angelo_gnm_head_v1"
 
@@ -145,6 +157,8 @@ def _load_cc0_realistic_head_template():
         return _CC0_HEAD_CACHE[key]
 
     loaded_objs = []
+    loaded_objs = []
+    tmp_col = None
     try:
         with bpy.data.libraries.load(str(blend_path), link=False) as (src, dst):
             dst.objects = [n for n in src.objects if n.startswith("GEO-head_animation_realistic")]
@@ -205,14 +219,16 @@ def _load_cc0_realistic_head_template():
     except Exception:
         return None
     finally:
-        # Cleanly unlink and purge temporary loaded datablocks so the user's scene stays spotless
-        tmp_col = bpy.data.collections.get("_angelo_gnm_cc0_tmp")
+        # Cleanly unlink and purge THIS exact temporary collection reference (never delete an unrelated same-named collection!)
         if tmp_col is not None:
             try:
                 bpy.context.scene.collection.children.unlink(tmp_col)
             except Exception:
                 pass
-            bpy.data.collections.remove(tmp_col)
+            try:
+                bpy.data.collections.remove(tmp_col)
+            except Exception:
+                pass
         for o in loaded_objs:
             me = o.data if (o and o.type == "MESH") else None
             if o and o.name in bpy.data.objects:
@@ -448,13 +464,20 @@ def materialize_gnm_head(scene, p):
 
         head_obj = bpy.data.objects.new(head_name, me)
         scene.collection.objects.link(head_obj)
+        import uuid as _uuid
+        owner_uid = _uuid.uuid4().hex[:12]
+        init_hist = [make_history_entry(1, label="Base Head", preset=data["preset"], params=data["params"], sliders_mm={})]
         head_obj[GNM_META_PROP] = json.dumps({
+            "owner_uid": owner_uid,
             "tier": "EXTERNAL_NPZ_PACK",
             "schema": "GOOGLE_GNM_V4",
             "preset": data["preset"],
             "params": data["params"],
             "neck_ring": data["neck_ring"],
             "udim_tiles": data["udim_tiles"],
+            "sliders_mm": {},
+            "history": init_hist,
+            "active_version": "v001",
         })
 
         installed_oxr, installed_ark = _install_shape_keys(
@@ -512,13 +535,20 @@ def materialize_gnm_head(scene, p):
 
         head_obj = bpy.data.objects.new(head_name, me)
         scene.collection.objects.link(head_obj)
+        import uuid as _uuid
+        owner_uid = _uuid.uuid4().hex[:12]
+        init_hist = [make_history_entry(1, label="Base Head", preset=preset, params=merged, sliders_mm={})]
         head_obj[GNM_META_PROP] = json.dumps({
+            "owner_uid": owner_uid,
             "tier": "BUILTIN_CC0_REALISTIC_HEAD",
             "schema": "CC0_HEAD_ANIMATION_REALISTIC",
             "preset": preset,
             "params": merged,
             "neck_ring": cc0["neck_ring"],
             "udim_tiles": dict(UDIM_TILES),
+            "sliders_mm": {},
+            "history": init_hist,
+            "active_version": "v001",
         })
 
         # Smooth Subdivision Surface (level 1 -> ~12,936 quads) for crisp silhouette & photoreal shading
@@ -604,13 +634,20 @@ def materialize_gnm_head(scene, p):
 
     head_obj = bpy.data.objects.new(head_name, me)
     scene.collection.objects.link(head_obj)
+    import uuid as _uuid
+    owner_uid = _uuid.uuid4().hex[:12]
+    init_hist = [make_history_entry(1, label="Base Head", preset=data["preset"], params=data["params"], sliders_mm={})]
     head_obj[GNM_META_PROP] = json.dumps({
+        "owner_uid": owner_uid,
         "tier": data["tier"],
         "schema": data.get("schema", "NUMPY_FALLBACK"),
         "preset": data["preset"],
         "params": data["params"],
         "neck_ring": data["neck_ring"],
         "udim_tiles": data["udim_tiles"],
+        "sliders_mm": {},
+        "history": init_hist,
+        "active_version": "v001",
     })
 
     installed_oxr, installed_ark = _install_shape_keys(
@@ -733,29 +770,39 @@ def stitch_head_to_body_neck(head_obj, body_obj):
 
     b_ctr = body_neck_pts.mean(axis=0)
     ring_idx = np.array(neck_ring, dtype=np.int32)
-    h_ring_ctr = h_co[ring_idx].mean(axis=0)
-    target_loc = Vector((float(b_ctr[0] - h_ring_ctr[0]), float(b_ctr[1] - h_ring_ctr[1]), float(b_ctr[2] - h_ring_ctr[2])))
+    mw_h0 = np.array(head_obj.matrix_world, dtype=np.float32)
+    h_ring_w = h_co[ring_idx] @ mw_h0[:3, :3].T + mw_h0[:3, 3]
+    h_ring_ctr_w = h_ring_w.mean(axis=0)
+    world_shift = Vector((
+        float(b_ctr[0] - h_ring_ctr_w[0]),
+        float(b_ctr[1] - h_ring_ctr_w[1]),
+        float(b_ctr[2] - h_ring_ctr_w[2]),
+    ))
+    moved_arm = None
     if head_obj.parent is not None and head_obj.parent.type == "ARMATURE":
-        head_obj.parent.location = target_loc
-        head_obj.location = Vector((0.0, 0.0, 0.0))
+        head_obj.parent.location = head_obj.parent.location + world_shift
+        moved_arm = head_obj.parent.name
     else:
-        head_obj.location = target_loc
+        head_obj.location = head_obj.location + world_shift
     if hasattr(bpy.context, "view_layer") and bpy.context.view_layer is not None:
         bpy.context.view_layer.update()
 
     mw_h = np.array(head_obj.matrix_world, dtype=np.float32)
     inv_h = np.linalg.inv(mw_h)
     old_h_co = h_co.copy()
-    max_gap = 0.0
+    max_gap_before = 0.0
+    max_gap_after = 0.0
     ring_deltas = np.zeros((len(ring_idx), 3), dtype=np.float32)
     ring_xy = h_co[ring_idx, :2]
     for ri, vi in enumerate(ring_idx):
         pw = h_co[vi] @ mw_h[:3, :3].T + mw_h[:3, 3]
         d2 = np.sum((body_neck_pts - pw[None, :]) ** 2, axis=1)
         nearest = body_neck_pts[int(np.argmin(d2))]
-        gap = float(np.sqrt(float(d2.min())))
-        max_gap = max(max_gap, gap)
+        gap_pre = float(np.sqrt(float(d2.min())))
+        max_gap_before = max(max_gap_before, gap_pre)
         blended_w = pw * 0.15 + nearest * 0.85
+        gap_post = float(np.linalg.norm(blended_w - nearest))
+        max_gap_after = max(max_gap_after, gap_post)
         new_local = blended_w @ inv_h[:3, :3].T + inv_h[:3, 3]
         ring_deltas[ri] = new_local - h_co[vi]
         h_co[vi] = new_local
@@ -787,8 +834,10 @@ def stitch_head_to_body_neck(head_obj, body_obj):
     return {
         "stitched_verts": int(len(ring_idx)),
         "falloff_blended_verts": int(blended_above),
-        "max_gap_mm": round(max_gap * 1000.0, 2),
+        "max_gap_before_mm": round(max_gap_before * 1000.0, 2),
+        "max_gap_mm": round(max_gap_after * 1000.0, 2),
         "body_object": body_obj.name,
+        "moved_armature": moved_arm,
     }
 
 
@@ -848,7 +897,6 @@ def apply_gnm_head_studio(context, operation, *, gate=None):
                 "gnm_head_studio", "GRANT_REQUIRED",
                 f"User consent click in Character Studio or MoCap Studio is required before downloading GNM {pack_sel} ({exc}).",
                 field="pack", retryable=False,
-                details={"grant_request": req, "pack": pack_sel},
             )
         from ... import motion_install, motion_runtime, motion_setup
         base = motion_install.root()
@@ -1072,33 +1120,46 @@ def apply_gnm_head_studio(context, operation, *, gate=None):
             },
         )
 
+    # Resolve head_name strictly without falling back to body_object on head operations (prevents STITCH_NECK_SEAM body corruption!)
     raw_hname = p.get("head_name")
-    raw_bname = p.get("body_object")
-    if raw_bname and (not raw_hname or str(raw_hname) == "Angelo_GNM_Head"):
-        head_name = str(raw_bname)
-    else:
-        head_name = str(raw_hname or raw_bname or "Angelo_GNM_Head")
+    env_target = operation.get("target")
+    if isinstance(env_target, str) and env_target.strip() and not raw_hname:
+        raw_hname = env_target.strip()
+    elif hasattr(env_target, "name") and not raw_hname:
+        raw_hname = env_target.name
+    head_name = str(raw_hname or "Angelo_GNM_Head")
     head_obj = getattr(context, "objects", {}).get(head_name) or scene.objects.get(head_name)
-    if head_obj is None and raw_bname and str(raw_bname) != head_name:
-        head_obj = getattr(context, "objects", {}).get(str(raw_bname)) or scene.objects.get(str(raw_bname))
-    if head_obj is None and raw_hname and str(raw_hname) != head_name:
-        head_obj = getattr(context, "objects", {}).get(str(raw_hname)) or scene.objects.get(str(raw_hname))
+    # Allow explicit body_object targeting for expression/video/stabilize/inspect ops on GNM Full Body
+    raw_bname = str(p.get("body_object") or "").strip()
+    if raw_bname and op in ("SET_EXPRESSION", "BRIDGE_OPENXR_ARKIT", "VIDEO_FACE_CAPTURE", "STABILIZE_FACE", "INSPECT_HEAD"):
+        if head_obj is None or head_name == "Angelo_GNM_Head":
+            head_name = raw_bname
+            head_obj = getattr(context, "objects", {}).get(head_name) or scene.objects.get(head_name)
+
+    if op == "LIST_SLIDERS":
+        return list_sliders_receipt(scene, head_obj, t0=t0)
 
     if op == "PHOTO_TO_HEAD":
         lms = p.get("landmarks_2d")
-        if p.get("photo_path") and not lms:
+        photo_list = collect_photo_paths(p)
+        neutralize = bool(p.get("neutralize_expression", True))
+        do_bake_pbr = bool(p.get("bake_pbr", True))
+        if photo_list and not lms:
             from ... import motion_engine, motion_install, motion_runtime
             from ...v300_path_guard import require_read_path
             base = motion_install.root()
             if base is not None and motion_install.installed(base, "video_capture") and motion_runtime.installed(base, "video_capture"):
                 from ...refusal_codes import RefusalError
+                checked_paths = []
                 try:
-                    photo_checked = str(require_read_path(p["photo_path"], forbid_symlinks=True))
+                    for fp in photo_list:
+                        checked_paths.append(str(require_read_path(fp, forbid_symlinks=True)))
                 except RefusalError as exc:
                     return make_error_receipt("gnm_head_studio", exc.code or "READ_ONLY", str(exc), field="photo_path")
                 try:
                     worker = motion_runtime.engine(base, "video_capture")
-                    ans = worker.wait(worker.request("photo_face", filepath=photo_checked), timeout=120.0)
+                    req_kwargs = {"filepaths": checked_paths} if len(checked_paths) > 1 else {"filepath": checked_paths[0]}
+                    ans = worker.wait(worker.request("photo_face", **req_kwargs), timeout=180.0)
                 except (motion_engine.EngineError, RuntimeError, OSError) as exc:
                     return make_error_receipt(
                         "gnm_head_studio", "PHOTO_SOLVE_FAILED",
@@ -1108,25 +1169,47 @@ def apply_gnm_head_studio(context, operation, *, gate=None):
                 if not ans.get("ok"):
                     return make_error_receipt("gnm_head_studio", str(ans.get("error") or "PHOTO_SOLVE_FAILED"), str(ans.get("detail") or "GLR-Small photo fit failed"), field="photo_path")
                 gen_p = {**p, "preset": "NEUTRAL_ADULT"}
-                if isinstance(ans.get("beta"), list) and ans["beta"]:
-                    gen_p["identity_beta"] = ans["beta"]
+                raw_beta_ans = ans.get("beta")
+                has_nonzero_beta = bool(
+                    isinstance(raw_beta_ans, list)
+                    and raw_beta_ans
+                    and any(abs(float(x)) > 1e-6 for x in raw_beta_ans)
+                )
+                if has_nonzero_beta:
+                    gen_p["identity_beta"] = raw_beta_ans
                 info = materialize_gnm_head(scene, gen_p)
                 new_head = scene.objects.get(info["head_name"])
-                if new_head is not None and ans.get("oxr68"):
+                # Persist calibrated GLR views on the head so standalone BAKE_SKIN_PBR reuses exact cameras!
+                if new_head is not None and ans.get("views"):
+                    nh_meta = read_head_meta(new_head)
+                    nh_meta["calibrated_views"] = ans.get("views")
+                    write_head_meta(new_head, nh_meta)
+                if new_head is not None and ans.get("oxr68") and not neutralize:
                     sk = getattr(new_head.data, "shape_keys", None)
                     if sk is not None:
+                        oxr_written = 0
+                        oxr_dict = {}
                         for idx_e, val_e in enumerate(ans["oxr68"][:68]):
                             kn = OPENXR_68_EXPRESSIONS[idx_e]
+                            fv = float(val_e)
+                            cv = float(np.clip(fv, 0.0, 1.0)) if math.isfinite(fv) else 0.0
+                            oxr_dict[kn] = cv
                             if kn in sk.key_blocks:
-                                fv = float(val_e)
-                                sk.key_blocks[kn].value = float(np.clip(fv, 0.0, 1.0)) if math.isfinite(fv) else 0.0
-                        _bridge_object_shape_keys(new_head, direction="OPENXR_TO_ARKIT")
-                # Apply solved 2D gaze (yaw_l, pitch_l, yaw_r, pitch_r) onto eye bones if head rig exists
+                                sk.key_blocks[kn].value = cv
+                                oxr_written += 1
+                        if oxr_written > 0:
+                            _bridge_object_shape_keys(new_head, direction="OPENXR_TO_ARKIT")
+                        else:
+                            # ARKit-only head: write bridged ARKit weights directly!
+                            ark_map = openxr68_to_arkit52(oxr_dict)
+                            for akn, av in ark_map.items():
+                                if akn in sk.key_blocks:
+                                    sk.key_blocks[akn].value = float(np.clip(av, 0.0, 1.0))
+                # Apply solved 2D gaze onto eye bones only when not neutralizing pose/expression
                 gaze_raw = ans.get("gaze")
                 arm_parent = new_head.parent if (new_head is not None and new_head.parent is not None and new_head.parent.type == "ARMATURE") else None
                 eye_arm_changed = False
-                if arm_parent is not None and isinstance(gaze_raw, list) and len(gaze_raw) >= 4:
-                    from mathutils import Matrix
+                if not neutralize and arm_parent is not None and isinstance(gaze_raw, list) and len(gaze_raw) >= 4:
                     for (eb_cands, y_rad, p_rad) in (
                         (("eye.L", "Eye.L", "LeftEye"), float(gaze_raw[0]), float(gaze_raw[1])),
                         (("eye.R", "Eye.R", "RightEye"), float(gaze_raw[2]), float(gaze_raw[3])),
@@ -1139,18 +1222,50 @@ def apply_gnm_head_studio(context, operation, *, gate=None):
                             r_g = Matrix.Rotation(float(np.clip(y_rad, -0.65, 0.65)), 3, "Z") @ Matrix.Rotation(-float(np.clip(p_rad, -0.55, 0.55)), 3, "X")
                             pb.rotation_quaternion = (m_rest.transposed() @ r_g @ m_rest).to_quaternion().normalized()
                             eye_arm_changed = True
-                info["solver"] = "glr_small"
-                info["beta_applied"] = bool(gen_p.get("identity_beta"))
+
+                pbr_details = None
+                pbr_error = None
+                if do_bake_pbr and new_head is not None:
+                    pbr_rec = bake_head_skin_pbr(
+                        context, scene, new_head, {**p, "photo_path": None, "photo_paths": checked_paths},
+                        solved_views=ans.get("views"), t0=t0,
+                    )
+                    if pbr_rec.get("ok"):
+                        pbr_details = pbr_rec.get("details")
+                    else:
+                        pbr_error = str(pbr_rec.get("message") or pbr_rec.get("error") or "PBR bake failed")
+
+                nh_saved_params = (read_head_meta(new_head).get("params") or {}) if new_head is not None else {}
+                beta_genuinely_applied = bool(
+                    has_nonzero_beta
+                    and info.get("schema") == "GOOGLE_GNM_V4"
+                    and bool(nh_saved_params.get("identity_beta"))
+                )
+                acc_views = int(ans.get("accepted_views") or 0)
+                info["solver"] = "glr_small_multiview" if acc_views > 1 else "glr_small"
+                info["beta_applied"] = beta_genuinely_applied
+                info["calibration_valid"] = bool(ans.get("calibration_valid", has_nonzero_beta))
+                info["neutralized_expression"] = neutralize
                 info["reproj_px"] = ans.get("reproj_px")
                 info["tongue_accepted"] = ans.get("tongue_accepted")
-                info["photo_path"] = photo_checked
+                info["photo_path"] = checked_paths[0]
+                info["photo_paths"] = checked_paths
+                info["accepted_views"] = acc_views
+                info["rejected_views"] = list(ans.get("rejected_views") or [])
+                info["pbr_maps"] = pbr_details
+                if pbr_error:
+                    info["pbr_error"] = pbr_error
                 _maybe_update_stage(context)
                 changed = [{"name": info["head_name"], "type": "OBJECT"}]
                 if eye_arm_changed and arm_parent is not None:
                     changed.append({"name": arm_parent.name, "type": "OBJECT"})
+                checks = []
+                if do_bake_pbr:
+                    checks.append({"name": "auto_pbr_baked", "actual": bool(pbr_details), "passed": bool(pbr_details)})
                 return make_success_receipt(
                     "gnm_head_studio",
                     changed=changed,
+                    checks=checks,
                     elapsed_ms=(time.perf_counter() - t0) * 1000.0,
                     details=info,
                 )
@@ -1173,14 +1288,31 @@ def apply_gnm_head_studio(context, operation, *, gate=None):
         solved, residual = solve_photo_identity_gauss_newton(lms)
         gen_p = {**p, **solved, "preset": "NEUTRAL_ADULT"}
         info = materialize_gnm_head(scene, gen_p)
+        new_head = scene.objects.get(info["head_name"])
+        pbr_details = None
+        pbr_error = None
+        if do_bake_pbr and photo_list and new_head is not None:
+            pbr_rec = bake_head_skin_pbr(context, scene, new_head, {**p, "photo_path": None, "photo_paths": photo_list}, t0=t0)
+            if pbr_rec.get("ok"):
+                pbr_details = pbr_rec.get("details")
+            else:
+                pbr_error = str(pbr_rec.get("message") or pbr_rec.get("error") or "PBR bake failed")
         info["solved_identity"] = solved
         info["fit_residual"] = residual
-        info["photo_path"] = p.get("photo_path") or ""
+        info["neutralized_expression"] = neutralize
+        info["photo_path"] = photo_list[0] if photo_list else (p.get("photo_path") or "")
+        info["photo_paths"] = photo_list
+        info["pbr_maps"] = pbr_details
+        if pbr_error:
+            info["pbr_error"] = pbr_error
         _maybe_update_stage(context)
+        checks = [{"name": "gauss_newton_converged", "actual": residual, "passed": residual < 1.0}]
+        if do_bake_pbr and photo_list:
+            checks.append({"name": "auto_pbr_baked", "actual": bool(pbr_details), "passed": bool(pbr_details)})
         return make_success_receipt(
             "gnm_head_studio",
             changed=[{"name": info["head_name"], "type": "OBJECT"}],
-            checks=[{"name": "gauss_newton_converged", "actual": residual, "passed": residual < 1.0}],
+            checks=checks,
             elapsed_ms=(time.perf_counter() - t0) * 1000.0,
             details=info,
         )
@@ -1192,37 +1324,61 @@ def apply_gnm_head_studio(context, operation, *, gate=None):
             field="head_name", retryable=True,
             suggested_call={"kind": "gnm_head_studio", "parameters": {"operation": "GENERATE_HEAD", "head_name": head_name}},
         )
+    if op == "INSPECT_HEAD":
+        return inspect_head_state(scene, head_obj, t0=t0)
+
     linked_err = _refuse_if_linked(head_obj, "head_name")
     if linked_err is not None:
         return linked_err
+
+    if op == "BAKE_SKIN_PBR":
+        rec = bake_head_skin_pbr(context, scene, head_obj, p, t0=t0)
+        if rec.get("ok"):
+            _maybe_update_stage(context)
+        return rec
+
+    if op == "EDIT_SLIDERS_MM":
+        rec = apply_head_sliders_mm(context, scene, head_obj, p, t0=t0)
+        if rec.get("ok"):
+            _maybe_update_stage(context)
+        return rec
+
+    if op == "HISTORY_REVERT":
+        rec = revert_head_history(context, scene, head_obj, p, t0=t0)
+        if rec.get("ok"):
+            _maybe_update_stage(context)
+        return rec
+
+    if op == "GROOM_FACIAL_HAIR":
+        rec = groom_head_facial_hair(context, scene, head_obj, p, t0=t0)
+        if rec.get("ok"):
+            _maybe_update_stage(context)
+        return rec
 
     if op == "UPDATE_IDENTITY":
         raw_meta = head_obj.get(GNM_META_PROP)
         meta = json.loads(raw_meta) if isinstance(raw_meta, str) and raw_meta.startswith("{") else {}
         nv = len(head_obj.data.vertices)
-        preset, merged = merge_gnm_params(p, explicit_zero=True)
+        # Preserve fitted portrait identity_beta across UPDATE_IDENTITY unless explicitly overridden
+        p_with_beta = dict(p)
+        if "identity_beta" not in p_with_beta and isinstance((meta.get("params") or {}).get("identity_beta"), list):
+            p_with_beta["identity_beta"] = meta["params"]["identity_beta"]
+        preset, merged = merge_gnm_params(p_with_beta, explicit_zero=True)
         new_verts = None
         new_tier = meta.get("tier", "BUILTIN_CC0_REALISTIC_HEAD")
         new_schema = meta.get("schema", "")
         vgroups_for_tint = None
         neck_ring = meta.get("neck_ring") or []
+        cc0_parts = None
 
         if new_schema == "CC0_HEAD_ANIMATION_REALISTIC":
             cc0 = _load_cc0_realistic_head_template()
             if cc0 is not None and len(cc0["verts"]) == nv:
                 new_verts = apply_gnm_identity_params(cc0["verts"], merged)
                 neck_ring = cc0["neck_ring"]
-                # Refit CC0 eye submeshes to new head_width + gender scale
-                hw_s = 1.0 + 0.10 * float(merged.get("head_width", 0.0)) + 0.035 * float(merged.get("gender_spectrum", 0.0))
-                parts = cc0.get("parts") or {}
-                for key, sfx in (("sclera.L", "_Eye_L"), ("sclera.R", "_Eye_R"), ("iris.L", "_Iris_L"), ("iris.R", "_Iris_R")):
-                    eo = scene.objects.get(f"{head_obj.name}{sfx}")
-                    if eo is not None and key in parts:
-                        c = parts[key]["center"].copy()
-                        c[0] *= hw_s
-                        eo.location = Vector(c.tolist())
+                cc0_parts = cc0.get("parts") or {}
         if new_verts is None:
-            data = build_gnm_head_data(p, pack_path=p.get("pack_path"), explicit_zero=True)
+            data = build_gnm_head_data(p_with_beta, pack_path=p.get("pack_path"), explicit_zero=True)
             if nv != len(data["verts"]):
                 return make_error_receipt(
                     "gnm_head_studio",
@@ -1238,6 +1394,39 @@ def apply_gnm_head_studio(context, operation, *, gate=None):
             preset = data["preset"]
             merged = data["params"]
 
+        # Reapply any stored millimeter anatomical sliders AND their rigid eyeball shifts cleanly!
+        cur_sliders = dict(meta.get("sliders_mm") or {})
+        cur_keep = list(meta.get("keep_sliders") or [])
+        prev_eye_l = np.asarray(meta.get("eye_l_shift_m") or (0.0, 0.0, 0.0), dtype=np.float32)
+        prev_eye_r = np.asarray(meta.get("eye_r_shift_m") or (0.0, 0.0, 0.0), dtype=np.float32)
+        new_eye_l = np.zeros(3, dtype=np.float32)
+        new_eye_r = np.zeros(3, dtype=np.float32)
+        if cur_sliders:
+            faces_upd = [tuple(int(vi) for vi in poly.vertices) for poly in head_obj.data.polygons]
+            sl_res = apply_millimeter_sliders(new_verts, cur_sliders, keep_sliders=cur_keep, faces=faces_upd, vgroups=vgroups_for_tint)
+            new_verts = sl_res["verts"]
+            new_eye_l = np.asarray(sl_res["eye_l_delta"], dtype=np.float32)
+            new_eye_r = np.asarray(sl_res["eye_r_delta"], dtype=np.float32)
+
+        from .ops_v410 import refit_eye_rig_bones
+        if cc0_parts:
+            hw_s = 1.0 + 0.10 * float(merged.get("head_width", 0.0)) + 0.035 * float(merged.get("gender_spectrum", 0.0))
+            for key, sfx, d_eye in (
+                ("sclera.L", "_Eye_L", new_eye_l),
+                ("sclera.R", "_Eye_R", new_eye_r),
+                ("iris.L", "_Iris_L", new_eye_l),
+                ("iris.R", "_Iris_R", new_eye_r),
+            ):
+                eo = scene.objects.get(f"{head_obj.name}{sfx}")
+                if eo is not None and key in cc0_parts and (eo.parent is head_obj or eo.parent is head_obj.parent):
+                    c = cc0_parts[key]["center"].copy()
+                    c[0] *= hw_s
+                    eo.location = Vector((float(c[0] + d_eye[0]), float(c[1] + d_eye[1]), float(c[2] + d_eye[2])))
+            refit_eye_rig_bones(head_obj, new_eye_l - prev_eye_l, new_eye_r - prev_eye_r)
+        elif cur_sliders:
+            from .ops_v410 import _shift_eye_submeshes
+            _shift_eye_submeshes(scene, head_obj, new_eye_l - prev_eye_l, new_eye_r - prev_eye_r)
+
         old_co = np.empty((nv, 3), dtype=np.float32)
         if head_obj.data.shape_keys and "Basis" in head_obj.data.shape_keys.key_blocks:
             head_obj.data.shape_keys.key_blocks["Basis"].data.foreach_get("co", old_co.ravel())
@@ -1248,25 +1437,53 @@ def apply_gnm_head_studio(context, operation, *, gate=None):
         if head_obj.data.shape_keys and head_obj.data.shape_keys.key_blocks:
             buf = np.empty((nv, 3), dtype=np.float32)
             for kb in head_obj.data.shape_keys.key_blocks:
+                if kb.name == "_Angelo_Base_Ref":
+                    continue
                 kb.data.foreach_get("co", buf.ravel())
                 buf += delta
                 kb.data.foreach_set("co", buf.ravel())
-        paint_anatomical_skin_tint(head_obj.data, new_verts, preset=preset, vgroups=vgroups_for_tint)
+        if not meta.get("pbr_maps"):
+            paint_anatomical_skin_tint(head_obj.data, new_verts, preset=preset, vgroups=vgroups_for_tint)
         head_obj.data.update()
 
+        hair_refit = refit_anchored_facial_hair(scene, head_obj, prev_head_verts=old_co)
+        hist, hist_entry = append_history_snapshot(
+            meta.get("history"),
+            label=f"Identity: {preset}",
+            preset=preset,
+            params=merged,
+            sliders_mm=cur_sliders,
+            keep_sliders=cur_keep,
+        )
         head_obj[GNM_META_PROP] = json.dumps({
+            **meta,
             "tier": new_tier,
             "schema": new_schema,
             "preset": preset,
             "params": merged,
             "neck_ring": neck_ring,
             "udim_tiles": dict(UDIM_TILES),
+            "sliders_mm": cur_sliders,
+            "keep_sliders": cur_keep,
+            "eye_l_shift_m": [round(float(c), 6) for c in new_eye_l.tolist()],
+            "eye_r_shift_m": [round(float(c), 6) for c in new_eye_r.tolist()],
+            "history": hist,
+            "active_version": hist_entry["version_id"],
         })
         _maybe_update_stage(context)
+        changed = [{"name": head_obj.name, "type": "OBJECT"}]
+        if hair_refit.get("refit") and hair_refit.get("object_name"):
+            changed.append({"name": str(hair_refit["object_name"]), "type": "OBJECT"})
         return make_success_receipt(
-            "gnm_head_studio", changed=[{"name": head_obj.name, "type": "OBJECT"}],
+            "gnm_head_studio", changed=changed,
             elapsed_ms=(time.perf_counter() - t0) * 1000.0,
-            details={"head_name": head_obj.name, "preset": preset, "params": merged},
+            details={
+                "head_name": head_obj.name,
+                "preset": preset,
+                "params": merged,
+                "version_id": hist_entry["version_id"],
+                "facial_hair_refit": hair_refit,
+            },
         )
 
     if op == "SET_EXPRESSION":
@@ -1306,18 +1523,237 @@ def apply_gnm_head_studio(context, operation, *, gate=None):
         body_obj = getattr(context, "objects", {}).get(bname) or scene.objects.get(bname)
         if body_obj is None or body_obj.type != "MESH":
             return make_error_receipt("gnm_head_studio", "MISSING_BODY", f"Body mesh '{bname}' not found.", field="body_object")
+        if body_obj is head_obj or body_obj.data is head_obj.data:
+            return make_error_receipt(
+                "gnm_head_studio", "INVALID_STITCH_TARGETS",
+                f"STITCH_NECK_SEAM requires distinct head ('{head_obj.name}') and body ('{body_obj.name}') mesh objects.",
+                field="body_object",
+            )
+        nv_h = len(head_obj.data.vertices)
+        pre_h_co = np.empty(nv_h * 3, dtype=np.float32)
+        head_obj.data.vertices.foreach_get("co", pre_h_co)
         res = stitch_head_to_body_neck(head_obj, body_obj)
+        hair_refit = refit_anchored_facial_hair(scene, head_obj, prev_head_verts=pre_h_co.reshape(nv_h, 3))
+        res["facial_hair_refit"] = hair_refit
         _maybe_update_stage(context)
+        changed = [{"name": head_obj.name, "type": "OBJECT"}]
+        if res.get("moved_armature"):
+            changed.append({"name": str(res["moved_armature"]), "type": "OBJECT"})
+        if hair_refit.get("refit") and hair_refit.get("object_name"):
+            changed.append({"name": str(hair_refit["object_name"]), "type": "OBJECT"})
         return make_success_receipt(
-            "gnm_head_studio", changed=[{"name": head_obj.name, "type": "OBJECT"}],
+            "gnm_head_studio", changed=changed,
             elapsed_ms=(time.perf_counter() - t0) * 1000.0, details=res,
         )
 
-    if op == "VIDEO_FACE_CAPTURE":
+    if op == "STABILIZE_FACE":
+        from ..mocap_studio.blender.apply import clean_face_mesh_action, revert_face_to_raw
+        arm_parent = head_obj.parent if (head_obj.parent is not None and head_obj.parent.type == "ARMATURE") else None
+        if bool(p.get("revert_raw", False)):
+            rv = revert_face_to_raw(head_obj, arm_obj=arm_parent)
+            if not rv.get("ok"):
+                return make_error_receipt(
+                    "gnm_head_studio", "NO_RAW_ACTION",
+                    str(rv.get("error") or f"No preserved raw facial Action found on '{head_obj.name}'."),
+                    field="revert_raw",
+                )
+            _maybe_update_stage(context)
+            changed = [{"name": head_obj.name, "type": "OBJECT"}]
+            if arm_parent is not None and rv.get("armature_reverted"):
+                changed.append({"name": arm_parent.name, "type": "OBJECT"})
+            return make_success_receipt(
+                "gnm_head_studio",
+                changed=changed,
+                elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+                details={
+                    "head_name": head_obj.name,
+                    **rv,
+                    "next_steps": [{"kind": "gnm_head_studio", "parameters": {"operation": "STABILIZE_FACE", "head_name": head_obj.name, "smoothing": "ADAPTIVE"}}],
+                },
+            )
         sk = getattr(head_obj.data, "shape_keys", None)
         if sk is None or not sk.key_blocks:
             return make_error_receipt("gnm_head_studio", "NO_SHAPE_KEYS", f"Head '{head_obj.name}' has no shape keys.", field="head_name")
+        smooth_mode = str(p.get("smoothing") or "ADAPTIVE").upper()
+        smooth_strength = float(p.get("smoothing_strength", 1.0))
+        preserve_raw = bool(p.get("preserve_raw_action", True))
+        source_mode = str(p.get("source") or "AUTO").upper()
+        f_start_opt = int(p["frame_start"]) if p.get("frame_start") is not None else None
+        f_end_opt = int(p["frame_end"]) if p.get("frame_end") is not None else None
+        if f_start_opt is not None and f_end_opt is not None and f_end_opt < f_start_opt:
+            return make_error_receipt(
+                "gnm_head_studio", "VALIDATION",
+                f"frame_end ({f_end_opt}) must be >= frame_start ({f_start_opt}).",
+                field="frame_end",
+            )
+        try:
+            res = clean_face_mesh_action(
+                scene,
+                head_obj,
+                arm_obj=arm_parent,
+                preset=smooth_mode,
+                strength=smooth_strength,
+                frame_start=f_start_opt,
+                frame_end=f_end_opt,
+                preserve_raw_action=preserve_raw,
+                preserve_arm_raw_action=preserve_raw,
+                source=source_mode,
+            )
+        except ValueError as exc:
+            return make_error_receipt("gnm_head_studio", "VALIDATION", str(exc), field="head_name")
+        if not res.get("has_animation"):
+            return make_error_receipt(
+                "gnm_head_studio", "NO_FACE_ANIMATION",
+                str(res.get("error") or f"Head '{head_obj.name}' has no animated shape-key F-curves to stabilize."),
+                field="head_name",
+            )
+        unchanged = bool(res.get("unchanged", False))
+        if not unchanged:
+            _maybe_update_stage(context)
+        changed = [] if unchanged else [{"name": head_obj.name, "type": "OBJECT"}]
+        if not unchanged and arm_parent is not None and int(res.get("eye_bones_smoothed") or 0) > 0:
+            changed.append({"name": arm_parent.name, "type": "OBJECT"})
+        next_hints: list[dict] = []
+        b_tot = int(res.get("blink_peaks_total") or 0)
+        b_kept = int(res.get("blink_peaks_preserved") or 0)
+        if b_tot > 0 and b_kept < b_tot:
+            next_hints.append({"kind": "gnm_head_studio", "parameters": {"operation": "STABILIZE_FACE", "head_name": head_obj.name, "smoothing": "LIGHT", "source": "RAW"}})
+        elif float(res.get("jitter_before") or 0.0) > 0.005 and float(res.get("jitter_reduction_pct") or 0.0) < 35.0 and smooth_mode != "STRONG":
+            next_hints.append({"kind": "gnm_head_studio", "parameters": {"operation": "STABILIZE_FACE", "head_name": head_obj.name, "smoothing": "STRONG", "source": "RAW"}})
+        if res.get("can_revert"):
+            next_hints.append({"kind": "gnm_head_studio", "parameters": {"operation": "STABILIZE_FACE", "head_name": head_obj.name, "revert_raw": True}})
+        return make_success_receipt(
+            "gnm_head_studio",
+            changed=changed,
+            scene_changed=(not unchanged),
+            elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+            details={"head_name": head_obj.name, **res, **({"next_steps": next_hints} if next_hints else {})},
+        )
+
+    if op == "VIDEO_FACE_CAPTURE":
+        import zipfile
+        sk = getattr(head_obj.data, "shape_keys", None)
+        if sk is None or not sk.key_blocks:
+            return make_error_receipt("gnm_head_studio", "NO_SHAPE_KEYS", f"Head '{head_obj.name}' has no shape keys.", field="head_name")
+        smooth_mode = str(p.get("smoothing") or "ADAPTIVE").upper()
+        smooth_strength = float(p.get("smoothing_strength", 1.0))
+        preserve_raw = bool(p.get("preserve_raw_action", True))
+        f_start = int(p["frame_start"]) if p.get("frame_start") is not None else 1
+        f_end_opt = int(p["frame_end"]) if p.get("frame_end") is not None else None
+        if f_end_opt is not None and f_end_opt < f_start:
+            return make_error_receipt(
+                "gnm_head_studio", "VALIDATION",
+                f"frame_end ({f_end_opt}) must be >= frame_start ({f_start}).",
+                field="frame_end",
+            )
+        range_cap = (f_end_opt - f_start + 1) if f_end_opt is not None else None
+        count_cap = int(p["frame_count"]) if p.get("frame_count") is not None else None
+        eff_max_f = min(x for x in (range_cap, count_cap, 2400) if x is not None)
+
+        def _apply_head_rot_to_arm(arm_obj, frames_arr, head_rot_bl, valid_mask=None):
+            if arm_obj is None or head_rot_bl is None or len(head_rot_bl) < 2:
+                return False
+            head_bn = next((b for b in ("Head", "head", "DEF-spine.006", "mixamorig:Head") if b in arm_obj.pose.bones), None)
+            if head_bn is None:
+                return False
+            from ..mocap_studio.blender.apply import write_armature_action_clip
+            from ..mocap_studio.solve.quat import ensure_continuity as _ec, q_from_matrix as _qfm
+            pb = arm_obj.pose.bones[head_bn]
+            m_rest = arm_obj.data.bones[head_bn].matrix_local.to_3x3().normalized()
+            m_rest_t = m_rest.transposed()
+            from mathutils import Matrix as _Mat
+            qs = np.empty((len(head_rot_bl), 4), dtype=np.float64)
+            for ti in range(len(head_rot_bl)):
+                R_bl = _Mat(head_rot_bl[ti].tolist())
+                q = (m_rest_t @ R_bl @ m_rest).to_quaternion().normalized()
+                qs[ti] = (float(q.w), float(q.x), float(q.y), float(q.z))
+            write_armature_action_clip(arm_obj, frames_arr, {head_bn: _ec(qs)})
+            return True
+
         frames_weights = p.get("frames_weights")
+        if p.get("params_npz_path") and not frames_weights:
+            from ...refusal_codes import RefusalError
+            from ...v300_path_guard import require_read_path
+            from ..mocap_studio.blender.face_router import apply_face_clip_routed
+            from ..mocap_studio.solve.face_smooth import (
+                load_external_gnm_params_npz,
+                stabilize_gaze_rad,
+                stabilize_head_rotations,
+                stabilize_openxr68,
+            )
+            try:
+                npz_checked = str(require_read_path(p["params_npz_path"], forbid_symlinks=True))
+            except RefusalError as exc:
+                return make_error_receipt("gnm_head_studio", exc.code or "READ_ONLY", str(exc), field="params_npz_path")
+            try:
+                loaded = load_external_gnm_params_npz(npz_checked, max_frames=eff_max_f)
+            except (OSError, ValueError, zipfile.BadZipFile, EOFError) as exc:
+                return make_error_receipt("gnm_head_studio", "INVALID_GNM_PARAMS", str(exc), field="params_npz_path")
+            oxr_arr = loaded["oxr68"]
+            gaze_arr = loaded.get("gaze")
+            head_rot_bl = loaded.get("head_rot_bl")
+            src_fps = float(loaded.get("fps") or 30.0)
+            if len(oxr_arr) > eff_max_f:
+                oxr_arr = oxr_arr[:eff_max_f]
+                if gaze_arr is not None:
+                    gaze_arr = gaze_arr[:eff_max_f]
+                if head_rot_bl is not None:
+                    head_rot_bl = head_rot_bl[:eff_max_f]
+            smooth_stats: dict = {
+                "preset": "NONE", "jitter_before": 0.0, "jitter_after": 0.0,
+                "jitter_reduction_pct": 0.0, "blink_peaks_total": 0, "blink_peaks_preserved": 0,
+            }
+            if len(oxr_arr) >= 3 and smooth_mode != "NONE" and smooth_strength > 1e-6:
+                oxr_arr, smooth_stats = stabilize_openxr68(
+                    oxr_arr, fps=src_fps, preset=smooth_mode, strength=smooth_strength,
+                )
+                if gaze_arr is not None:
+                    gaze_arr = stabilize_gaze_rad(
+                        gaze_arr, fps=src_fps, preset=smooth_mode, strength=smooth_strength,
+                    )
+                if head_rot_bl is not None:
+                    head_rot_bl = stabilize_head_rotations(
+                        head_rot_bl, fps=src_fps, preset=smooth_mode, strength=smooth_strength,
+                    )
+            scene_fps = float(scene.render.fps) / max(1e-6, float(scene.render.fps_base))
+            frames = float(f_start) + np.arange(len(oxr_arr), dtype=np.float64) * (scene_fps / max(1.0, src_fps))
+            arm_parent = head_obj.parent if (head_obj.parent is not None and head_obj.parent.type == "ARMATURE") else None
+            f_res = apply_face_clip_routed(
+                scene, head_obj, arm_parent, frames, oxr_arr,
+                gaze_yaw_pitch=gaze_arr, action_name=f"{head_obj.name}_GNM_Params",
+            )
+            head_rot_written = _apply_head_rot_to_arm(arm_parent, frames, head_rot_bl)
+            if int(f_res.get("keys_written") or 0) == 0 and int(f_res.get("eye_bones_written") or 0) == 0 and not head_rot_written:
+                return make_error_receipt(
+                    "gnm_head_studio", "NO_CHANNELS_WRITTEN",
+                    f"External GNM .npz wrote zero channels onto '{head_obj.name}'.",
+                    field="params_npz_path",
+                )
+            _maybe_update_stage(context)
+            changed = [{"name": head_obj.name, "type": "OBJECT"}]
+            if arm_parent is not None and (int(f_res.get("eye_bones_written") or 0) > 0 or head_rot_written):
+                changed.append({"name": arm_parent.name, "type": "OBJECT"})
+            return make_success_receipt(
+                "gnm_head_studio",
+                changed=changed,
+                warnings=list(loaded.get("warnings") or []),
+                elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+                details={
+                    "head_name": head_obj.name,
+                    "frame_start": f_start,
+                    "frame_count": len(oxr_arr),
+                    "solver": "external_gnm_params_npz",
+                    "head_rot_written": bool(head_rot_written),
+                    "smoothing": smooth_stats.get("preset", smooth_mode),
+                    "jitter_before": smooth_stats.get("jitter_before", 0.0),
+                    "jitter_after": smooth_stats.get("jitter_after", 0.0),
+                    "jitter_reduction_pct": smooth_stats.get("jitter_reduction_pct", 0.0),
+                    "blink_peaks_total": smooth_stats.get("blink_peaks_total", 0),
+                    "blink_peaks_preserved": smooth_stats.get("blink_peaks_preserved", 0),
+                    "max_blink_peak_drift_frames": smooth_stats.get("max_blink_peak_drift_frames", 0),
+                    **f_res,
+                },
+            )
         if p.get("video_path") and not frames_weights:
             from ... import motion_engine, motion_install, motion_runtime
             from ...v300_path_guard import require_read_path
@@ -1332,7 +1768,13 @@ def apply_gnm_head_studio(context, operation, *, gate=None):
                 try:
                     worker = motion_runtime.engine(base, "video_capture")
                     ans = worker.wait(
-                        worker.request("video_face", filepath=vid_checked, max_frames=int(p.get("frame_count") or 1800)),
+                        worker.request(
+                            "video_face",
+                            filepath=vid_checked,
+                            max_frames=min(1800, eff_max_f),
+                            face_smoothing=smooth_mode,
+                            face_smoothing_strength=smooth_strength,
+                        ),
                         timeout=300.0,
                     )
                 except (motion_engine.EngineError, RuntimeError, OSError) as exc:
@@ -1346,11 +1788,11 @@ def apply_gnm_head_studio(context, operation, *, gate=None):
                 raw_oxr = ans.get("oxr68")
                 if not raw_oxr:
                     return make_error_receipt("gnm_head_studio", "VIDEO_FACE_FAILED", "GLR-Small returned no facial frames.", field="video_path")
-                f_start = int(p.get("frame_start", 1))
-                oxr_arr = np.asarray(raw_oxr, dtype=np.float32)
+                oxr_arr = np.asarray(raw_oxr, dtype=np.float32)[:eff_max_f]
                 if oxr_arr.ndim != 2 or oxr_arr.shape[0] == 0:
                     return make_error_receipt("gnm_head_studio", "VIDEO_FACE_FAILED", "GLR-Small returned malformed facial frames.", field="video_path")
-                gaze_arr = np.asarray(ans["gaze"], dtype=np.float32) if ans.get("gaze") else None
+                gaze_arr = np.asarray(ans["gaze"], dtype=np.float32)[:len(oxr_arr)] if ans.get("gaze") else None
+                head_rot_bl = np.asarray(ans["head_rot_bl"], dtype=np.float64)[:len(oxr_arr)] if ans.get("head_rot_bl") else None
                 scene_fps = float(scene.render.fps) / max(1e-6, float(scene.render.fps_base))
                 src_fps = float(ans.get("fps") or 30.0)
                 frames = float(f_start) + np.arange(len(oxr_arr), dtype=np.float64) * (scene_fps / max(1.0, src_fps))
@@ -1359,9 +1801,16 @@ def apply_gnm_head_studio(context, operation, *, gate=None):
                     scene, head_obj, arm_parent, frames, oxr_arr,
                     gaze_yaw_pitch=gaze_arr, action_name=f"{head_obj.name}_GLR_Face",
                 )
+                head_rot_written = _apply_head_rot_to_arm(arm_parent, frames, head_rot_bl)
+                if int(f_res.get("keys_written") or 0) == 0 and int(f_res.get("eye_bones_written") or 0) == 0 and not head_rot_written:
+                    return make_error_receipt(
+                        "gnm_head_studio", "NO_CHANNELS_WRITTEN",
+                        f"GLR-Small video capture wrote zero channels onto '{head_obj.name}'.",
+                        field="video_path",
+                    )
                 _maybe_update_stage(context)
                 changed = [{"name": head_obj.name, "type": "OBJECT"}]
-                if arm_parent is not None and int(f_res.get("eye_bones_written") or 0) > 0:
+                if arm_parent is not None and (int(f_res.get("eye_bones_written") or 0) > 0 or head_rot_written):
                     changed.append({"name": arm_parent.name, "type": "OBJECT"})
                 return make_success_receipt(
                     "gnm_head_studio",
@@ -1372,27 +1821,41 @@ def apply_gnm_head_studio(context, operation, *, gate=None):
                         "frame_start": f_start,
                         "frame_count": len(oxr_arr),
                         "solver": "glr_small",
+                        "head_rot_written": bool(head_rot_written),
                         "tongue_status": ans.get("tongue_status"),
                         "tongue_observed_pct": ans.get("tongue_observed_pct"),
+                        "smoothing": ans.get("smoothing", smooth_mode),
+                        "jitter_before": ans.get("face_jitter_before", 0.0),
+                        "jitter_after": ans.get("face_jitter_after", 0.0),
+                        "jitter_reduction_pct": ans.get("face_jitter_reduction_pct", 0.0),
+                        "blink_peaks_total": int(ans.get("face_blink_peaks_total", 0)),
+                        "blink_peaks_preserved": int(ans.get("face_blink_peaks_preserved", 0)),
+                        "max_blink_peak_drift_frames": int(ans.get("face_max_blink_peak_drift_frames", 0)),
                         **f_res,
                     },
                 )
             return make_error_receipt(
                 "gnm_head_studio",
                 "CAPTURE_FRAMES_REQUIRED",
-                "Offline video-to-blendshape capture requires the Apache-2.0 Video Capture pack (GLR-Small), explicit frames_weights, or demo_preview=True. "
+                "Offline video-to-blendshape capture requires the Apache-2.0 Video Capture pack (GLR-Small), params_npz_path, explicit frames_weights, or demo_preview=True. "
                 "Call DOWNLOAD_PACK(pack='CAPTURE') to request user approval.",
                 field="frames_weights",
                 retryable=True,
                 suggested_call={"kind": "gnm_head_studio", "parameters": {"operation": "DOWNLOAD_PACK", "pack": "CAPTURE"}},
             )
-        f_start = int(p.get("frame_start", 1))
         keyed = 0
         synthetic = False
+        smooth_stats = {
+            "preset": "NONE", "jitter_before": 0.0, "jitter_after": 0.0,
+            "jitter_reduction_pct": 0.0, "blink_peaks_total": 0, "blink_peaks_preserved": 0,
+        }
         if isinstance(frames_weights, list) and frames_weights:
-            f_cnt = min(2400, len(frames_weights))
+            from ..mocap_studio.blender.apply import write_shape_key_action_clip
+            f_cnt = min(eff_max_f, len(frames_weights))
+            scene_fps = float(scene.render.fps) / max(1e-6, float(scene.render.fps_base))
+            per_frame_maps: list[dict[str, float]] = []
+            all_keys: set[str] = set()
             for fi in range(f_cnt):
-                fr = f_start + fi
                 raw_w = frames_weights[fi] if isinstance(frames_weights[fi], dict) else {}
                 oxr_w = {k: float(v) for k, v in raw_w.items() if k in OPENXR_68_EXPRESSIONS}
                 ark_in = {k: float(v) for k, v in raw_w.items() if k in ARKIT_52_EXPRESSIONS}
@@ -1403,15 +1866,40 @@ def apply_gnm_head_studio(context, operation, *, gate=None):
                     ark_w = ark_in
                 else:
                     ark_w = ark_in
+                merged = {}
                 for k, val in {**oxr_w, **ark_w}.items():
                     if k in sk.key_blocks:
                         fv = float(val)
-                        sk.key_blocks[k].value = max(0.0, min(1.0, fv)) if math.isfinite(fv) else 0.0
-                        sk.key_blocks[k].keyframe_insert(data_path="value", frame=fr)
-                        keyed += 1
+                        merged[k] = max(0.0, min(1.0, fv)) if math.isfinite(fv) else 0.0
+                        all_keys.add(k)
+                per_frame_maps.append(merged)
+            series_map = {
+                k: np.array([per_frame_maps[fi].get(k, 0.0) for fi in range(f_cnt)], dtype=np.float64)
+                for k in sorted(all_keys)
+            }
+            if not series_map:
+                return make_error_receipt(
+                    "gnm_head_studio", "NO_CHANNELS_WRITTEN",
+                    f"None of the supplied frames_weights channels matched shape keys on '{head_obj.name}'.",
+                    field="frames_weights",
+                )
+            if f_cnt >= 3 and smooth_mode != "NONE" and smooth_strength > 1e-6:
+                from ..mocap_studio.solve.face_smooth import stabilize_face_curves
+                series_map, smooth_stats = stabilize_face_curves(
+                    series_map, fps=scene_fps, preset=smooth_mode, strength=smooth_strength, clamp_unit=True,
+                )
+            if preserve_raw and sk.animation_data and sk.animation_data.action:
+                sk.animation_data.action.use_fake_user = True
+                new_act = bpy.data.actions.new(name=f"{head_obj.name}_FaceCapture")
+                sk.animation_data.action = new_act
+                sk.animation_data.action_slot = new_act.slots.new(id_type="KEY", name=sk.name)
+            frames_arr = np.arange(f_start, f_start + f_cnt, dtype=np.float64)
+            written_ch = write_shape_key_action_clip(head_obj, frames_arr, series_map, action_name=f"{head_obj.name}_FaceCapture")
+            keyed = int(written_ch * f_cnt)
+            _sync_standard_mute_state(head_obj, "OPENXR_68")
         elif p.get("demo_preview"):
             synthetic = True
-            f_cnt = max(2, min(2400, int(p.get("frame_count") or 24)))
+            f_cnt = max(2, min(eff_max_f, int(p.get("frame_count") or 24)))
             for fi in range(f_cnt):
                 fr = f_start + fi
                 phase = 2.0 * math.pi * fi / max(1.0, float(f_cnt))
@@ -1435,7 +1923,7 @@ def apply_gnm_head_studio(context, operation, *, gate=None):
             return make_error_receipt(
                 "gnm_head_studio",
                 "CAPTURE_FRAMES_REQUIRED",
-                "Provide frames_weights (per-frame OpenXR 68 / ARKit 52 weights) or set demo_preview=True for a synthetic rig animation test.",
+                "Provide params_npz_path, frames_weights (per-frame OpenXR 68 / ARKit 52 weights), or set demo_preview=True for a synthetic rig animation test.",
                 field="frames_weights",
             )
         _maybe_update_stage(context)
@@ -1445,6 +1933,12 @@ def apply_gnm_head_studio(context, operation, *, gate=None):
             details={
                 "head_name": head_obj.name, "frame_start": f_start, "frame_count": f_cnt,
                 "keyframes_written": keyed, "synthetic_preview": synthetic,
+                "smoothing": smooth_stats.get("preset", smooth_mode),
+                "jitter_before": smooth_stats.get("jitter_before", 0.0),
+                "jitter_after": smooth_stats.get("jitter_after", 0.0),
+                "jitter_reduction_pct": smooth_stats.get("jitter_reduction_pct", 0.0),
+                "blink_peaks_total": int(smooth_stats.get("blink_peaks_total", 0)),
+                "blink_peaks_preserved": int(smooth_stats.get("blink_peaks_preserved", 0)),
                 "mode": "LOCAL",
             },
         )

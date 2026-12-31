@@ -295,7 +295,6 @@ def _draw():
         forget(pointer, win_ptr)
         return
     import gpu
-    from gpu_extras.presets import draw_texture_2d
     from . import canvas_rtl, chat_view as canvas
     try:
         with tk.themed():   # Follow Blender's Asset Shelf background in Light and Dark themes.
@@ -316,10 +315,8 @@ def _draw():
             # Blender leaves out its own "No assets in this catalog." here (``owns``, the shelf type's
             # angelo_own_empty_state): nothing is painted over it, so the shelf keeps its theme's look (the review of
             # a0c5bef5904, S2).
-            gpu.state.blend_set('ALPHA_PREMULT')
             if glyph_x is not None:
-                draw_texture_2d(asset_shelf_add._texture("studio"), (glyph_x, cy - GLYPH * scale / 2), GLYPH * scale,
-                                GLYPH * scale)
+                draw_icon(asset_shelf_add._texture("studio"), glyph_x, cy - GLYPH * scale / 2, GLYPH * scale, kit.MUTED)
             gpu.state.blend_set('ALPHA')
             import blf
             font = canvas._font
@@ -353,6 +350,22 @@ def _draw():
         print("Angelo: shelf empty state draw:", error)
     finally:
         gpu.state.blend_set('NONE')
+
+
+def draw_icon(texture, x, y, size, color):
+    """Draw a premultiplied icon texture tinted by ``color`` so white-baked glyphs read in both Light and Dark themes."""
+    import gpu
+    from gpu_extras.batch import batch_for_shader
+    shader = gpu.shader.from_builtin('IMAGE_COLOR')
+    quad = {"pos": [(x, y), (x + size, y), (x + size, y + size), (x, y + size)],
+            "texCoord": [(0, 0), (1, 0), (1, 1), (0, 1)]}
+    batch = batch_for_shader(shader, 'TRIS', quad, indices=[(0, 1, 2), (0, 2, 3)])
+    gpu.state.blend_set('ALPHA_PREMULT')
+    shader.bind()
+    shader.uniform_sampler("image", texture)
+    shader.uniform_float("color", color)
+    batch.draw(shader)
+    gpu.state.blend_set('ALPHA')
 
 
 def _tooltips_on():

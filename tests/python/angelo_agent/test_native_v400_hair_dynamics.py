@@ -117,7 +117,7 @@ class TestHairDynamicsHygieneAndI18n(unittest.TestCase):
             self.assertEqual(findings, [], f"Untranslated UI literals in {fname}: {findings}")
             self.assertTrue(len(marked) > 0, f"Expected marked UI strings in {fname}")
         ui_txt = (hd_dir / "ui.py").read_text(encoding="utf-8")
-        self.assertEqual(ui_txt.count("bl_description = "), 5)
+        self.assertEqual(ui_txt.count("bl_description = "), 7)
 
 
 class TestHairDynamicsMathAndPresets(unittest.TestCase):

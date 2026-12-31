@@ -1,0 +1,179 @@
+/* SPDX-FileCopyrightText: 2026 Andreas Xirtus (xirtus/Matsynth)
+ * SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+ *
+ * SPDX-License-Identifier: MPL-2.0 */
+
+#include "stdcycles.h"
+
+float angelo_osl_ss(float a, float b, float x)
+{
+  float t = clamp((x - a) / max(fabs(b - a), 1e-6) * (b >= a ? 1.0 : -1.0), 0.0, 1.0);
+  if (b < a) {
+    t = clamp((x - a) / (b - a), 0.0, 1.0);
+  }
+  return t * t * (3.0 - 2.0 * t);
+}
+
+float angelo_osl_fbm(point p)
+{
+  return noise("perlin", p) +
+         0.5 * noise("perlin", p * 2.03 + vector(17.3, 5.1, 9.7)) +
+         0.25 * noise("perlin", p * 4.11 + vector(3.7, 41.3, 23.9));
+}
+
+point angelo_osl_to_yup(vector v)
+{
+  return point(v[0], v[2], -v[1]);
+}
+
+normal angelo_osl_to_zup(vector v)
+{
+  return normalize(normal(v[0], -v[2], v[1]));
+}
+
+float angelo_osl_solid_eval(int matter,
+                            int face_mode,
+                            point p,
+                            vector n_yup,
+                            color tint,
+                            float seed,
+                            float burn,
+                            float wet,
+                            float wear,
+                            output color out_c,
+                            output float out_r)
+{
+  point off = point(seed * 13.7, seed * 7.3, seed * 19.1);
+  float fb = angelo_osl_fbm(p * 6.0 + off);
+  float fine = noise("perlin", p * 42.0 + off);
+  float h = 0.0005 * fb + 0.00015 * fine;
+  out_c = color(0.45, 0.43, 0.40);
+  out_r = 0.72;
+
+  if (matter <= 3 || matter == 5 || matter == 26) {
+    /* Woods, OSB & Floorboard: concentric rings + grain + knots. */
+    float r_ring = sqrt(p[1] * p[1] + p[2] * p[2]) + 0.015 * fb;
+    float ring = 0.5 + 0.5 * sin(r_ring * 240.0 + 3.0 * noise("perlin", p * 4.0 + off));
+    color early = (matter == 1) ? color(0.33, 0.185, 0.082)
+                                : ((matter == 2) ? color(0.60, 0.42, 0.26) : color(0.62, 0.41, 0.205));
+    color late = (matter == 1) ? color(0.46, 0.275, 0.135)
+                               : ((matter == 2) ? color(0.50, 0.32, 0.175) : color(0.40, 0.195, 0.070));
+    out_c = mix(early, late, ring);
+    if (matter == 3 && face_mode == 0) {
+      out_c = mix(out_c, tint, 0.92);
+    }
+    out_r = (face_mode == 0 && (matter == 1 || matter == 2)) ? 0.34 : 0.78;
+    h += 0.0006 * ring + ((face_mode == 2) ? 0.002 * fb : 0.0);
+  }
+  else if (matter == 7) {
+    /* Running-bond brick + mortar. */
+    float row = floor(p[1] / 0.075);
+    float bx = p[0] + 0.1125 * mod(row, 2.0);
+    float u = mod(bx, 0.225);
+    float v = mod(p[1], 0.075);
+    float mortar = (u < 0.010 || v < 0.010) ? 1.0 : 0.0;
+    color brick_c = color(0.34, 0.11, 0.065) * (0.85 + 0.3 * cellnoise(point(floor(bx / 0.225), row, 1.0)));
+    out_c = mix(brick_c, color(0.44, 0.42, 0.38), mortar);
+    out_r = mix(0.84, 0.94, mortar);
+    h = mix(0.001 * fb, -0.0025, mortar);
+  }
+  else if (matter == 8 || matter == 9 || matter == 16 || matter == 17 || matter == 18 || matter == 25) {
+    /* Concrete, cinder, limestone, granite, marble, slate. */
+    color base = color(0.36, 0.35, 0.33);
+    if (matter == 16) base = color(0.58, 0.54, 0.46);
+    else if (matter == 17) base = color(0.42, 0.40, 0.39);
+    else if (matter == 18) base = color(0.78, 0.77, 0.75);
+    else if (matter == 25) base = color(0.11, 0.12, 0.14);
+    float vein = 1.0 - smoothstep(0.0, 0.15, fabs(noise("perlin", p * 8.0 + vector(fb * 1.6))));
+    out_c = base * (0.85 + 0.25 * fb);
+    if (matter == 18) {
+      out_c = mix(out_c, color(0.30, 0.30, 0.32), 0.55 * vein);
+      out_r = (face_mode == 0) ? 0.16 : 0.72;
+    }
+    else {
+      out_r = (face_mode == 0 && matter == 17) ? 0.22 : 0.85;
+    }
+    h += 0.0014 * fb + ((face_mode == 2) ? 0.0035 * fine : 0.0);
+  }
+  else if (matter >= 19 && matter <= 22) {
+    /* Steel, copper, brass, rusted iron. */
+    if (matter == 19) { out_c = color(0.62, 0.63, 0.65); out_r = 0.24; }
+    else if (matter == 20) { out_c = color(0.86, 0.45, 0.32); out_r = 0.22; }
+    else if (matter == 21) { out_c = color(0.85, 0.68, 0.30); out_r = 0.24; }
+    else {
+      float rust = smoothstep(0.15, 0.65, 0.5 + 0.5 * fb + 0.3 * wear);
+      out_c = mix(color(0.42, 0.41, 0.40), color(0.24, 0.08, 0.03), rust);
+      out_r = mix(0.32, 0.90, rust);
+    }
+    h = 0.0002 * fine;
+  }
+  else {
+    /* Fittings, plastics, drywall, insulation, roof, plaster, ceramic. */
+    out_c = mix(color(0.55, 0.54, 0.52), tint, (matter == 6 || matter == 23 || matter == 24) ? 0.65 : 0.25);
+    out_c *= (0.90 + 0.18 * fb);
+    out_r = (matter == 11 || matter == 24) ? 0.18 : 0.76;
+  }
+
+  if (burn > 0.0) {
+    float b = clamp(burn * 1.25 + 0.25 * fb * min(burn * 6.0, 1.0), 0.0, 1.0);
+    out_c = mix(out_c, color(0.016, 0.015, 0.015), smoothstep(0.15, 0.75, b));
+    out_r = mix(out_r, 0.92, smoothstep(0.2, 0.8, b));
+  }
+  if (wet > 0.0) {
+    out_c = mix(out_c, out_c * 0.68, 0.75 * clamp(wet, 0.0, 1.0));
+    out_r = mix(out_r, min(out_r, 0.22), smoothstep(0.4, 1.0, wet) * 0.8);
+  }
+  return h;
+}
+
+shader node_angelo_solid_texture(
+    int use_mapping = 0,
+    matrix mapping = matrix(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+    int matter = 0,
+    int face_mode = 0,
+    point Vector = P,
+    normal NormalIn = N,
+    color Tint = color(0.62, 0.34, 0.24),
+    vector HalfSize = vector(0.25, 0.25, 0.05),
+    float Scale = 1.0,
+    float Seed = 1.0,
+    float Burn = 0.0,
+    float Wet = 0.0,
+    float Wear = 0.0,
+    float MinFootprint = 0.00012,
+    output color Color = color(0.5),
+    output normal NormalOut = N,
+    output float Roughness = 0.7,
+    output float Height = 0.0,
+    output float Metallic = 0.0)
+{
+  point co = Vector;
+  if (use_mapping) {
+    co = transform(mapping, co);
+  }
+  float sc = max(fabs(Scale), 1e-4);
+  point p_yup = angelo_osl_to_yup(vector(co) * sc);
+  vector n_yup = normalize(vector(angelo_osl_to_yup(vector(NormalIn))));
+  float b = clamp(Burn, 0.0, 1.0);
+  float wt = clamp(Wet, 0.0, 1.0);
+  float wr = clamp(Wear, 0.0, 1.0);
+
+  color c0 = color(0.5);
+  float r0 = 0.7;
+  float h0 = angelo_osl_solid_eval(matter, face_mode, p_yup, n_yup, Tint, Seed, b, wt, wr, c0, r0);
+
+  float e = max(MinFootprint, 0.0002);
+  vector t = (fabs(n_yup[0]) < 0.8) ? vector(1.0, 0.0, 0.0) : vector(0.0, 1.0, 0.0);
+  vector tu = normalize(t - n_yup * dot(t, n_yup));
+  vector tv = cross(n_yup, tu);
+  color cd = color(0.0);
+  float rd = 0.0;
+  float hu = (angelo_osl_solid_eval(matter, face_mode, p_yup + tu * e, n_yup, Tint, Seed, b, wt, wr, cd, rd) - h0) / e;
+  float hv = (angelo_osl_solid_eval(matter, face_mode, p_yup + tv * e, n_yup, Tint, Seed, b, wt, wr, cd, rd) - h0) / e;
+
+  Color = clamp(c0, color(0.003), color(0.92));
+  NormalOut = angelo_osl_to_zup(normalize(n_yup - tu * hu - tv * hv));
+  Roughness = clamp(r0, 0.04, 1.0);
+  Height = h0;
+  Metallic = (matter >= 19 && matter <= 22) ? (1.0 - smoothstep(0.35, 0.65, b)) : 0.0;
+}

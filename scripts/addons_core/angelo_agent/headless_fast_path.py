@@ -14,12 +14,13 @@ import re
 import tempfile
 from pathlib import Path
 
-_MANIFEST_CACHE_SCHEMA = 1
+_MANIFEST_CACHE_SCHEMA = 2
 _MANIFEST_CACHE_FILE = "headless_manifest_cache.json"
 _MANIFEST_SOURCE_FILES = (
     "headless_mcp_contract.py",
     "headless_fast_path.py",
     "headless_zero_lifecycle.py",
+    "mcp_tool_routing.py",
     "perf_flags.py",
     "studio_profiles.py",
     "query_tool_spec.py",
@@ -27,6 +28,10 @@ _MANIFEST_SOURCE_FILES = (
     "view_spec.py",
     "job_spec.py",
     "agent_discovery_guides.py",
+    "agent_discovery_guides_v410.py",
+    "action_signature_card.py",
+    "action_signature_card_data.py",
+    "v330_domain_nodes_scene_spec.py",
     "external_mcp_hidden_tools.py",
     "blender_release.py",
 )
@@ -469,7 +474,7 @@ def compact_readiness_snapshot(full_snap):
 BG_SKIP_DEFERRED = frozenset({
     "app_notices", "about_card", "settings_import_ui", "pycache_retention", "model_catalog_sync",
     "hand_grab_ui", "face_rig_ui", "shape_key_ui", "cloth_refit_ui", "garment_draw_panel",
-    "garment_fold_draw", "garment_studio_ui", "poly_flow_extrude", "retopo_surface_draw",
+    "garment_fold_draw", "garment_studio_ui", "garment_tailor_seam_modal", "poly_flow_extrude", "retopo_surface_draw",
     "ref_board_overlay", "char_precision_ui", "char_conform_ui", "rig_transfer_joints_modal",
     "body_jiggle_region_modal", "rig_transfer_ui", "volume_array_ui", "shelves_migrator_ui",
     "uv_layout_ui", "loops_menu", "shape_cut_tool", "bevel_edit_tool", "detail_insert_tool",

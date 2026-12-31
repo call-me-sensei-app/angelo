@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 /* Versioned ABI header for dynamically loaded HIP/oneAPI companion plugins. */
-#define ANGELO_GPUSIM_VTABLE_ABI_VERSION 2u
+#define ANGELO_GPUSIM_VTABLE_ABI_VERSION 3u
 
 /* Internal cross-backend vtable implemented by Metal, CUDA, HIP, and dynamically loaded oneAPI DSOs. */
 typedef struct AngeloGpuSimBackendVTable {
@@ -55,6 +55,9 @@ typedef struct AngeloGpuSimBackendVTable {
                              const float *paint_rmh_stack, float *inout_color_rgb,
                              float *inout_rough, float *inout_metal, float *inout_height,
                              float *inout_normal_rgb);
+  int32_t (*snow_tracks)(const AngeloSnowTracksDesc *desc, const int32_t *dirty_tiles,
+                         const AngeloSnowStamp *stamps, const float *base_height,
+                         float *inout_state_rgba);
 } AngeloGpuSimBackendVTable;
 
 /* Runtime dynamic plugin accessors (return NULL if backend not built or driver absent). */
@@ -111,6 +114,11 @@ int32_t angelo_gpu_sim_metal_pbr_dirty_tiles(const AngeloPbrDirtyTilesDesc *desc
                                              float *inout_metal,
                                              float *inout_height,
                                              float *inout_normal_rgb);
+int32_t angelo_gpu_sim_metal_snow_tracks(const AngeloSnowTracksDesc *desc,
+                                         const int32_t *dirty_tiles,
+                                         const AngeloSnowStamp *stamps,
+                                         const float *base_height,
+                                         float *inout_state_rgba);
 #endif
 
 #ifdef ANGELO_GPUSIM_HAS_CUDA
@@ -163,6 +171,11 @@ int32_t angelo_gpu_sim_cuda_pbr_dirty_tiles(const AngeloPbrDirtyTilesDesc *desc,
                                             float *inout_metal,
                                             float *inout_height,
                                             float *inout_normal_rgb);
+int32_t angelo_gpu_sim_cuda_snow_tracks(const AngeloSnowTracksDesc *desc,
+                                        const int32_t *dirty_tiles,
+                                        const AngeloSnowStamp *stamps,
+                                        const float *base_height,
+                                        float *inout_state_rgba);
 #endif
 
 #ifdef __cplusplus

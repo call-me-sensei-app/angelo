@@ -139,8 +139,8 @@ def solve_hair_card_layers(chart, recipe, *, external_guides=None, preview_scale
         eff_cnt = max(4, int(round(base_cnt * dens * pscale)))
 
         tie_info = None
-        if ftype == "guides" and external_guides is not None and len(external_guides) > 0:
-            raw_g = np.asarray(external_guides, dtype=np.float64)
+        raw_g = [np.asarray(g, dtype=np.float64) for g in external_guides if len(g) >= 2] if (ftype == "guides" and external_guides is not None and len(external_guides) > 0) else []
+        if ftype == "guides" and raw_g:
             pick_n = min(len(raw_g), max(4, eff_cnt))
             pick_idx = np.linspace(0, len(raw_g) - 1, pick_n, dtype=np.int32)
             strands = np.stack([_resample_polyline(raw_g[j], n_pts) for j in pick_idx], axis=0)

@@ -14,7 +14,7 @@ from bpy.types import Operator
 
 EnumProperty = getattr(bpy.props, "EnumProperty", lambda **_kw: None)
 
-from . import document_scene, voice, voice_backends
+from . import document_scene, input_policy, voice, voice_backends
 from .display_text import shown
 from .ui_text import iface_, n_, rpt_
 
@@ -253,6 +253,7 @@ class ANGELO_OT_voice_dictate(Operator):
     bl_idname = "angelo.voice_dictate"
     bl_label = "Voice Dictation"
     bl_description = "Run on-device speech dictation (OS Native, whisper.cpp, faster-whisper, or Vosk)"
+    bl_options = set(input_policy.modal_options("angelo.voice_dictate"))
     engine: EnumProperty(name="Dictation Engine", items=_DICTATION_ENGINE_ITEMS, default="auto")
     microphone_choice: EnumProperty(name="Microphone", items=_mic_enum_items)
     locale: StringProperty(name="Locale", default="", description="Optional BCP-47 speech recognition locale")
@@ -352,14 +353,6 @@ class ANGELO_OT_voice_dictate(Operator):
         return self._finish_result(context, ok, payload, kind)
 
     def modal(self, context, event):
-        if event.type == 'ESC' and event.value == 'PRESS':
-            self._cancel_ev.set()
-            self._stop_ev.set()
-        elif event.type in {'SPACE', 'RET', 'NUMPAD_ENTER'} and event.value == 'PRESS':
-            self._stop_ev.set()
-            area = getattr(context, "area", None)
-            if area is not None and hasattr(area, "header_text_set"):
-                area.header_text_set(iface_("Transcribing dictation..."))
         if self._done_ev.is_set():
             wm = getattr(context, "window_manager", None)
             if wm is not None and getattr(self, "_timer", None) is not None:
@@ -372,6 +365,16 @@ class ANGELO_OT_voice_dictate(Operator):
                 return self._finish_result(context, False, "", "cancelled")
             ok, payload, kind = self._result
             return self._finish_result(context, ok, payload, kind)
+        if input_policy.overlay_passes(event, context.window_manager):
+            return {'PASS_THROUGH'}
+        if event.type == 'ESC' and event.value == 'PRESS':
+            self._cancel_ev.set()
+            self._stop_ev.set()
+        elif event.type in {'SPACE', 'RET', 'NUMPAD_ENTER'} and event.value == 'PRESS':
+            self._stop_ev.set()
+            area = getattr(context, "area", None)
+            if area is not None and hasattr(area, "header_text_set"):
+                area.header_text_set(iface_("Transcribing dictation..."))
         return {'PASS_THROUGH'}
 
 

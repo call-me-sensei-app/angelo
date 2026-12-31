@@ -393,11 +393,56 @@ def measure_fit(window, object_name=""):
     return gspec.measure_fit_points(guide, user_polylines=polylines, user_vertices=vertices, matched_objects=names)
 
 
+def _spotlight_live_status(ctrl_spec):
+    """Evaluate live spotlight visibility against the Teachable Control Registry and active card."""
+    from . import card_host, learn_lessons_spec as lspec
+    parsed = lspec.parse_control_spotlight(ctrl_spec)
+    if parsed is None:
+        return {}
+    entry = lspec.get_teachable_control(ctrl_spec)
+    state = getattr(card_host, "_active", None)
+    active_card = state.card if state is not None else None
+    active_kind = active_card.kind if active_card is not None else None
+    in_hits = False
+    if state is not None and active_kind == parsed["card_kind"] and state.plan is not None:
+        for _rect, act, val in getattr(state.plan, "hits", ()):
+            if act == parsed["action"] and (parsed["value"] is None or str(val) == str(parsed["value"])):
+                in_hits = True
+                break
+    if entry is None and not in_hits:
+        return {
+            "spotlight_status": "UNKNOWN_CONTROL",
+            "did_you_mean": lspec.suggest_teachable_controls(ctrl_spec),
+        }
+    if active_kind != parsed["card_kind"]:
+        out = {"spotlight_status": "CARD_CLOSED"}
+        if entry is not None:
+            out["card_operator"] = entry["card_operator"]
+        return out
+    if in_hits:
+        return {"spotlight_status": "VISIBLE"}
+    out = {"spotlight_status": "SECTION_CLOSED"}
+    if entry is not None:
+        out["section"] = entry["section"]
+    return out
+
+
 def execute_tool(window, arguments):
     """Host dispatch for the read-only ``angelo_coach_guide`` tool."""
     action = arguments["action"]
     if action == "CLEAR":
         return guide_overlay.clear()
+    if action == "LIST_LESSONS":
+        from . import learn_lessons_spec as lspec
+        return {"ok": True, "lessons": lspec.list_lessons()}
+    if action == "LIST_CONTROLS":
+        from . import card_host, learn_lessons_spec as lspec
+        active = card_host.active_card()
+        return {
+            "ok": True,
+            "active_card": active.kind if active is not None else None,
+            "controls": lspec.list_teachable_controls(),
+        }
     if action == "MEASURE_FIT":
         return measure_fit(window, object_name=arguments.get("object_name", ""))
     scene = window.scene if window is not None else getattr(bpy.context, "scene", None)
@@ -415,15 +460,20 @@ def execute_tool(window, arguments):
         resolved = _resolve_object_ref(window, scene, highlight)
         if resolved is not None:
             highlight = resolved.name
-    return guide_overlay.show(
+    ctrl = arguments.get("highlight_control", "")
+    res = guide_overlay.show(
         title=arguments.get("title", ""), hint=arguments.get("hint", ""), step_label=arguments.get("step_label", ""),
         steps=arguments.get("steps", ()), current_step=arguments.get("current_step", 0),
         shortcut=arguments.get("shortcut", ""), curves=arguments.get("curves", ()),
         ribbons=arguments.get("ribbons", ()), arrows=arguments.get("arrows", ()), rings=arguments.get("rings", ()),
         boxes=arguments.get("boxes", ()), spheres=arguments.get("spheres", ()), points=arguments.get("points", ()),
-        highlight_object=highlight, color=arguments.get("color"), preset="",
+        highlight_object=highlight, highlight_control=ctrl,
+        spotlight_hint=arguments.get("spotlight_hint", ""), color=arguments.get("color"), preset="",
         scene_uid=getattr(scene, "session_uid", 0) if scene is not None else 0,
     )
+    if ctrl:
+        res.update(_spotlight_live_status(ctrl))
+    return res
 
 
 class ANGELO_OT_learn_hair_guide(bpy.types.Operator):

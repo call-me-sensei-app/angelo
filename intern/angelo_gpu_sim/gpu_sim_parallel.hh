@@ -21,8 +21,10 @@ class ThreadPool {
  public:
   static ThreadPool &instance()
   {
-    static ThreadPool pool;
-    return pool;
+    /* Intentional immortal singleton: avoids joining worker threads inside
+     * Windows DllMain(DLL_PROCESS_DETACH) under the OS loader lock. */
+    static ThreadPool *pool = new ThreadPool();
+    return *pool;
   }
 
   int32_t num_threads() const

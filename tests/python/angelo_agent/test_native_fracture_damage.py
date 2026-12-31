@@ -219,6 +219,14 @@ class TestNativeFractureDamage(unittest.TestCase):
         card.act("done", None, host)
         self.assertEqual(host.closed, "done")
 
+    def test_every_chip_and_notice_kind_is_one_the_kit_draws(self):
+        """A chip kind the kit does not know raised KeyError as soon as an object with the modifier was selected."""
+        from angelo_agent import ui_kit_status
+        for kind in (fcard.CHIP_DONE, fcard.CHIP_WARN, fcard.CHIP_LIVE):
+            self.assertIn(kind, ui_kit_status.CHIP_KINDS)
+        for kind in (fcard.INFO_KIND, fcard.ERROR_KIND):
+            self.assertIn(kind, ui_kit_status.NOTICE_KINDS)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -454,6 +454,70 @@ class AngeloManagedPolicyAndGateTests(PolicyCase):
             policy_gate.recheck(fake_proc, lambda: ended.append(True))
         self.assertEqual(ended, [True], "running runtime must be ended immediately on refusal")
 
+    def test_readable_machine_policy_allows_codex_while_unreadable_machine_policy_fails_closed(self):
+        from angelo_agent import gemini_subscription, policy_cache
+        policy_file = self.tmp / "etc-angelo" / "policy.json"
+        policy_file.parent.mkdir(parents=True)
+        kwargs = {"env": {"CODEX_HOME": str(self.tmp / "ch")}, "cwd": str(self.tmp)}
+
+        # 1. Readable Linux machine policy with non-deny settings: Gemini sees MACHINE_POLICY, Codex stays allowed.
+        policy_file.write_text(json.dumps({"CustomEndpoints": []}), encoding="utf-8")
+        with mock.patch.object(sys, "platform", "linux"), \
+                mock.patch.object(managed_policy, "LINUX_FILE", str(policy_file)), \
+                mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ANGELO_POLICY_FILE", None)
+            policy_cache.reset()
+            policy_cache.reload_checked(gemini_subscription._checked_read)
+            _, unverified = policy_cache.machine_checked()
+            _, unreadable = policy_cache.machine_unreadable()
+            self.assertEqual(unverified, gemini_subscription.MACHINE_POLICY)
+            self.assertFalse(unreadable)
+            loaded = policy_deny_read.read(homes=[], platform="linux", environ={})
+            self.assertEqual(loaded.problems, ())
+            self.assertIsNotNone(policy_gate.check(["/usr/local/bin/codex", "login", "status"], kwargs))
+
+        # 2. Readable Windows Registry key (e.g. CustomEndpoints only): Gemini sees MACHINE_POLICY, Codex allowed.
+        def fake_win_readable(failed=None, opened=None):
+            if opened is not None:
+                opened("HKLM\\Software\\Policies\\Angelo")
+            return [("device", {"CustomEndpoints": []})]
+
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.object(managed_policy, "windows_sources", side_effect=fake_win_readable):
+            policy_cache.reset()
+            policy_cache.reload_checked(gemini_subscription._checked_read)
+            self.assertEqual(policy_cache.machine_checked()[1], gemini_subscription.MACHINE_POLICY)
+            self.assertFalse(policy_cache.machine_unreadable()[1])
+            self.assertEqual(policy_deny_read.read(homes=[], platform="win32", environ={}).problems, ())
+
+        # 3. Corrupt/unreadable machine policy file: unverified is STILL MACHINE_POLICY (a string, not True),
+        # so unreadable MUST stay True and fail closed with CANT_READ for Codex too.
+        policy_file.write_text("{not valid json", encoding="utf-8")
+        with mock.patch.object(sys, "platform", "linux"), \
+                mock.patch.object(managed_policy, "LINUX_FILE", str(policy_file)):
+            policy_cache.reset()
+            policy_cache.reload_checked(gemini_subscription._checked_read)
+            self.assertEqual(policy_cache.machine_checked()[1], gemini_subscription.MACHINE_POLICY)
+            self.assertTrue(policy_cache.machine_unreadable()[1])
+            bad = policy_deny_read.read(homes=[], platform="linux", environ={})
+            self.assertEqual([p.detail[0] for p in bad.problems], [policy_sources.CANT_READ])
+            with self.assertRaises(policy_deny_read.DenyReadRefused):
+                policy_gate.check(["/usr/local/bin/codex", "login", "status"], kwargs)
+
+        # 4. Unreadable personal ANGELO_POLICY_FILE without machine policy also fails closed with CANT_READ.
+        policy_file.unlink()
+        personal = self.tmp / "broken-personal.json"
+        personal.write_text("{broken", encoding="utf-8")
+        with mock.patch.object(sys, "platform", "linux"), \
+                mock.patch.object(managed_policy, "LINUX_FILE", str(policy_file)), \
+                mock.patch.dict(os.environ, {"ANGELO_POLICY_FILE": str(personal)}):
+            policy_cache.reset()
+            policy_cache.reload_checked(gemini_subscription._checked_read)
+            self.assertIs(policy_cache.machine_checked()[1], True)
+            self.assertTrue(policy_cache.machine_unreadable()[1])
+            bad_personal = policy_deny_read.read(homes=[], platform="linux", environ={})
+            self.assertEqual([p.detail[0] for p in bad_personal.problems], [policy_sources.CANT_READ])
+
     def test_cloud_plan_fetch_isolation_and_cache_confirmation(self):
         codex_home = self.home / ".codex"
         codex_home.mkdir()
@@ -747,7 +811,8 @@ class ByokAndCoreWiringTests(unittest.TestCase):
         self.assertEqual(codex_text.filter_image_tools(sample_tools, images=True), sample_tools)
 
         text_only_prompt = codex_text.codex_instructions(short_identifiers=True, deferred=False, images=False)
-        self.assertIn("angelo_scene_object", text_only_prompt)
+        self.assertIn("angelo_query", text_only_prompt)
+        self.assertIn("angelo_measure", text_only_prompt)
         self.assertIn("ref_board_audit", text_only_prompt)
         self.assertNotIn("angelo_view returns scene images", text_only_prompt)
 

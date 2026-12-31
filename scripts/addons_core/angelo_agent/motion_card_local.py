@@ -55,10 +55,10 @@ def draw_setup_local(card, b):
     for licence in licences:
         b.checkbox("accept", licence.id, iface_(T.ACCEPT, licence=licence.title),
                    bool(card.accepted.get(licence.id)), whole=True)
-        b.paragraph(iface_(licence.summary), 12, kit.MUTED, x=b.pad + 30 * b.s, width=b.inner - 30 * b.s)
+        b.caption(iface_(licence.summary), 12, x=b.pad + 30 * b.s, width=b.inner - 30 * b.s)
         b.covers("accept", licence.id)
         b.buttons([("read", licence.id, iface_(T.READ), "ghost", True)], align="left", size=12.5, height=28)
-        b.gap(6)
+        b.gap(14)   # Read belongs to the licence above it.
     for licence in licences:
         if licence.attribution:
             b.paragraph(licence.attribution, 12, kit.MUTED)

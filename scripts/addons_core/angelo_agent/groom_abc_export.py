@@ -103,7 +103,7 @@ def _has_active_hair_dynamics(curves_obj):
     return False
 
 
-def extract_curves_for_ue5_abc(curves_obj, *, allow_rest_pose=False):
+def extract_curves_for_ue5_abc(curves_obj, *, allow_rest_pose=False, depsgraph=None):
     """Extract world-space positions, counts, and UE5 Groom v1.5 attributes from a CURVES object."""
     if curves_obj is None or curves_obj.type != "CURVES" or curves_obj.data is None:
         raise RefusalError("export_groom_abc: expected a Blender CURVES object", code="VALIDATION")
@@ -114,7 +114,8 @@ def extract_curves_for_ue5_abc(curves_obj, *, allow_rest_pose=False):
             "or remove/mute Hair Dynamics first.",
             code="UNSUPPORTED",
         )
-    cd = curves_obj.data
+    ev_obj = curves_obj.evaluated_get(depsgraph) if (depsgraph is not None and hasattr(curves_obj, "evaluated_get")) else curves_obj
+    cd = getattr(ev_obj, "data", None) or curves_obj.data
     n_curves = len(cd.curves)
     n_pts = len(cd.points)
     if n_curves == 0 or n_pts == 0:
@@ -125,7 +126,7 @@ def extract_curves_for_ue5_abc(curves_obj, *, allow_rest_pose=False):
     cd.attributes["position"].data.foreach_get("vector", pos_local)
     pos_local = pos_local.reshape(n_pts, 3).astype(np.float64)
 
-    mw = np.array(curves_obj.matrix_world, dtype=np.float64)
+    mw = np.array(ev_obj.matrix_world, dtype=np.float64)
     pos_world = pos_local @ mw[:3, :3].T + mw[:3, 3][None, :]
     scale_est = float(np.cbrt(max(abs(np.linalg.det(mw[:3, :3])), 1e-12)))
 
@@ -142,7 +143,7 @@ def extract_curves_for_ue5_abc(curves_obj, *, allow_rest_pose=False):
         group_ids = _read_int("hair_region_id", 0)
     guides = _read_int("groom_guide", 1)
 
-    ruv_attr = cd.attributes.get("groom_root_uv")
+    ruv_attr = cd.attributes.get("groom_root_uv") or cd.attributes.get("surface_uv_coordinate")
     if ruv_attr is not None and ruv_attr.domain == "CURVE" and len(ruv_attr.data) == n_curves:
         ruv_buf = np.empty(n_curves * 2, dtype=np.float32)
         ruv_attr.data.foreach_get("vector", ruv_buf)
@@ -189,7 +190,7 @@ def extract_curves_for_ue5_abc(curves_obj, *, allow_rest_pose=False):
 
 def export_groom_abc(curves_obj, filepath, *, coord_preset="ALEMBIC_YUP_CM",
                      ue5_scale=1.0, ue5_offset_cm=(0.0, 0.0, 0.0),
-                     export_groups=None, verify=True, enforce_path_guard=True):
+                     export_groups=None, cubic_bezier=False, verify=True, enforce_path_guard=True):
     """Export a Blender CURVES object to a verified UE5 Groom v1.5 Ogawa ``.abc`` file."""
     if enforce_path_guard:
         path = str(require_write_path(filepath, forbid_symlinks=True))
@@ -216,6 +217,7 @@ def export_groom_abc(curves_obj, filepath, *, coord_preset="ALEMBIC_YUP_CM",
             ue5_scale=float(ue5_scale),
             ue5_offset_cm=tuple(float(x) for x in ue5_offset_cm),
             export_groups=export_groups,
+            cubic_bezier=bool(cubic_bezier),
             verify=bool(verify),
         )
     except (ValueError, OSError) as exc:
@@ -275,8 +277,12 @@ CLASSES = (ANGELO_OT_export_groom_abc,)
 def register():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
+    from .studios.anyhair import operators as ah_ops
+    ah_ops.register()
 
 
 def unregister():
+    from .studios.anyhair import operators as ah_ops
+    ah_ops.unregister()
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)

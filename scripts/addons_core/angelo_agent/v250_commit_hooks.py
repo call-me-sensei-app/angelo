@@ -78,6 +78,25 @@ def apply_post_link(stage, live_scene, undo_journal):
     if _has_pending_mesh_prop(stage_objs, "_angelo_pending_hide_body_mod"):
         from .garment_procedural_ops import install_pending_procedural_modifiers
         install_pending_procedural_modifiers(live_scene, undo_journal)
+    if stage.extras.get("v410_trim_removals"):
+        from .studios.parametric_character.costume_trims import commit_staged_trim_removals
+        commit_staged_trim_removals(stage, live_scene, undo_journal)
+    if _has_pending_mesh_prop(stage_objs, "_angelo_pending_yarn_weave"):
+        from .studios.yarn_tailoring.yarn_weave_blender import install_pending_yarn_weave_modifiers
+        install_pending_yarn_weave_modifiers(live_scene, undo_journal, target_objects=stage_objs)
+    if _has_pending_mesh_prop(stage_objs, "_angelo_pending_finished_view"):
+        from .studios.tailor.finished_view import install_pending_finished_view_modifiers
+        install_pending_finished_view_modifiers(live_scene, undo_journal, target_objects=stage_objs)
+    if (
+        stage.extras.get("v300_flow_view_overlay")
+        or stage.extras.get("v300_published_airflow_rewrites")
+        or stage.extras.get("v300_flow_view_replacements")
+    ):
+        from .v300_airflow_commit_hooks import apply_post_link as _apply_fv_post_link
+        _apply_fv_post_link(stage, live_scene, undo_journal)
+    if stage.extras.get("v250_pending_cloth_sweeps"):
+        from .studios.yarn_tailoring.cloth_sweep import commit_staged_cloth_sweeps
+        commit_staged_cloth_sweeps(stage, live_scene, undo_journal)
     sdf_handles = stage.extras.get("v250_pending_sdf_mods")
     if sdf_handles or _has_pending_mesh_prop(stage_objs, "_angelo_pending_sdf_mod"):
         from .volume_sdf_engine import install_pending_volume_sdf_modifiers

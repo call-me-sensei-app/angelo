@@ -24,6 +24,8 @@ API (all sizes at UI scale 1; strings already translated):
     b.kit(name, height, params, hits=(), x=None, width=None)       any registered component, full width
 """
 
+from .card_kit_rhythm import flow, kit_flow
+
 
 class KitBuilder:
     """Mixed into ``card_kit.Builder``; uses its ``view``, ``s``, ``pad``, ``inner``, ``y``, ``items``, ``hits``, ``focus``."""
@@ -37,6 +39,7 @@ class KitBuilder:
         if place is not None:
             self.tip_places[(action, value)] = place
 
+    @kit_flow
     def kit(self, name, height, params, hits=(), x=None, width=None):
         """Place component ``name`` (``height`` in pixels, already scaled) and its ``[(rect, action, value)]`` hits.
 
@@ -67,6 +70,7 @@ class KitBuilder:
         self.kit("chip", h, {"kind": kind, "label": label}, x=x, width=w)
         return w
 
+    @flow("chips")
     def chips(self, specs, gap=8):
         from . import ui_kit_status as status
         x, top, row_h, gap = self.pad, self.y, 0, gap * self.s
@@ -108,7 +112,8 @@ class KitBuilder:
         from . import ui_kit_controls as controls, ui_tokens as tokens
         height = tokens.SEGMENTED_HEIGHT * self.s
         width = min(self.inner, width or controls.segmented_width(self.view, self.s, segments))
-        hits = controls.segmented_hits((0, -height, width, height), segments, action) if enabled else []
+        hits = (controls.segmented_hits((0, -height, width, height), segments, action, self.view, self.s)
+                if enabled else [])
         self.kit("segmented", height, {"segments": tuple(segments), "selected": selected, "action": action,
                                        "enabled": enabled}, self._relative(hits, 0, 0), x=x, width=width)
 
@@ -133,8 +138,8 @@ class KitBuilder:
                    paste_action="paste"):
         from . import ui_kit_field as field
         if label:
-            self.paragraph(label, 12.5, x=self.pad + 2 * self.s)
-            self.y += 4 * self.s
+            self.paragraph(label, 12.5, x=self.pad + 2 * self.s, role="label")
+            self.gap(4)
         height = field.field_height(self.s, fs.error)
         hits = field.field_hits((0, -height, self.inner, height), self.s, action, value, fs.secret, reveal_action,
                                 paste_action, fs.error) if enabled else []
@@ -217,8 +222,8 @@ class KitBuilder:
         x = self.pad if x is None else x
         width = self.inner if width is None else width
         if label:
-            self.paragraph(label, 12.5, x=x + 2 * self.s, width=width)
-            self.y += 4 * self.s
+            self.paragraph(label, 12.5, x=x + 2 * self.s, width=width, role="label")
+            self.gap(4)
         height = 36 * self.s
         text = next((option[1] for option in options if option[0] == selected), "")
         top = self.y
@@ -251,6 +256,7 @@ class KitBuilder:
                  [((0, 0, self.inner, height), action, value)] if enabled and clickable else [])
         return height
 
+    @flow("control")
     def picture_tiles(self, action, values, selected, painters, columns, enabled=True):
         """A grid of square picture tiles, ``columns`` across the card's width; ``painters[value]`` draws each one's
         picture (missing: an empty tile). Each tile is a hit and a Tab stop."""
@@ -268,6 +274,7 @@ class KitBuilder:
         rows = -(-len(values) // columns)
         self.y += rows * side + max(0, rows - 1) * gap
 
+    @flow("control")
     def provider_tiles(self, action, tiles, selected, columns=None, enabled=True):
         from . import ui_kit_rows as rows
         tile_w, tile_h = rows.tile_size(self.s)
@@ -288,12 +295,10 @@ class KitBuilder:
 
     def slider(self, action, key, label, value, lo, hi, unit="", enabled=True):
         """Scrubbable/steppable numeric studio slider with -/+ fine-nudge and track jump hits."""
-        from . import ui_kit_studio  # noqa: F401
+        from . import ui_kit_studio
         s = self.s
-        h = 36.0 * s
-        btn_w = 20.0 * s
-        bar_h = 18.0 * s
-        bar_top = h - bar_h - 3.0 * s
+        h, bar_top, bar_h = (v * s for v in (ui_kit_studio.SLIDER_H, ui_kit_studio.BAR_TOP, ui_kit_studio.BAR_H))
+        btn_w = ui_kit_studio.STEP_W * s
         tw = max(24.0 * s, self.inner - 2.0 * btn_w - 12.0 * s)
         hits = []
         if enabled:
@@ -341,6 +346,6 @@ class KitBuilder:
         """Non-blocking progress bar with % readout and optional Cancel button."""
         from . import ui_kit_studio  # noqa: F401
         s = self.s
-        h = 28.0 * s
+        h = 32.0 * s
         hits = [((self.inner - 48.0 * s, h - 16.0 * s, 48.0 * s, 16.0 * s), cancel_action, None)] if cancel_action else []
         self.kit("progress_bar", h, {"label": label, "fraction": fraction, "cancel_action": cancel_action}, hits)

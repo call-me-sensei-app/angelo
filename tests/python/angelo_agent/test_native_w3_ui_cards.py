@@ -565,7 +565,7 @@ class GlyphAndOperatorContractTests(unittest.TestCase):
                 card.open_choice = first_choice
                 ui = kit.UiState(view_w=240.0)
                 with _patch_locale("en_US"):
-                    retained = card.layout(view, 240, 600, 1.0, ui)
+                    retained = card.layout(view, 240, 700, 1.0, ui)   # Narrow width (dropdown); room for kit rhythm.
                 self.assertIsNotNone(retained.open_select, "wide labels must render choice as dropdown")
                 self.assertEqual(retained.open_select["close_action"], "choice_close")
                 # Replay dismissal after picker is already closed: must stay closed.
@@ -576,7 +576,7 @@ class GlyphAndOperatorContractTests(unittest.TestCase):
                 if second_choice is not None:
                     card.open_choice = first_choice
                     with _patch_locale("en_US"):
-                        retained2 = card.layout(view, 240, 600, 1.0, kit.UiState(view_w=240.0))
+                        retained2 = card.layout(view, 240, 700, 1.0, kit.UiState(view_w=240.0))
                     card.open_choice = second_choice
                     ui_kit_select.dismiss_popover(retained2, kit.UiState(), lambda a, v: card.act(a, v, host))
                     self.assertEqual(card.open_choice, second_choice)
@@ -706,12 +706,12 @@ class GlyphAndOperatorContractTests(unittest.TestCase):
                 expanded = card.layout(FakeView(), 1600, 900, 1.0, kit.UiState())
                 self.assertIn("move", _hits(expanded), "expanded title bar exposes drag handle")
                 v0 = card.version()
-                card.drag(140.0, 820.0)
-                self.assertEqual(mod.SESSION["anchor"], (140.0, 900 - 820.0))
+                card.drag(140.0, 860.0)   # Room below for the tallest card (anime, with the kit's rhythm, 4.1.0).
+                self.assertEqual(mod.SESSION["anchor"], (140.0, 900 - 860.0))
                 self.assertNotEqual(card.version(), v0)
                 anchored_open = card.layout(FakeView(), 1600, 900, 1.0, kit.UiState())
                 self.assertAlmostEqual(anchored_open.card[0], 140.0, delta=1.0)
-                self.assertAlmostEqual(anchored_open.card[1] + anchored_open.card[3], 820.0, delta=1.0)
+                self.assertAlmostEqual(anchored_open.card[1] + anchored_open.card[3], 860.0, delta=1.0)
                 card.act("collapse", None, FakeHost())
                 card.drag(220.0, 640.0)
                 anchored_folded = card.layout(FakeView(), 1600, 900, 1.0, kit.UiState())

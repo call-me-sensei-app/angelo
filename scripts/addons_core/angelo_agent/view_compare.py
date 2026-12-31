@@ -41,14 +41,15 @@ import struct
 from .refusal_codes import RefusalError
 from .view_framing import view_matrix as _view_matrix
 from .view_png import encode_png
-from .view_spec import OUTLINE, OVERLAY, PAIR
+from .view_spec import HEATMAP, OUTLINE, OVERLAY, PAIR
 
 GAP = 2                # Dark pixels between the image and the view (view_motion's tile gap).
 BACKGROUND = 24
 MAX_ASPECT = 8.0       # Widest or tallest reference shape a pair is made for.
 REFERENCE_RGB, TARGET_RGB = (255, 140, 0), (0, 220, 255)   # OUTLINE: the image's subject, the targets.
 TINT = 0.35            # How strongly OUTLINE tints where only one of them covers.
-LAYOUTS = {PAIR: "REFERENCE_LEFT_VIEW_RIGHT", OVERLAY: "REFERENCE_OVER_VIEW", OUTLINE: "OUTLINES_ON_VIEW"}
+LAYOUTS = {PAIR: "REFERENCE_LEFT_VIEW_RIGHT", OVERLAY: "REFERENCE_OVER_VIEW",
+           OUTLINE: "OUTLINES_ON_VIEW", HEATMAP: "DIFF_HEATMAP_ON_VIEW"}
 # A side-by-side pair is twice a view's width: its halves are scaled down so the picture stays deliverable, at
 # most this wide (Claude's limit on an image's side when a request holds many images) and this many pixels (an
 # RGB PNG of them stays under the conversation's 5 MiB image limit even when nothing compresses).
@@ -243,6 +244,21 @@ def encoder(rows, compare=PAIR, alpha=None, target=None, facts=None, depth=None,
             sheet[..., 3] = 255
         elif compare == OUTLINE:
             sheet = outlined(view, rows, alpha, target, facts, depth, camera)
+        elif compare == HEATMAP:
+            from . import view_diag_math
+            from .view_diag_render import _draw_hotspot_overlays
+            vm = (alpha > 127) if alpha is not None else None
+            raw_heat, diff_stats, hotspots = view_diag_math.compute_diff_heatmap(
+                rows, view, draw_boxes=False, label="", valid_mask=vm)
+            sheet = raw_heat.copy()
+            _draw_hotspot_overlays(sheet, hotspots)
+            view_diag_math.draw_badge(sheet, f"DIFF {diff_stats['changed_pct']:.1f}%", 4, 4, fg=(255, 235, 130))
+            if facts is not None:
+                facts["diff"] = diff_stats
+                facts["hotspots"] = hotspots
+                facts["raw_heatmap"] = raw_heat
+                facts["raw_view"] = view.copy()
+                facts["raw_ref"] = rows.copy()
         else:
             sheet = numpy.empty((height, width * 2 + GAP, 4), dtype=numpy.uint8)
             sheet[...] = BACKGROUND
@@ -302,9 +318,21 @@ def fitted(width, height, item):
     if type(item) is not dict or item.get("compare", PAIR) != PAIR:
         return width, height
     import math
-    scale = min(1.0, (MAX_PICTURE_SIDE - GAP) / (2.0 * width),
+    scale = min(1.0, (MAX_PICTURE_SIDE - GAP) / (2.0 * width), MAX_PICTURE_SIDE / float(height),
                 math.sqrt(MAX_PICTURE_PIXELS / float((2 * width + GAP) * height)))
-    return max(1, int(width * scale)), max(1, int(height * scale))
+    w, h = max(1, int(width * scale)), max(1, int(height * scale))
+    while (2 * w + GAP) > MAX_PICTURE_SIDE or h > MAX_PICTURE_SIDE or (2 * w + GAP) * h > MAX_PICTURE_PIXELS:
+        if (2 * w + GAP) > MAX_PICTURE_SIDE and w > 1:
+            w -= 1
+        elif h > MAX_PICTURE_SIDE and h > 1:
+            h -= 1
+        elif w >= h and w > 1:
+            w -= 1
+        elif h > 1:
+            h -= 1
+        else:
+            break
+    return w, h
 
 
 def picture_size(width, height, compare=PAIR):
@@ -339,7 +367,7 @@ def prepare(plans, window=None, objects=(), references=None):
                 compare = item.get("compare", PAIR) if type(item) is dict else PAIR
                 if compare != OUTLINE and not objects:
                     plan["reference_guide_holder"] = {}
-                    plan["encode"] = encoder(rows, compare, facts=plan["reference_guide_holder"])
+                    plan["encode"] = encoder(rows, compare, alpha, facts=plan["reference_guide_holder"])
                     continue
                 from . import view_silhouette
                 if shapes is None:
@@ -365,12 +393,13 @@ def with_pair(plan, view):
     if plan.get("pair") is not None:
         view.update(pair_record(plan["pair"], plan["width"], plan["height"], _compare(plan)))
         if "outline" in plan:
-            view["outline"] = plan["outline"]
-            for key in ("reference_guide", "inner_line_score"):
+            view["outline"] = {k: v for k, v in plan["outline"].items()
+                               if k not in ("raw_heatmap", "raw_view", "raw_ref")}
+            for key in ("reference_guide", "inner_line_score", "diff", "hotspots"):
                 if key in plan["outline"]:
                     view[key] = plan["outline"][key]
         elif isinstance(plan.get("reference_guide_holder"), dict):
-            for key in ("reference_guide", "inner_line_score"):
+            for key in ("reference_guide", "inner_line_score", "diff", "hotspots"):
                 if key in plan["reference_guide_holder"]:
                     view[key] = plan["reference_guide_holder"][key]
     return view
@@ -388,6 +417,9 @@ def note(plans):
     if OUTLINE in shown:
         text += (" An OUTLINE is the view with the image's subject outlined orange and the targets' silhouette cyan, "
                  "tinted where only one covers.")
+    if HEATMAP in shown:
+        text += (" A HEATMAP is a false-color pixel difference map against the attached reference (navy=match, "
+                 "cyan/yellow/red=higher deviation) with ranked #1-#3 defect hotspots.")
     if shown:
         text += (" Each reference view also reports reference_guide: alignment & offset_px (shift render to match "
                  "reference), ev_approx (+ brighten render), color_cast cue, contrast, and detail8 [render, ref].")

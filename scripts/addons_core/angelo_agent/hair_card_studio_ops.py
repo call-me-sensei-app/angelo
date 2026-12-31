@@ -17,6 +17,7 @@ from .hair_card_build import (
     build_guide_curve_data,
     build_guide_preview_obj,
     extract_external_guides,
+    hide_source_targets,
     load_external_guides,
     read_studio_meta,
     require_editable,
@@ -68,11 +69,41 @@ def apply_create_hair_cards(context, obj, operation):
             raise RefusalError(f"create_hair_cards: head_object '{head_ref}' was not found or is not a MESH", code="VALIDATION")
     else:
         head_obj = obj if (obj is not None and obj.type == "MESH") else None
-    src_obj = resolve_obj(context, scene, p.get("source_object"))
+    raw_src = p.get("source_object")
+    src_obj = resolve_obj(context, scene, raw_src)
+    if raw_src and (src_obj is None or (not staged and scene.objects.get(src_obj.name) != src_obj)):
+        raise RefusalError(f"create_hair_cards: source_object '{raw_src}' was not found in scene", code="VALIDATION")
     src_mode = str(p.get("source_mode") or "PRESET").upper()
     if src_mode == "PRESET" and src_obj is not None:
-        src_mode = "FROM_CURVES" if src_obj.type in ("CURVE", "CURVES") else "FROM_MESH"
+        src_mode = "FROM_CURVES" if (src_obj.type in ("CURVE", "CURVES") or (src_obj.type == "EMPTY" and "angelo_hair_guide_cage_v1" in src_obj)) else "FROM_MESH"
     facing_axis = str(p.get("facing_axis") or "AUTO")
+
+    hide_source = src_obj is not None and p.get("hide_source", True)
+    hide_targets = hide_source_targets(src_obj, scene) if hide_source and not staged else []
+    if hide_source and staged:
+        original = (getattr(context, "originals", None) or {}).get(raw_src)
+        live_scene = getattr(context, "live_scene", None)
+        if original is not None and live_scene is not None:
+            hide_source_targets(original, live_scene)
+
+    card_style = str(p.get("card_style") or "STANDARD").upper()
+    if card_style in ("ANIME_BLADES", "REALISTIC_LAYERS"):
+        if src_mode == "PRESET":
+            raise RefusalError(
+                f"create_hair_cards: card_style='{card_style}' requires source_mode='FROM_MESH' (or 'FROM_CURVES' for ANIME_BLADES) with source_object",
+                code="VALIDATION",
+            )
+        if src_mode == "FROM_CURVES" and card_style == "REALISTIC_LAYERS":
+            raise RefusalError(
+                "create_hair_cards: card_style='REALISTIC_LAYERS' requires source_mode='FROM_MESH' (for FROM_CURVES use 'ANIME_BLADES' or 'STANDARD')",
+                code="VALIDATION",
+            )
+        from .studios.anyhair.pipeline_dispatch import run_hair_card_studio_v2
+        return run_hair_card_studio_v2(
+            context, head_obj, src_obj, src_mode, card_style, operation,
+            staged=staged, stage=stage, hide_source=hide_source,
+            hide_targets=hide_targets, raw_src=raw_src,
+        )
 
     hv, ht, head_name = resolve_head_verts_tris(head_obj)
     try:
@@ -96,7 +127,18 @@ def apply_create_hair_cards(context, obj, operation):
     if src_mode in ("FROM_MESH", "FROM_CURVES"):
         if src_obj is None:
             raise RefusalError(f"create_hair_cards: source_mode='{src_mode}' requires source_object", code="VALIDATION")
-        ext_guides = extract_external_guides(src_obj, hv, ht, facing_axis=facing_axis, seed=recipe["seed"])
+        try:
+            ext_guides = extract_external_guides(src_obj, hv, ht, facing_axis=facing_axis, seed=recipe["seed"], scene=scene)
+            if staged and src_obj.type == "EMPTY" and (ext_guides is None or len(ext_guides) == 0):
+                live_sc = getattr(context, "live_scene", None)
+                orig_src = (getattr(context, "originals", None) or {}).get(p.get("source_object"))
+                if orig_src is None and live_sc is not None:
+                    from .studios.hair_salon.guide_cage_tx import logical_root_name as _lrn
+                    orig_src = live_sc.objects.get(_lrn(src_obj.name))
+                if orig_src is not None:
+                    ext_guides = extract_external_guides(orig_src, hv, ht, facing_axis=facing_axis, seed=recipe["seed"], scene=live_sc)
+        except (ValueError, TypeError, OverflowError, json.JSONDecodeError) as exc:
+            raise RefusalError(f"create_hair_cards: {exc}", code="VALIDATION") from exc
         if ext_guides is None or len(ext_guides) == 0:
             raise RefusalError(f"create_hair_cards: could not extract hair guides from '{src_obj.name}'", code="VALIDATION")
         recipe["layers"] = [
@@ -150,15 +192,6 @@ def apply_create_hair_cards(context, obj, operation):
 
     build_guide_preview_obj(scene, hair_obj, solved, stage=stage, hu=chart["hu"])
     sync_accessories(scene, hair_obj, build_res["accessories"], stage=stage)
-    if src_obj is not None and bool(p.get("hide_source", True)):
-        if staged:
-            context.extras.setdefault("v330_hair_card_commits", []).append({
-                "kind": "hide_source", "target": p.get("source_object") or src_obj.name,
-            })
-        else:
-            src_obj.hide_viewport = True
-            src_obj.hide_render = True
-
     audit = audit_hair_card_build(chart, solved, build_res, recipe, atlas, revision=1)
     store_studio_meta(
         hair_obj, recipe=recipe, revision=1, head_name=head_name, chart=chart,
@@ -166,10 +199,23 @@ def apply_create_hair_cards(context, obj, operation):
         facing_axis=facing_axis, source_object=src_obj.name if src_obj else "",
     )
     _update_stage(context)
-    return _readback(hair_obj, operation, hair_cards={
+    result = _readback(hair_obj, operation, hair_cards={
         "object": hair_obj.name, "revision": 1, "preset": recipe.get("preset"),
         "source_mode": src_mode, "audit": audit, "solid_legend": audit["solid_legend"],
     })
+    if hide_source and staged:
+        context.extras.setdefault("v330_hair_card_commits", []).append({"kind": "hide_source", "target": raw_src})
+    elif hide_targets:
+        # Apply only after metadata and readback succeeded. Blender visibility is per object.
+        before = [(ob, ob.hide_viewport, ob.hide_render) for ob in hide_targets]
+        try:
+            for ob in hide_targets:
+                ob.hide_viewport = ob.hide_render = True
+        except Exception:
+            for ob, viewport, render in reversed(before):
+                ob.hide_viewport, ob.hide_render = viewport, render
+            raise
+    return result
 
 
 def apply_edit_hair_cards(context, obj, operation):
@@ -217,6 +263,14 @@ def apply_edit_hair_cards(context, obj, operation):
     if bool(p.get("reseed", False)):
         clean_ops.append({"op": "add", "path": "seed", "value": 1})
 
+    if obj.get("angelo_hc_conversion_v2"):
+        # Never overwrite converted Cards v2 / Curves-to-Anime assets with a procedural preset recipe!
+        raise RefusalError(
+            "edit_hair_cards: converted Cards v2 / Curves-to-Anime assets cannot use procedural preset layer patches; "
+            "re-run create_hair_cards with updated source_object, card_style, tri_budget, or seed.",
+            code="VALIDATION",
+        )
+
     try:
         new_recipe, dirty_layers, atlas_dirty = apply_recipe_patches(
             meta["recipe"], clean_ops, preserve_locked=bool(p.get("preserve_locked", True)),
@@ -249,11 +303,11 @@ def apply_edit_hair_cards(context, obj, operation):
     ext_guides = None
     if needs_guides:
         ext_guides = load_external_guides(obj)
-        if not ext_guides and meta.get("source_object"):
+        if (ext_guides is None or len(ext_guides) == 0) and meta.get("source_object"):
             s_obj = resolve_obj(context, scene, meta["source_object"], allow_live_read=True)
             if s_obj is not None:
                 ext_guides = extract_external_guides(s_obj, hv, ht, facing_axis=facing_axis, seed=new_recipe["seed"])
-        if not ext_guides:
+        if ext_guides is None or len(ext_guides) == 0:
             raise RefusalError("edit_hair_cards: converted hair guides are unavailable; cannot rebuild 'guides' layer", code="VALIDATION")
 
     preview_scale = 0.35 if str(p.get("quality", "HERO")).upper() == "PREVIEW" else 1.0

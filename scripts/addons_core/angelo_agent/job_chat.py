@@ -14,23 +14,38 @@ English reasons and notes (the model reads them), and the fixed ones are marked
 with ``n_`` where they are written.
 """
 
+from collections.abc import Mapping
+
 from .canvas_controls import DISABLED as DISABLED_ACTION
 from . import job_failure_reports as failure_reports
-from . import rtl_text
+from . import rtl_text, ui_tokens as tk
 from .job_store import output_name
 from .ui_text import _fill_plain, iface_, join, n_, notice, plural_, stored_recipe
 
 PAD, GAP, BAR = 12, 8, 6
 BUTTON_HEIGHT = 28
-TEXT, MUTED, BG = (0.95, 0.95, 0.95, 1), (0.63, 0.63, 0.63, 1), (0.094, 0.094, 0.094, 1)
-PANEL, LINE = (0.12, 0.12, 0.12, 1), (0.245, 0.245, 0.245, 1)
-BUTTON, DISABLED, PRIMARY = (0.205, 0.205, 0.205, 1), (0.15, 0.15, 0.15, 1), TEXT
-ACTIVE = (0.19, 0.48, 1.0, 1)
 STOPPING_REASON = n_("The job stops at its next safe point")
 MOVED_REASON = n_("The job's output was moved or deleted")
-STATE_COLORS = {"queued": MUTED, "starting": ACTIVE, "running": ACTIVE, "stopping": (0.93, 0.62, 0.36, 1),
-                "done": (0.38, 0.72, 0.62, 1), "cancelled": MUTED, "failed": (0.93, 0.42, 0.36, 1),
-                "interrupted": (0.93, 0.62, 0.36, 1)}
+_STATE_ROLES = {"queued": "MUTED", "starting": "RUNNING", "running": "RUNNING", "stopping": "AMBER",
+                "done": "TEAL", "cancelled": "MUTED", "failed": "CORAL", "interrupted": "AMBER"}
+
+
+class _StateColors(Mapping):
+    def __getitem__(self, key):
+        return getattr(tk, _STATE_ROLES[key])
+
+    def __iter__(self):
+        return iter(_STATE_ROLES)
+
+    def __len__(self):
+        return len(_STATE_ROLES)
+
+
+STATE_COLORS = _StateColors()
+__getattr__ = tk.forward({
+    "TEXT": "TEXT", "MUTED": "MUTED", "BG": "CANVAS", "PANEL": "PANEL", "LINE": "HIGHLIGHT",
+    "BUTTON": "LINE", "DISABLED": "DISABLED_FILL", "PRIMARY": "TEXT", "ACTIVE": "RUNNING",
+}, __name__)
 BAKE_LABELS = {"COMBINED": n_("Combined"), "AO": n_("Ambient Occlusion"), "SHADOW": n_("Shadow"),
                "POSITION": n_("Position"), "NORMAL": n_("Normal"), "UV": n_("UV"), "ROUGHNESS": n_("Roughness"),
                "EMIT": n_("Emit"), "ENVIRONMENT": n_("Environment"), "DIFFUSE": n_("Diffuse"), "GLOSSY": n_("Glossy"),
@@ -147,11 +162,11 @@ def device_text(record):
     if shown.get("gpu"):
         names = list(shown.get("names") or [])[:4] + (["CPU"] if shown.get("cpu") else [])  # i18n: as Cycles names it
         if not names:
-            return iface_("On the GPU ({backend})", backend=backend), MUTED
-        return iface_("On the GPU: {device} ({backend})", device=" + ".join(names), backend=backend), MUTED
+            return iface_("On the GPU ({backend})", backend=backend), tk.MUTED
+        return iface_("On the GPU: {device} ({backend})", device=" + ".join(names), backend=backend), tk.MUTED
     reason = shown.get("reason") if shown.get("reason") in CPU_REASONS else "unknown"
     text = iface_(CPU_REASONS[reason], backend=backend) if reason == "not_enabled" else iface_(CPU_REASONS[reason])
-    return iface_("On the CPU: {reason}", reason=text), MUTED if reason in CHOSEN_CPU else STATE_COLORS["stopping"]
+    return iface_("On the CPU: {reason}", reason=text), tk.MUTED if reason in CHOSEN_CPU else STATE_COLORS["stopping"]
 
 
 def kept_text(receipt, sentence=False):
@@ -281,9 +296,9 @@ def notice_display(message):
 def _button(ops, rect, label, action, value, reason=None, *, primary=False):
     """A card button; ``reason`` (a message id) makes it disabled. Hover, pressed and focus are ``canvas_controls``'."""
     if reason is not None:
-        fill, color = DISABLED, MUTED
+        fill, color = tk.DISABLED_FILL, tk.MUTED
     else:
-        fill, color = (PRIMARY, BG) if primary else (BUTTON, TEXT)
+        fill, color = (tk.TEXT, tk.CANVAS) if primary else (tk.LINE, tk.TEXT)
     ops.append(("rect", *rect, fill, 8))
     ops.append(("text", label, rect[0] + 12, rect[1] + 9, 12, color, rect[2] - 16))
     # A disabled button still answers the pointer: the not-allowed cursor and its reason (canvas_controls).
@@ -355,13 +370,13 @@ def card_layout(record, x, top, width, wrap, line_height, ui, *, has_output=Fals
     status = record["status"]
     label = iface_(STATUS_LABELS.get(status, status))
     label_width = measure(label, 12) + 18
-    ops.append(("rect", x + PAD, y + 3, 8, 8, STATE_COLORS.get(status, MUTED), 4))
-    ops.append(("text", title(record), x + PAD + 16, y, 13, TEXT, inner - label_width - 20))
-    ops.append(("text", label, x + width - PAD - label_width + 8, y, 12, STATE_COLORS.get(status, MUTED), label_width))
+    ops.append(("rect", x + PAD, y + 3, 8, 8, STATE_COLORS.get(status, tk.MUTED), 4))
+    ops.append(("text", title(record), x + PAD + 16, y, 13, tk.TEXT, inner - label_width - 20))
+    ops.append(("text", label, x + width - PAD - label_width + 8, y, 12, STATE_COLORS.get(status, tk.MUTED), label_width))
     facts = facts_text(record)
     if facts:
         y -= line_height
-        ops.append(("text", facts, x + PAD, y, 11, MUTED, inner))
+        ops.append(("text", facts, x + PAD, y, 11, tk.MUTED, inner))
     device = device_text(record)
     if device:
         for value, _ in wrap(device[0], inner, 11):
@@ -369,13 +384,13 @@ def card_layout(record, x, top, width, wrap, line_height, ui, *, has_output=Fals
             ops.append(("text", value.rstrip(), x + PAD, y, 11, device[1], inner))
     if status in {"queued", "starting", "running", "stopping"}:
         y -= BAR + GAP + 2
-        ops.append(("rect", x + PAD, y, inner, BAR, LINE, BAR / 2))
+        ops.append(("rect", x + PAD, y, inner, BAR, tk.HIGHLIGHT, BAR / 2))
         filled = inner * min(1.0, max(0.0, float(record.get("progress") or 0)))
         if filled >= 1:
             ops.append(("rect", x + PAD, y, max(BAR, filled), BAR, STATE_COLORS[status], BAR / 2))
     for value, _ in wrap(progress_text(record), inner, 12):
         y -= line_height
-        ops.append(("text", value.rstrip(), x + PAD, y, 12, TEXT, inner))
+        ops.append(("text", value.rstrip(), x + PAD, y, 12, tk.TEXT, inner))
     refused = record["detail"].get("resume_refused")
     if isinstance(refused, str):   # Why rendering the rest did not start (a fixed reason is translated).
         for value, _ in wrap(iface_(refused), inner, 11):
@@ -384,11 +399,11 @@ def card_layout(record, x, top, width, wrap, line_height, ui, *, has_output=Fals
     output = output_name(record)
     if output:
         y -= line_height - 2
-        ops.append(("text", "→ " + output, x + PAD, y, 11, MUTED, inner))
+        ops.append(("text", "→ " + output, x + PAD, y, 11, tk.MUTED, inner))
     if ui.get("expanded"):
         for value, _ in wrap(details_text(record), inner, 11):
             y -= line_height - 4
-            ops.append(("text", value.rstrip(), x + PAD, y, 11, MUTED, inner))
+            ops.append(("text", value.rstrip(), x + PAD, y, 11, tk.MUTED, inner))
     y -= GAP + BUTTON_HEIGHT
     bx = x + PAD
     for text, action, primary, reason in buttons(record, has_output, resume):
@@ -399,4 +414,4 @@ def card_layout(record, x, top, width, wrap, line_height, ui, *, has_output=Fals
         _button(ops, (bx, y, button_width, BUTTON_HEIGHT), text, action, record["id"], reason, primary=primary)
         bx += button_width + GAP
     height = top - y + PAD
-    return [("rect", x, top - height, width, height, PANEL, 10)] + ops, height
+    return [("rect", x, top - height, width, height, tk.PANEL, 10)] + ops, height

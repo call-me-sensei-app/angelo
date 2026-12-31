@@ -16,6 +16,7 @@ from . import (
     light_mixer_engine as eng,
 )
 from .light_mixer_spec import GOBO_PATTERNS, GOBO_PROP, TINT_PRESET_RGB
+from .studios.cine_camera import card_section as cine_sec
 from .ui_text import iface_, n_, plural_, rpt_
 
 TITLE = n_("Light Mixer & Camera")
@@ -138,6 +139,11 @@ class _LightMixerSource:
             vfx_plate = str(pm.get("image_name") or "")
         except Exception:
             pass
+        cine_snap = {}
+        try:
+            cine_snap = cine_sec.read_cine_camera_snapshot(scene, layer)
+        except Exception:
+            cine_snap = {}
         return card_mod.Snapshot(
             channels=channels,
             active_light=light.name if light else "",
@@ -148,6 +154,7 @@ class _LightMixerSource:
             vfx_shadow_catchers=int(vfx_sc_cnt),
             vfx_has_lookdev_rig=bool(vfx_has_rig),
             vfx_plate_name=vfx_plate,
+            **cine_snap,
         )
 
     def apply(self, action, value, options, host=None):
@@ -327,6 +334,8 @@ class _LightMixerSource:
             warns = rec.get("warnings") or []
             warn_body = str(warns[0].get("hint") or warns[0].get("code") or "") if (warns and isinstance(warns[0], dict)) else ""
             return True, ("warn" if warn_body else "success"), ok_msg, warn_body
+        if action in cine_sec.CINE_CARD_ACTIONS:
+            return cine_sec.dispatch_cine_card_action(scene, layer, action, options, card=self.card)
         if action in ("vcam_start", "vcam_stop", "vcam_bake", "vcam_remove"):
             from types import SimpleNamespace
             from .studios.mocap_studio.blender.ops import apply_mocap_studio_ops

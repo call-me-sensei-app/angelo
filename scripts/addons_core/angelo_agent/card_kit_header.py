@@ -5,7 +5,11 @@
 chevron that collapses a card to its title bar and opens it again. Every one takes keyboard focus, shows its hover
 and pressed states, and names itself in Angelo's tooltip (``card_tips``; UI/UX audit FL-3: an icon-only button needs
 a name a person can read), registered with its place, so a worded control sharing its action (a card's Done and its
-x) never shows the icon's name."""
+x) never shows the icon's name.
+
+The title block's bottom is ``Builder.header_bottom``: setting it gives the first content a header's room below it
+(card_kit_rhythm).
+"""
 
 from . import card_tips
 

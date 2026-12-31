@@ -506,7 +506,8 @@ class TestMars02MyceliumDetachedStageRunner(unittest.TestCase):
         self.assertEqual(len(anchor2.collection.children), 0)
 
     def test_live_angelo_binary_detached_main_staging_and_single_undo(self):
-        angelo_bin = Path("/Users/juminoz/CascadeProjects/3d-modeler/build-v400-cad-subd-stability.noindex/bin/Angelo.app/Contents/MacOS/Angelo")
+        env_bin = os.environ.get("ANGELO_BINARY", "")
+        angelo_bin = Path(env_bin) if env_bin else Path("")
         if not angelo_bin.is_file():
             self.skipTest("Built Angelo binary not present on this host")
         script = f"""

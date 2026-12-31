@@ -448,9 +448,17 @@ class ModalHoverTests(_OwnModules):
         )
         gpu = types.ModuleType("gpu")
         gpu.state = SimpleNamespace(blend_set=lambda mode: None)
+        gpu.shader = SimpleNamespace(
+            from_builtin=lambda *args, **kwargs: SimpleNamespace(
+                bind=lambda: None, uniform_sampler=lambda *a: None, uniform_float=lambda *a: None,
+            )
+        )
         gpu_extras = types.ModuleType("gpu_extras")
+        gpu_batch = types.ModuleType("gpu_extras.batch")
+        gpu_batch.batch_for_shader = lambda *args, **kwargs: SimpleNamespace(draw=lambda *a: None)
         gpu_presets = types.ModuleType("gpu_extras.presets")
         gpu_presets.draw_texture_2d = lambda *args, **kwargs: None
+        gpu_extras.batch = gpu_batch
         gpu_extras.presets = gpu_presets
         blf = types.ModuleType("blf")
         blf.size = blf.position = blf.color = blf.draw = lambda *args, **kwargs: None
@@ -459,7 +467,8 @@ class ModalHoverTests(_OwnModules):
         self._real_activate = asset_shelf_add.activate
         self._real_ensure_input = asset_shelf_add._ensure_input
         patches = [
-            mock.patch.dict(sys.modules, {"gpu": gpu, "gpu_extras": gpu_extras, "gpu_extras.presets": gpu_presets,
+            mock.patch.dict(sys.modules, {"gpu": gpu, "gpu_extras": gpu_extras, "gpu_extras.batch": gpu_batch,
+                                          "gpu_extras.presets": gpu_presets,
                                           "blf": blf, "angelo_agent.chat_view": self.canvas,
                                           "angelo_agent.studio_toggle": studio_toggle}),
             mock.patch.object(angelo_agent, "chat_view", self.canvas, create=True),

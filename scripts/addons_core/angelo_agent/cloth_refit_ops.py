@@ -43,6 +43,7 @@ POSE_ITEMS = (
     ("EXTENDED", n_("Extended Pose Battery"), n_("Complete full-ROM battery including arms down/back, overhead, squat, and hip splits")),
 )
 WEIGHT_MODE_ITEMS = (
+    ("ROBUST_INPAINT", n_("Robust Inpaint (Eigen)"), n_("Confidence-masked harmonic inpainting with double-wall cross-shell coupling")),
     ("GEODESIC", n_("Geodesic (Anti-Leak)"), n_("Part-isolated geodesic weight transfer blocking cross-limb leaks")),
     ("SURFACE", n_("Surface Proximity"), n_("Direct surface proximity weight transfer")),
 )
@@ -161,6 +162,12 @@ class ANGELO_OT_cloth_refit(bpy.types.Operator):
     variant_seed: bpy.props.IntProperty(name="Variant Seed", default=0, min=0, max=999999)
     transfer_weights: bpy.props.BoolProperty(name="Transfer Weights", default=True)
     weight_transfer_mode: bpy.props.EnumProperty(name="Weight Mode", items=WEIGHT_MODE_ITEMS, default="GEODESIC")
+    inpaint_mode: bpy.props.StringProperty(name="Inpaint Mode", default="POINT")
+    anatomy_guard: bpy.props.StringProperty(name="Anatomy Guard", default="AUTO")
+    transfer_mask: bpy.props.StringProperty(name="Transfer Mask", default="")
+    inpaint_mask: bpy.props.StringProperty(name="Inpaint Mask", default="")
+    inpaint_threshold: bpy.props.FloatProperty(name="Inpaint Threshold", default=0.5, min=0.0, max=1.0)
+    smooth_strength: bpy.props.FloatProperty(name="Inpaint Smooth", default=0.25, min=0.0, max=1.0)
     weight_smooth_iters: bpy.props.IntProperty(name="Weight Smooth", default=4, min=0, max=20)
     preserve_rigid_islands: bpy.props.BoolProperty(name="Preserve Rigid Trim", default=True)
     max_bone_influences: bpy.props.IntProperty(name="Max Bone Influences", default=4, min=0, max=MAX_BONE_INFLUENCES)
@@ -198,6 +205,12 @@ class ANGELO_OT_cloth_refit(bpy.types.Operator):
                 transfer_weights=self.transfer_weights,
                 weight_transfer_mode=self.weight_transfer_mode,
                 weight_smooth_iters=self.weight_smooth_iters,
+                inpaint_mode=self.inpaint_mode,
+                anatomy_guard=self.anatomy_guard,
+                transfer_mask=self.transfer_mask,
+                inpaint_mask=self.inpaint_mask,
+                inpaint_threshold=self.inpaint_threshold,
+                smooth_strength=self.smooth_strength,
                 preserve_rigid_islands=self.preserve_rigid_islands,
                 max_bone_influences=self.max_bone_influences,
                 tag_spring_chains=self.tag_spring_chains,
@@ -205,7 +218,7 @@ class ANGELO_OT_cloth_refit(bpy.types.Operator):
                 shape_key_name=self.shape_key_name or None,
                 depsgraph=layer.depsgraph if layer is not None else context.evaluated_depsgraph_get(),
             )
-        except (ValueError, OverflowError, card_scene.Refused) as err:
+        except (ValueError, OverflowError, RuntimeError, card_scene.Refused) as err:
             self.report({"ERROR"}, error_message(err))
             return {"CANCELLED"}
         _LAST_RECEIPT.clear()
@@ -239,7 +252,7 @@ class ANGELO_OT_cloth_refit_restore(bpy.types.Operator):
             scope.take([garment])
             check_writable_targets([garment])
             res = restore_garment_original(garment)
-        except (ValueError, OverflowError, card_scene.Refused) as err:
+        except (ValueError, OverflowError, RuntimeError, card_scene.Refused) as err:
             self.report({"ERROR"}, error_message(err))
             return {"CANCELLED"}
         _LAST_RECEIPT.clear()
@@ -302,7 +315,7 @@ class ANGELO_OT_cloth_refit_clipping(bpy.types.Operator):
                 preserve_rigid_islands=self.preserve_rigid_islands,
                 scan_only=self.scan_only,
             )
-        except (ValueError, OverflowError, card_scene.Refused) as err:
+        except (ValueError, OverflowError, RuntimeError, card_scene.Refused) as err:
             self.report({"ERROR"}, error_message(err))
             return {"CANCELLED"}
         _LAST_RECEIPT.clear()
@@ -357,7 +370,7 @@ class ANGELO_OT_cloth_refit_export(bpy.types.Operator):
                 mask_modifier=self.mask_modifier or None,
                 depsgraph=layer.depsgraph if layer is not None else context.evaluated_depsgraph_get(),
             )
-        except (ValueError, OverflowError, card_scene.Refused) as err:
+        except (ValueError, OverflowError, RuntimeError, card_scene.Refused) as err:
             self.report({"ERROR"}, error_message(err))
             return {"CANCELLED"}
         _LAST_RECEIPT.clear()

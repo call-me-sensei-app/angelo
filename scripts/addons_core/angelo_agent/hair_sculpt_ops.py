@@ -27,7 +27,8 @@ PANEL_PRESET_ITEMS = (("FRONT_BANGS", n_("Front Bangs"), ""), ("SIDE_LOCKS", n_(
 PROJECTION_ITEMS = (("UV", n_("Per-Lock UV"), ""), ("HEAD_DOME", n_("Head Dome"), ""))
 PANEL_SIDE_ITEMS = (("BOTH", n_("Both Sides"), ""), ("LEFT", n_("Left"), ""), ("RIGHT", n_("Right"), ""))
 HIGHLIGHT_ITEMS = tuple((key, {"SOFT_RING": n_("Soft Ring"), "CRISP_COMB": n_("Crisp Comb"),
-                               "DOUBLE_HALO": n_("Double Halo"), "SILKY_GLOW": n_("Silky Glow")}[key], "")
+                               "DOUBLE_HALO": n_("Double Halo"), "SILKY_GLOW": n_("Silky Glow"),
+                               "TOUMEIKAN_POM": n_("Translucent POM")}[key], "")
                         for key in HIGHLIGHT_PRESET_NAMES)
 POSE_ACTION_ITEMS = (("LOCK", n_("Lock Pose"), ""), ("BAKE_REST", n_("Bake Hair to Rest"), ""),
                      ("UNLOCK", n_("Clear Lock"), ""))
@@ -423,12 +424,10 @@ class ANGELO_OT_stylized_hair_pose_lock(bpy.types.Operator):
             for plan in plans:
                 receipts.append(pose_lock.commit_unpose_plan(plan, eval_depsgraph=_eval_dg))
         except (RefusalError, ValueError, RuntimeError) as error:
-            self.report({"ERROR"}, str(error))
-            return {"CANCELLED"}
+            self.report({"ERROR"}, str(error)); return {"CANCELLED"}
         worst_mm = max(r["max_roundtrip_error_mm"] for r in receipts)
         _set_result({"action": "pose_bake_rest", "count": len(receipts), "max_roundtrip_error_mm": worst_mm})
-        self.report({"INFO"}, rpt_("Mapped {objects} to rest pose",
-                                   objects=plural_(len(receipts), "{count} hair object", "{count} hair objects")))
+        self.report({"INFO"}, rpt_("Mapped {objects} to rest pose", objects=plural_(len(receipts), "{count} hair object", "{count} hair objects")))
         return {"FINISHED"}
 
 
@@ -439,8 +438,7 @@ class ANGELO_OT_stylized_hair_highlight(bpy.types.Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     preset: bpy.props.EnumProperty(name="Preset", items=HIGHLIGHT_ITEMS, default="CRISP_COMB")
-    hair_color: bpy.props.FloatVectorProperty(name="Hair Color", subtype="COLOR", size=4,
-                                              default=(0.18, 0.24, 0.52, 1.0), min=0.0, max=1.0)
+    hair_color: bpy.props.FloatVectorProperty(name="Hair Color", subtype="COLOR", size=4, default=(0.18, 0.24, 0.52, 1.0), min=0.0, max=1.0)
     highlight_strength: bpy.props.FloatProperty(name="Highlight Strength", default=0.90, min=0.0, max=2.0)
     band_height: bpy.props.FloatProperty(name="Band Height", default=0.27, min=0.05, max=0.95)
     band_width: bpy.props.FloatProperty(name="Band Width", default=0.12, min=0.02, max=0.45)
@@ -448,45 +446,51 @@ class ANGELO_OT_stylized_hair_highlight(bpy.types.Operator):
     view_tilt: bpy.props.FloatProperty(name="View Tilt", default=0.22, min=-1.0, max=1.0)
     projection_mode: bpy.props.EnumProperty(name="Projection", items=PROJECTION_ITEMS, default="UV")
     strand_crevice_strength: bpy.props.FloatProperty(name="Strand Crevices", default=0.0, min=0.0, max=1.0)
+    parallax_depth: bpy.props.FloatProperty(name="Parallax Luster Depth", default=0.0, min=0.0, max=0.25)
+    skin_bleed_strength: bpy.props.FloatProperty(name="Bang-Tip Skin Bleed", default=0.0, min=0.0, max=1.0)
+    backlit_strength: bpy.props.FloatProperty(name="Backlit Translucency", default=0.0, min=0.0, max=2.0)
+    ridge_safe_rim: bpy.props.BoolProperty(name="Ridge-Safe Rim", default=True)
     use_preset_defaults: bpy.props.BoolProperty(name="Use Preset Defaults", default=True)
+    preserve_existing_color: bpy.props.BoolProperty(name="Keep Existing Hair Color", default=False)
 
     @classmethod
-    def poll(cls, context):
-        return context.scene is not None and context.mode == "OBJECT"
+    def poll(cls, context): return context.scene is not None and context.mode == "OBJECT"
 
     def execute(self, context):
+        from .anime_char_card_helpers import sample_object_linear_color
+        from .studios.puppet_25d.through_bangs_math import is_bangs_hair_name
         all_meshes = [m for m in _ordered_selected(context, "MESH") if not m.get(PANEL_TAG)]
         walls = [m for m in all_meshes if m.get(WALL_TAG) and not m.get(LANDMARK_PROP)]
+        hair_named = [m for m in all_meshes if not m.get(LANDMARK_PROP) and is_bangs_hair_name(m.name)]
         plain = [m for m in all_meshes if not is_character_mesh(m)]
-        meshes = walls if walls else plain
+        meshes = walls or hair_named or plain
         if not meshes:
-            msg = rpt_(CHAR_HIGHLIGHT_ERR) if all_meshes else rpt_(NEED_MESH_ERR)
-            self.report({"ERROR"}, msg)
+            self.report({"ERROR"}, rpt_(CHAR_HIGHLIGHT_ERR) if all_meshes else rpt_(NEED_MESH_ERR))
             return {"CANCELLED"}
-        err = _require_writable(meshes)
-        if err:
-            self.report({"ERROR"}, err)
-            return {"CANCELLED"}
-        live = _LiveContext(context.scene)
-        params = highlight_preset_params(self.preset) if self.use_preset_defaults else {
-            "highlight_strength": float(self.highlight_strength), "band_height": float(self.band_height),
-            "band_width": float(self.band_width), "comb_breakup": float(self.comb_breakup),
-            "comb_frequency": 14.0, "view_tilt": float(self.view_tilt), "secondary_strength": 0.25,
-        }
-        params["hair_color"] = list(self.hair_color)
-        params["projection_mode"] = self.projection_mode
-        params["strand_crevice_strength"] = float(self.strand_crevice_strength)
+        if (err := _require_writable(meshes)):
+            self.report({"ERROR"}, err); return {"CANCELLED"}
+        live, params = _LiveContext(context.scene), highlight_preset_params(self.preset)
+        if not self.use_preset_defaults:
+            params.update({
+                "highlight_strength": float(self.highlight_strength), "band_height": float(self.band_height),
+                "band_width": float(self.band_width), "comb_breakup": float(self.comb_breakup),
+                "view_tilt": float(self.view_tilt), "ridge_safe_rim": bool(self.ridge_safe_rim),
+            })
+            for k, val in (("parallax_depth", self.parallax_depth), ("skin_bleed_strength", self.skin_bleed_strength), ("backlit_strength", self.backlit_strength)):
+                if val > 1e-5: params[k] = float(val)
+        chosen_color = list(self.hair_color)
+        if self.preserve_existing_color and (sampled := sample_object_linear_color(meshes[0])) is not None:
+            _srgb = lambda c: 12.92 * c if c <= 0.0031308 else 1.055 * (c ** (1.0 / 2.4)) - 0.055
+            chosen_color = [_srgb(max(0.0, min(1.0, float(sampled[i])))) for i in range(3)] + [1.0]
+        params.update(hair_color=chosen_color, projection_mode=self.projection_mode, strand_crevice_strength=float(self.strand_crevice_strength))
         try:
             mat_name = _unique_name(bpy.data.materials, f"AnimeHairHighlight_{self.preset.title().replace('_', '')}")
             mat = build_stylized_hair_highlight_material(live, mat_name, params)
-            for obj in meshes:
-                _assign_material_preserving_outline(obj, mat)
+            for obj in meshes: _assign_material_preserving_outline(obj, mat)
         except (RefusalError, ValueError, RuntimeError) as error:
-            self.report({"ERROR"}, str(error))
-            return {"CANCELLED"}
+            self.report({"ERROR"}, str(error)); return {"CANCELLED"}
         _set_result({"action": "highlight", "count": len(meshes), "preset": self.preset, "material": mat.name})
-        self.report({"INFO"}, rpt_("Applied anime hair highlight to {objects}",
-                                   objects=plural_(len(meshes), "{count} mesh", "{count} meshes")))
+        self.report({"INFO"}, rpt_("Applied anime hair highlight to {objects}", objects=plural_(len(meshes), "{count} mesh", "{count} meshes")))
         return {"FINISHED"}
 
 

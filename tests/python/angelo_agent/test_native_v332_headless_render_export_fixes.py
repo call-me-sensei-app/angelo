@@ -102,7 +102,7 @@ class Base64ProjectionAndErrorSchemaTests(unittest.TestCase):
         compact = external_mcp_tools.app_tools("compact")
         tools_bytes = len(json.dumps(compact["tools"], ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         instr_bytes = len(compact["instructions"].encode("utf-8"))
-        self.assertEqual(len(compact["tools"]), 22)
+        self.assertEqual(len(compact["tools"]), 23)
         self.assertLessEqual(tools_bytes, 20 * 1024)
         self.assertLessEqual(instr_bytes, 3072, f"Compact instructions bloated: {instr_bytes} B")
         self.assertLessEqual(tools_bytes + instr_bytes, 24 * 1024)
@@ -110,7 +110,7 @@ class Base64ProjectionAndErrorSchemaTests(unittest.TestCase):
         # Every angelo_* tool name AND every quoted query/measure/view kind in COMPACT_INSTRUCTIONS must exist (N3, L6).
         mentioned = set(re.findall(r"\bangelo_[a-z0-9_]+\b", compact["instructions"]))
         self.assertTrue(mentioned)
-        self.assertEqual(mentioned - external_mcp_tools.ALL_NAMES, set())
+        self.assertEqual(mentioned - (external_mcp_tools.ALL_NAMES | {external_mcp_tools.CALL_TOOL_NAME}), set())
         m_q = re.search(r"angelo_query \(([^)]+)\)", compact["instructions"])
         m_m = re.search(r"angelo_measure \(([^)]+)\)", compact["instructions"])
         m_v = re.search(r"angelo_view \(([^)]+)\)", compact["instructions"])

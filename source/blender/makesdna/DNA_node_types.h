@@ -2704,6 +2704,46 @@ struct NodeTexGabor {
   char _pad[7] = {};
 };
 
+struct NodeTexAngeloSolid {
+  DNA_DEFINE_CXX_METHODS(NodeTexAngeloSolid)
+
+  NodeTexBase base;
+  int matter = 0;
+  int face_mode = 0;
+};
+
+struct NodeTexAngeloEarth {
+  DNA_DEFINE_CXX_METHODS(NodeTexAngeloEarth)
+
+  NodeTexBase base;
+  int earth_type = 0;
+  char _pad[4] = {};
+};
+
+struct NodeTexAngeloSnow {
+  DNA_DEFINE_CXX_METHODS(NodeTexAngeloSnow)
+
+  NodeTexBase base;
+  int snow_preset = 0;
+  char _pad[4] = {};
+};
+
+struct NodeTexAngeloCloth {
+  DNA_DEFINE_CXX_METHODS(NodeTexAngeloCloth)
+
+  NodeTexBase base;
+  int cloth_family = 0;
+  int cloth_preset = 3;
+};
+
+struct NodeTexAngeloScratches {
+  DNA_DEFINE_CXX_METHODS(NodeTexAngeloScratches)
+
+  NodeTexBase base;
+  int pattern = 0;
+  char _pad[4] = {};
+};
+
 struct NodeTexGradient {
   DNA_DEFINE_CXX_METHODS(NodeTexGradient)
 

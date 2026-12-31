@@ -188,14 +188,14 @@ def _claude_document(data, source, platform, problems):
 def _angelo_managed_rules(platform, problems):
     """Rules from Angelo's managed ``DeniedReadFolders`` policy (MDM, GPO/Registry, Linux JSON, console policy)."""
     from . import managed_policy, policy_cache
-    machine_policy, unverified = policy_cache.machine_checked()
+    machine_policy, unreadable = policy_cache.machine_unreadable()
     policy = managed_policy.current(machine_policy)
     label = ", ".join(policy.sources) if policy.sources else "DeniedReadFolders"
     source = policy_sources.organization(policy_sources.Source(label, "Angelo", "data", "angelo", "/", None), policy_sources.PLACE_ANGELO, label)
     rules = []
     for entry in policy.denied_read_folders:
         rules += [rule._replace(text=_absolute(rule, "/", platform)) for rule in _rule(entry, source, platform, problems)]
-    if unverified:
+    if unreadable:
         problems.append(Finding(source, (policy_sources.CANT_READ, {})))
     if "DeniedReadFolders" in policy.problems:
         problems.append(Finding(source, (BAD_VALUE, {"key": "DeniedReadFolders"})))

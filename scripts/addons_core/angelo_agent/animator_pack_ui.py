@@ -10,11 +10,13 @@ import time
 import bpy
 
 from . import (
+    animator_limb_hud as limb_hud,
     animator_pack_card as card_mod,
     animator_pack_ops as ap_ops,
     animator_pack_ui_actions as ui_actions,
     animator_pack_ui_tools as ui_tools,
     animator_path_timing as pt,
+    animator_pivot_bank as pbank,
     animator_pivot_session as psess,
     animator_pivot_xform as px,
     animator_repath_offset as ro,
@@ -27,6 +29,7 @@ from . import (
     card_scene,
     chat_destinations,
     ik_controls,
+    ik_soft,
     live_windows,
     puppet_pose_ops as pops,
 )
@@ -113,13 +116,40 @@ class _AnimatorSource:
         self._pose_cache = ()
         self._pose_cache_ts = 0.0
         self._jiggle_hash_cache = None  # (cache_key, ts, changed_bool)
+        self._soft_ik_cache = None      # (cache_key, ts, (on_bool, state_str, inst_bool))
         self._ref_deck_cache_key = None
-        self._ref_deck_cache_val = (0, False, "Main", "main", (), "2X2", 0.92, ())
+        self._ref_deck_cache_val = (0, False, "Main", "main", (), "2X2", 0.92, (), False)
         self._video_cache = {}
+
+    def sync_live_antipop(self, threshold_str, limb_scope_str, legs_str):
+        """Immediately refresh active Limb Extension HUD (and live Soft-IK onset if active) on setting change."""
+        try:
+            _window, _scene, vl = self._scene_and_layer()
+            arm, _mesh, _tgt = _find_targets(vl)
+            soft_ratio = float(threshold_str)
+            max_ratio = min(leg_math.MAX_MAX_RATIO, max(leg_math.DEFAULT_MAX_RATIO, soft_ratio + 0.01))
+            l_scope = str(limb_scope_str or "LEGS").upper()
+            legs_scope = str(legs_str or "BOTH").upper()
+            if limb_hud.is_hud_enabled() and arm is not None:
+                limb_hud.enable_hud(arm.name, soft_ratio=soft_ratio, max_ratio=max_ratio, limb_scope=l_scope)
+            if arm is not None and arm.type == "ARMATURE":
+                ins = leg_antipop.manage_live_soft_ik(
+                    arm, operation="LIVE_SOFT_IK_INSPECT", legs=legs_scope, limb_scope=l_scope,
+                )
+                active_limbs = [st for st in (ins.get("limbs") or ()) if st["installed"] and float(st["strength"]) > 1e-4]
+                if active_limbs:
+                    cur_str = float(active_limbs[0]["strength"])
+                    leg_antipop.manage_live_soft_ik(
+                        arm, operation="LIVE_SOFT_IK_SET", legs=legs_scope, limb_scope=l_scope,
+                        strength=cur_str, soft_ratio=soft_ratio, max_ratio=max_ratio,
+                    )
+                    self._soft_ik_cache = None
+        except Exception:
+            pass
 
     def _ref_deck_snapshot(self, scene):
         if scene is None:
-            return (0, False, "Main", "main", (), "2X2", 0.92, ())
+            return (0, False, "Main", "main", (), "2X2", 0.92, (), False)
         try:
             from .studios.motion_ref_deck import deck_doc as _mref_dd, overlay as _mref_ov
             raw = scene.get(_mref_dd.SCENE_PROP)
@@ -134,23 +164,27 @@ class _AnimatorSource:
             clips = _mref_dd.filter_clips_by_tag(brd)
             boards_t = tuple((b["id"], b["name"], len(b.get("clips") or ())) for b in doc["boards"])
             sel_t = ()
-            if clips:
-                c = clips[max(0, min(sel_i, len(clips) - 1))]
+            flip_h = False
+            # Never silently clamp an empty cell selection onto the last real clip.
+            if 0 <= sel_i < len(clips):
+                c = clips[sel_i]
+                flip_h = bool(c.get("flip_h", False))
                 sel_t = (
                     c["id"], c["label"], float(c.get("speed", 1.0)),
                     bool(c.get("flip_v", False)), str(c.get("sync_mode", "TIMELINE")),
                     len(c.get("annotations") or ()),
+                    bool(c.get("grayscale", False)), str(c.get("guide_mode", "NONE")).upper(),
                 )
             val = (
                 len(clips), is_op, brd["name"], brd["id"], boards_t,
                 str(brd.get("grid_mode", "2X2")).upper(),
-                float(doc.get("opacity", 0.92)), sel_t,
+                float(doc.get("opacity", 0.92)), sel_t, flip_h,
             )
             self._ref_deck_cache_key = ck
             self._ref_deck_cache_val = val
             return val
         except Exception:
-            return (0, False, "Main", "main", (), "2X2", 0.92, ())
+            return (0, False, "Main", "main", (), "2X2", 0.92, (), False)
 
     def _video_capture_state(self, scene, arm):
         from .studios.mocap_studio.blender.video_card_state import poll_video_capture_state
@@ -186,7 +220,7 @@ class _AnimatorSource:
         has_existing_leg_ik = False
         selection_sets = ()
         if arm is not None and arm.data is not None:
-            ab = arm.data.bones.active or (arm.data.bones[0] if arm.data.bones else None)
+            ab = arm.data.bones.active
             if ab is not None:
                 active_bone = ab.name
                 parent_bone = _resolve_parent_bone(arm, ab)
@@ -202,7 +236,8 @@ class _AnimatorSource:
             raw_sets = ssets.read_selection_sets(arm)
             selection_sets = tuple((sname, len(info["bones"])) for sname, info in sorted(raw_sets.items()))
         active_obj = getattr(vl.objects, "active", None) if vl is not None else None
-        motion_tgt = arm or active_obj or mesh
+        # Mode-aware target resolver matching dispatch: honor explicitly active object in Object Mode when not posing an armature.
+        motion_tgt = active_obj if (active_obj is not None and active_obj != arm and getattr(active_obj, "mode", "OBJECT") == "OBJECT") else (arm or active_obj or mesh)
         active_object_name = active_obj.name if active_obj is not None else ""
         action_range_text = ""
         scene_range_text = ""
@@ -218,9 +253,49 @@ class _AnimatorSource:
         has_temp_pivot = bool(scene is not None and px._find_temp_pivot_in_scene(scene) is not None)
         active_sess = psess.find_active_pivot_session(scene) if scene is not None else None
         pivot_session_count = len(psess._session_pivots(active_sess)) if active_sess is not None else 0
+        live_soft_ik_on = False
+        live_soft_ik_state = "OFF"
+        live_soft_ik_installed = False
+        if arm is not None and arm.type == "ARMATURE":
+            l_scope = getattr(self.card, "antipop_limb_scope", "LEGS") if self.card is not None else "LEGS"
+            legs_sc = getattr(self.card, "antipop_legs", "BOTH") if self.card is not None else "BOTH"
+            sk_key = (arm.name, l_scope, legs_sc, len(arm.data.bones) if arm.data else 0)
+            now_t = time.monotonic()
+            if self._soft_ik_cache is not None and self._soft_ik_cache[0] == sk_key and (now_t - self._soft_ik_cache[1]) < 0.4:
+                live_soft_ik_on, live_soft_ik_state, live_soft_ik_installed = self._soft_ik_cache[2]
+            else:
+                try:
+                    ins = leg_antipop.manage_live_soft_ik(
+                        arm, operation="LIVE_SOFT_IK_INSPECT", legs=legs_sc, limb_scope=l_scope,
+                    )
+                    scoped = list(ins.get("limbs") or ())
+                    on_cnt = sum(1 for st in scoped if st["installed"] and float(st["strength"]) > 1e-4)
+                    inst_cnt = sum(1 for st in scoped if st["installed"])
+                    live_soft_ik_installed = inst_cnt > 0
+                    if on_cnt == 0:
+                        live_soft_ik_state = "OFF"
+                    elif on_cnt == len(scoped):
+                        live_soft_ik_state = "ON"
+                    else:
+                        live_soft_ik_state = "MIXED"
+                    live_soft_ik_on = on_cnt > 0
+                except Exception:
+                    live_soft_ik_on, live_soft_ik_state, live_soft_ik_installed = False, "OFF", False
+                self._soft_ik_cache = (sk_key, now_t, (live_soft_ik_on, live_soft_ik_state, live_soft_ik_installed))
+        limb_hud_on = limb_hud.is_hud_enabled()
+        bank_pivots = ()
+        active_bank_pivot = ""
+        if motion_tgt is not None:
+            try:
+                _act_nm, _bpivs = pbank.read_target_bank(motion_tgt, bone_name=active_bone if motion_tgt == arm else "")
+                bank_pivots = tuple(str(p.get("name") or "") for p in _bpivs if p.get("name"))
+                active_bank_pivot = str(_act_nm or "")
+            except Exception:
+                bank_pivots = ()
+                active_bank_pivot = ""
         (
             ref_deck_clip_count, ref_deck_open, ref_deck_board_name, ref_deck_active_board_id,
-            ref_deck_boards, ref_deck_grid, ref_deck_opacity, ref_deck_selected_clip,
+            ref_deck_boards, ref_deck_grid, ref_deck_opacity, ref_deck_selected_clip, ref_deck_flip_h,
         ) = self._ref_deck_snapshot(scene)
         has_repath_curve = bool(scene is not None and ro._find_repath_curve(scene, motion_tgt) is not None)
         has_xform_clip = px._XFORM_CLIPBOARD["single"] is not None
@@ -258,6 +333,8 @@ class _AnimatorSource:
         jiggle_glute = True
         jiggle_loop = False
         jiggle_asym = True
+        jiggle_cloth_fabric = "SILK_CHIFFON"
+        jiggle_fabric_zone_mode = "UNIFORM"
         jiggle_anim_changed = False
         jiggle_needs_check = False
         jiggle_enabled_count = 0
@@ -277,10 +354,12 @@ class _AnimatorSource:
                 jiggle_glute = any(bool((regs.get(rk) or {}).get("enabled", False)) for rk in ("GLUTE_L", "GLUTE_R"))
                 jiggle_loop = bool(jst.get("loop", False))
                 jiggle_asym = bool((jst.get("overrides") or {}).get("asymmetry", True))
+                jiggle_cloth_fabric = str(jst.get("cloth_fabric") or "SILK_CHIFFON").upper()
+                jiggle_fabric_zone_mode = str(jst.get("fabric_zone_mode") or "UNIFORM").upper()
                 jiggle_enabled_count = sum(1 for r in regs.values() if r.get("enabled"))
                 # Surface warning when ANY region needs check OR 0 regions were enabled (flat/loose garment)
                 jiggle_needs_check = any(r.get("needs_check") for r in regs.values()) or (jiggle_enabled_count == 0)
-                jiggle_state_sig = f"{jst.get('setup_uid', '')}:{jst.get('state_rev', 0)}:{jiggle_mode}:{jiggle_preset}:{jiggle_support}:{jiggle_amount}:{int(jiggle_breast)}{int(jiggle_glute)}{int(jiggle_loop)}{int(jiggle_asym)}"
+                jiggle_state_sig = f"{jst.get('setup_uid', '')}:{jst.get('state_rev', 0)}:{jiggle_mode}:{jiggle_preset}:{jiggle_support}:{jiggle_amount}:{int(jiggle_breast)}{int(jiggle_glute)}{int(jiggle_loop)}{int(jiggle_asym)}:{jiggle_cloth_fabric}:{jiggle_fabric_zone_mode}"
                 ancs = sorted({r.get("anchor_bone", "") for r in regs.values() if r.get("enabled") and r.get("anchor_bone")})
                 fs_j = int(jst.get("frame_start", scene.frame_start))
                 fe_j = int(jst.get("frame_end", scene.frame_end))
@@ -333,6 +412,12 @@ class _AnimatorSource:
             cache_stale=cache_stale,
             sequence_shot_count=sh_cnt,
             pivot_session_count=pivot_session_count,
+            live_soft_ik_on=live_soft_ik_on,
+            live_soft_ik_state=live_soft_ik_state,
+            live_soft_ik_installed=live_soft_ik_installed,
+            limb_hud_on=limb_hud_on,
+            bank_pivots=bank_pivots,
+            active_bank_pivot=active_bank_pivot,
             ref_deck_clip_count=ref_deck_clip_count,
             ref_deck_open=ref_deck_open,
             ref_deck_board_name=ref_deck_board_name,
@@ -341,6 +426,7 @@ class _AnimatorSource:
             ref_deck_grid=ref_deck_grid,
             ref_deck_opacity=ref_deck_opacity,
             ref_deck_selected_clip=ref_deck_selected_clip,
+            ref_deck_flip_h=ref_deck_flip_h,
             **vid,
             jiggle_configured=jiggle_configured,
             jiggle_mode=jiggle_mode,
@@ -351,6 +437,8 @@ class _AnimatorSource:
             jiggle_glute=jiggle_glute,
             jiggle_loop=jiggle_loop,
             jiggle_asym=jiggle_asym,
+            jiggle_cloth_fabric=jiggle_cloth_fabric,
+            jiggle_fabric_zone_mode=jiggle_fabric_zone_mode,
             jiggle_anim_changed=jiggle_anim_changed,
             jiggle_needs_check=jiggle_needs_check,
             jiggle_enabled_count=jiggle_enabled_count,
@@ -364,7 +452,18 @@ class _AnimatorSource:
         arm, mesh, target_obj = _find_targets(vl)
         opts = options or {}
 
-        if action in {"pose_save", "clip_save", "pose_blend_apply", "pose_mirror_blend", "com_hud", "secondary_overlap"}:
+        from .studios.procedural_motion import card_section as proc_motion_sec
+        if action in proc_motion_sec.PM_CARD_ACTIONS:
+            return proc_motion_sec.dispatch_pm_card_action(self, scene, vl, arm, action, opts)
+        from .studios.parametric_character import card_section as param_sec
+        if action in param_sec.ANIMATOR_SEC_CHAIN_ACTIONS:
+            return param_sec.dispatch_animator_sec_action(scene, vl, arm, mesh, action, opts, card_mod)
+
+        if action in {
+            "pose_save", "clip_save", "pose_blend_apply", "pose_mirror_blend",
+            "starter_pose_apply", "starter_pose_mirror", "starter_pose_random",
+            "com_hud", "secondary_overlap",
+        }:
             if arm is None:
                 return False, card_mod.ERROR_KIND, iface_(_MSG_NEED_RIG), ""
             from . import v260_card_ctx
@@ -373,7 +472,23 @@ class _AnimatorSource:
             entries = self._pose_entries_cached()
             chosen = str(opts.get("pose_entry") or "").strip() or (entries[0][0] if entries else "")
             f0, f1 = _resolve_frame_range(scene, str(opts.get("frame_range") or "ACTION_RANGE"), half_span=12, obj=arm)
-            if action == "pose_save":
+            if action in {"starter_pose_apply", "starter_pose_mirror", "starter_pose_random"}:
+                other_arms = [o for o in scene.objects if o.type == "ARMATURE" and o != arm]
+                params = {
+                    "operation": "APPLY_BANK",
+                    "armature": arm.name,
+                    "partner_armature": (other_arms[0].name if other_arms else None),
+                    "blend_factor": float(opts.get("pose_blend", 1.0)),
+                    "mirror": action == "starter_pose_mirror",
+                    "apply_hands": True,
+                    "lock_ground": True,
+                }
+                if action == "starter_pose_random":
+                    params["category"] = str(opts.get("starter_pose_cat") or "ALL")
+                    params["random_seed"] = int(opts.get("starter_rand_seed", 1))
+                else:
+                    params["pose_id"] = str(opts.get("starter_pose_id") or "contrapposto_classic")
+            elif action == "pose_save":
                 params = {"operation": "SAVE_POSE", "armature": arm.name, "entry_name": f"{arm.name}_Pose_f{scene.frame_current}"}
             elif action == "clip_save":
                 params = {"operation": "SAVE_CLIP", "armature": arm.name, "entry_name": f"{arm.name}_Clip_f{f0}_{f1}", "frame_start": f0, "frame_end": f1}
@@ -394,6 +509,8 @@ class _AnimatorSource:
             if rec.get("scene_changed", True):
                 v260_card_ctx.push_undo(iface_(TITLE))
             det = rec.get("details") or {}
+            if action in {"starter_pose_apply", "starter_pose_mirror", "starter_pose_random"}:
+                return True, card_mod.SUCCESS_KIND, iface_("Starter Pose: {name}", name=det.get("title", det.get("pose_id", ""))), ""
             if action == "com_hud":
                 state_lbl = iface_("Balanced") if det.get("is_balanced") else iface_("Off-balance")
                 return True, card_mod.SUCCESS_KIND, iface_("CoM HUD updated ({state})", state=state_lbl), ""
@@ -589,6 +706,7 @@ class ANGELO_OT_mocap_video_pick(bpy.types.Operator):
     armature_name: bpy.props.StringProperty(default="", options={"SKIP_SAVE"})
     include_hands: bpy.props.BoolProperty(default=True, options={"SKIP_SAVE"})
     include_face: bpy.props.BoolProperty(default=True, options={"SKIP_SAVE"})
+    face_smoothing: bpy.props.StringProperty(default="ADAPTIVE", options={"SKIP_SAVE"})
     gnm_preview: bpy.props.BoolProperty(default=True, options={"SKIP_SAVE"})
     bake_springs: bpy.props.BoolProperty(default=True, options={"SKIP_SAVE"})
 
@@ -618,6 +736,7 @@ class ANGELO_OT_mocap_video_pick(bpy.types.Operator):
                     "filepath": path,
                     "include_hands": bool(self.include_hands),
                     "include_face": bool(self.include_face),
+                    "face_smoothing": str(self.face_smoothing or "ADAPTIVE").upper(),
                     "gnm_preview": bool(self.gnm_preview),
                     "finish": finish,
                 },
@@ -656,11 +775,15 @@ def register():
     chat_destinations.register(chat_destinations.Feature(
         "animator_pack", TITLE, WHY, glyph=GLYPH, order=62,
         operator="angelo.animator_pack_card", owner="animator_pack_ui", opens="card",
-        keywords=("puppet", "hand feel", "tween", "breakdown", "plant feet", "space switch", "camera space", "bone mask", "ghost", "speed ghost", "onion skin", "motion trail", "bezier handle", "arc tracker", "ease preset", "even speed", "face travel", "auto rotate", "picker", "selection set", "sliders", "stagger", "temp pivot", "multi-pivot", "multi pivot", "xform", "global offset", "repath", "mirror animation", "ik", "fk", "bake", "arm ik", "mmd", "knee pop", "soft ik", "hyperextension", "anti-pop", "leg pop", "action layer", "animo", "animbot", "pose library", "clip library", "center of mass", "com hud", "spring overlap", "ref deck", "reference video", "video reference", "movespirit", "contact sheet", "draw over", "video mocap", "dance video", "green man", "gnm body", "vrm springs", "body jiggle", "jiggle", "jiggle physics", "breast", "butt", "glute", "soft tissue", "physbone", "springbone", "rumba", "modular rig", "procedural rig", "reference layer", "direct surface", "shot sculpt", "sticky pin", "delta mush", "rbf", "voronoi", "layered skin", "matrix curve", "live cage", "cage stream", "cached playback", "playback cache", "sequence", "multi-shot", "unreal"),  # i18n: search keywords
+        keywords=("puppet", "hand feel", "tween", "breakdown", "plant feet", "space switch", "camera space", "bone mask", "ghost", "speed ghost", "onion skin", "motion trail", "bezier handle", "arc tracker", "ease preset", "even speed", "face travel", "auto rotate", "picker", "selection set", "sliders", "stagger", "temp pivot", "multi-pivot", "multi pivot", "pivot bank", "pose pivot", "sparse pivot", "xform", "global offset", "repath", "mirror animation", "ik", "fk", "bake", "arm ik", "mmd", "knee pop", "elbow pop", "soft ik", "live soft ik", "limb hud", "hyperextension", "anti-pop", "leg pop", "action layer", "animo", "animbot", "pose library", "clip library", "center of mass", "com hud", "spring overlap", "ref deck", "reference video", "video reference", "movespirit", "contact sheet", "draw over", "plumb line", "grayscale ref", "beat note", "video mocap", "dance video", "green man", "gnm body", "vrm springs", "body jiggle", "jiggle", "jiggle physics", "breast", "butt", "glute", "soft tissue", "physbone", "springbone", "rumba", "modular rig", "procedural rig", "reference layer", "direct surface", "shot sculpt", "sticky pin", "delta mush", "rbf", "voronoi", "layered skin", "matrix curve", "live cage", "cage stream", "cached playback", "playback cache", "sequence", "multi-shot", "unreal", "secondary chains", "skirt bones", "ribbon bones", "coat tail bones", "ponytail bones"),  # i18n: search keywords
     ))
 
 
 def unregister():
+    try:
+        limb_hud.disable_hud()
+    except Exception:
+        pass
     try:
         from .studios.rig_anim_studio.ops import cleanup_rig_anim_studio
         cleanup_rig_anim_studio()

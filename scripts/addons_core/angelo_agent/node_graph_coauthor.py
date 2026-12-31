@@ -1,17 +1,20 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Artist-Editable Node-Graph Co-Authoring Engine (v3.2.0).
+"""Artist-Editable Node-Graph Co-Authoring Engine (v3.2.0 / v4.1.0 hardened).
 
-Turns generated or edited Geometry Nodes and OpenPBR / MaterialX Shader graphs into clean,
-studio-grade, artist-editable node networks:
-- Sugiyama-style topological layered DAG auto-layout with barycenter crossing reduction
-- Color-coded semantic ``NodeFrame`` grouping (Inputs, Textures/Detail, Geometry, Shading/OpenPBR, Output)
-- Automatic ``NodeReroute`` bus insertion for long edges spanning >= 2 layers
-- Typed ``tree.interface`` artist slider exposure (with ``min``/``max``/``subtype`` & collapsible panels)
-- One-click OpenPBR artist wrapper node group generation
+Turns generated or edited Geometry Nodes, Shader, Compositor, World, and Texture graphs into
+studio-grade, artist-editable networks while strictly preserving graph semantics:
+- Delegates layout to ``node_graph_layout`` (Sugiyama DAG + PAV centered packing + native bounds)
+- Color-coded semantic ``NodeFrame`` grouping applied BEFORE frame-aware layout (zero overlapping frames)
+- Owned frame metadata preserves artist-customized frames instead of blindly deleting them
+- Semantics-preserving ``NodeReroute`` bus insertion (preserves ``is_muted``, skips multi-input & hidden
+  sockets, rolls back cleanly on failure)
+- Typed ``tree.interface`` artist slider exposure & one-click OpenPBR artist wrapper node group
 """
 
-from collections import defaultdict, deque
+from collections import defaultdict
+
+from . import compositor_stack, node_graph_layout as _layout
 
 try:
     import bpy
@@ -26,6 +29,9 @@ STAGE_META = {
     "SHADING": ("Shading & OpenPBR", (0.30, 0.22, 0.36)),
     "OUTPUT": ("Output", (0.24, 0.24, 0.24)),
 }
+_AUTO_FRAME_KEY = "angelo_auto_frame"
+_AUTO_FRAME_LABEL_KEY = "angelo_auto_label"
+_KNOWN_STAGE_LABELS = frozenset(label for label, _col in STAGE_META.values())
 
 _SOCKET_TYPE_MAP = {
     "FLOAT": "NodeSocketFloat",
@@ -51,7 +57,7 @@ def classify_node_stage(bl_idname, label=""):
         return "INPUTS"
     if "TEX" in up or "BUMP" in up or "NORMALMAP" in up or "VALTORGB" in up or "MAPPING" in up:
         return "TEXTURE"
-    if "BSDF" in up or "SHADER" in up and ("MIX" in up or "EMISSION" in up or "OPENPBR" in up or "MATERIAL" in up):
+    if "BSDF" in up or ("SHADER" in up and ("MIX" in up or "EMISSION" in up or "OPENPBR" in up or "MATERIAL" in up)):
         return "SHADING"
     if bid.startswith("GeometryNode") or bid.startswith("FunctionNode"):
         return "GEOMETRY"
@@ -60,162 +66,79 @@ def classify_node_stage(bl_idname, label=""):
     return "TEXTURE" if bid.startswith("ShaderNode") else "GEOMETRY"
 
 
-def compute_dag_layout(node_ids, edges, *, col_step=290.0, row_step=230.0):
-    """Compute non-overlapping layered (x, y) positions & long-edge metadata for any directed graph.
-
-    Args:
-        node_ids: Iterable of unique node identifiers.
-        edges: Iterable of ``(src_id, dst_id)`` directed links.
-    Returns:
-        dict with ``positions`` (``{id: (x, y)}``), ``layers`` (``{id: int}``),
-        ``columns`` (``list[list[id]]``), and ``long_edges`` (``list[(src, dst, span)]``).
-    """
-    ids = list(dict.fromkeys(node_ids))
-    if not ids:
-        return {"positions": {}, "layers": {}, "columns": [], "long_edges": []}
-    id_set = set(ids)
-    preds = defaultdict(list)
-    succs = defaultdict(list)
-    indeg = {nid: 0 for nid in ids}
-    valid_edges = []
-    for u, v in edges:
-        if u in id_set and v in id_set and u != v:
-            valid_edges.append((u, v))
-            if v not in succs[u]:
-                succs[u].append(v)
-                preds[v].append(u)
-                indeg[v] += 1
-
-    # Longest-path Kahn layering (breaks any cycles deterministically)
-    layers = {nid: 0 for nid in ids}
-    q = deque(nid for nid in ids if indeg[nid] == 0)
-    visited = set()
-    rem_deg = dict(indeg)
-    while len(visited) < len(ids):
-        if not q:
-            # Break cycle by picking remaining unvisited node with smallest residual indegree
-            nxt = min((nid for nid in ids if nid not in visited), key=lambda k: rem_deg[k])
-            q.append(nxt)
-        u = q.popleft()
-        if u in visited:
-            continue
-        visited.add(u)
-        for v in succs[u]:
-            if layers[v] < layers[u] + 1:
-                layers[v] = layers[u] + 1
-            rem_deg[v] = max(0, rem_deg[v] - 1)
-            if rem_deg[v] == 0 and v not in visited:
-                q.append(v)
-
-    max_l = max(layers.values()) if layers else 0
-    cols = [[] for _ in range(max_l + 1)]
-    for nid in ids:
-        cols[layers[nid]].append(nid)
-
-    # Two-pass barycenter crossing reduction (forward + backward sweep)
-    order_idx = {nid: i for col in cols for i, nid in enumerate(col)}
-    for _ in range(2):
-        for l_i in range(1, len(cols)):
-            def _pred_bary(nid):
-                ps = [order_idx[p] for p in preds[nid] if p in order_idx]
-                return (sum(ps) / len(ps)) if ps else float(order_idx[nid])
-            cols[l_i].sort(key=_pred_bary)
-            for idx, nid in enumerate(cols[l_i]):
-                order_idx[nid] = idx
-        for l_i in range(len(cols) - 2, -1, -1):
-            def _succ_bary(nid):
-                ss = [order_idx[s] for s in succs[nid] if s in order_idx]
-                return (sum(ss) / len(ss)) if ss else float(order_idx[nid])
-            cols[l_i].sort(key=_succ_bary)
-            for idx, nid in enumerate(cols[l_i]):
-                order_idx[nid] = idx
-
-    # Center each column vertically around y = 0 for clean visual balance
-    positions = {}
-    for l_i, col in enumerate(cols):
-        x = float(l_i) * float(col_step)
-        n_c = len(col)
-        y_top = 0.5 * (n_c - 1) * float(row_step)
-        for r_i, nid in enumerate(col):
-            positions[nid] = (round(x, 1), round(y_top - r_i * float(row_step), 1))
-
-    long_edges = []
-    for u, v in valid_edges:
-        span = layers[v] - layers[u]
-        if span >= 2:
-            long_edges.append((u, v, span))
-
-    return {"positions": positions, "layers": layers, "columns": cols, "long_edges": long_edges}
+def compute_dag_layout(node_ids, edges, *, col_step=290.0, row_step=230.0, **kwargs):
+    """Compute non-overlapping left-to-right layered ``(x, y)`` positions & long-edge metadata."""
+    return _layout.compute_dag_layout(node_ids, edges, col_step=col_step, row_step=row_step, **kwargs)
 
 
 def layout_positions_only(tree, *, col_step=290.0, row_step=230.0):
-    """Assign clean non-overlapping DAG positions to ``tree.nodes`` without adding/removing nodes."""
-    real_nodes = [n for n in tree.nodes if n.bl_idname not in {"NodeFrame", "NodeReroute"}]
-    ids = [n.name for n in real_nodes]
-    edges = [(lk.from_node.name, lk.to_node.name) for lk in tree.links if lk.from_node and lk.to_node]
-    plan = compute_dag_layout(ids, edges, col_step=col_step, row_step=row_step)
-    for n in real_nodes:
-        if n.name in plan["positions"]:
-            n.location = plan["positions"][n.name]
-    return plan
+    """Assign clean size-aware non-overlapping left-to-right DAG positions without adding/removing nodes."""
+    x_gap = max(60.0, float(col_step) - 200.0)
+    y_gap = max(36.0, float(row_step) - 186.0)
+    rep = _layout.arrange_node_tree(tree, x_gap=x_gap, y_gap=y_gap)
+    return {
+        "positions": rep.get("positions", {}),
+        "layers": rep.get("layers_map", {}),
+        "columns": rep.get("columns", []),
+        "long_edges": rep.get("long_edges", []),
+    }
+
+
+def _is_unmodified_auto_frame(frame):
+    """True only when ``frame`` is an Angelo-generated frame that the artist has NOT customized."""
+    if getattr(frame, "bl_idname", "") != "NodeFrame":
+        return False
+    cur_label = str(getattr(frame, "label", "") or "")
+    try:
+        if _AUTO_FRAME_KEY in frame.keys():
+            orig_label = str(frame.get(_AUTO_FRAME_LABEL_KEY, ""))
+            return (not orig_label) or cur_label == orig_label
+    except Exception:  # noqa: BLE001
+        pass
+    return str(getattr(frame, "name", "")).startswith("AngeloFrame_") and cur_label in _KNOWN_STAGE_LABELS
+
+
+def _reroute_eligible(lk):
+    """Only reroute simple non-multi-input visible links whose semantics are 100% preservable."""
+    src_s, dst_s = getattr(lk, "from_socket", None), getattr(lk, "to_socket", None)
+    if src_s is None or dst_s is None:
+        return False
+    if getattr(src_s, "hide", False) or getattr(dst_s, "hide", False):
+        return False
+    if getattr(dst_s, "is_multi_input", False):
+        return False  # Never alter Geometry Nodes multi-input evaluation order.
+    if getattr(lk, "is_valid", True) is False:
+        return False
+    return True
 
 
 def tidy_and_frame_node_tree(tree, *, add_frames=True, add_reroutes=True, col_step=290.0, row_step=230.0):
-    """Auto-layout a Blender NodeTree with semantic ``NodeFrame`` groups and ``NodeReroute`` buses."""
-    # Remove any prior Angelo auto-frames before re-framing cleanly
+    """Organize ``tree`` left-to-right with non-overlapping semantic frames & semantics-preserving reroutes."""
+    if not _layout.is_layoutable_tree(tree):
+        return {"nodes_laid_out": 0, "frames_added": 0, "reroutes_added": 0, "layers": 0}
+
+    # 1. Remove only unmodified prior Angelo auto-frames (preserve any artist-edited frame).
     if add_frames:
         for n in list(tree.nodes):
-            if n.bl_idname == "NodeFrame" and str(n.name).startswith("AngeloFrame_"):
+            if _is_unmodified_auto_frame(n):
                 for child in tree.nodes:
-                    if child.parent == n:
+                    if getattr(child, "parent", None) == n:
                         child.parent = None
                 tree.nodes.remove(n)
 
-    real_nodes = [n for n in tree.nodes if n.bl_idname not in {"NodeFrame", "NodeReroute"}]
-    by_name = {n.name: n for n in real_nodes}
-    ids = [n.name for n in real_nodes]
-    edges = [(lk.from_node.name, lk.to_node.name) for lk in tree.links
-             if lk.from_node and lk.to_node and lk.from_node.name in by_name and lk.to_node.name in by_name]
-    plan = compute_dag_layout(ids, edges, col_step=col_step, row_step=row_step)
-    for nid, (x, y) in plan["positions"].items():
-        node = by_name[nid]
-        # Preserve artist-authored custom NodeFrames; only unparent prior Angelo auto-frames.
-        if node.parent is not None and str(node.parent.name).startswith("AngeloFrame_"):
-            node.parent = None
-        if node.parent is None:
-            node.location = (x, y)
+    x_gap = max(60.0, float(col_step) - 200.0)
+    y_gap = max(36.0, float(row_step) - 186.0)
+    scale = _layout.current_ui_scale()
 
-    reroutes_added = 0
-    if add_reroutes and plan["long_edges"]:
-        # Insert clean horizontal bus reroutes along links spanning >= 2 layers
-        long_pairs = {(u, v): span for u, v, span in plan["long_edges"]}
-        bus_y = min((y for _, y in plan["positions"].values()), default=0.0) - row_step * 0.75
-        snapshot_links = list(tree.links)
-        for lk in snapshot_links:
-            if not (lk.from_node and lk.to_node):
-                continue
-            key = (lk.from_node.name, lk.to_node.name)
-            if key not in long_pairs:
-                continue
-            src_sock, dst_sock = lk.from_socket, lk.to_socket
-            l0, l1 = plan["layers"][key[0]], plan["layers"][key[1]]
-            tree.links.remove(lk)
-            prev_sock = src_sock
-            for step_l in range(l0 + 1, l1):
-                rr = tree.nodes.new("NodeReroute")
-                rr.location = (float(step_l) * float(col_step), round(bus_y, 1))
-                tree.links.new(prev_sock, rr.inputs[0])
-                prev_sock = rr.outputs[0]
-                reroutes_added += 1
-            tree.links.new(prev_sock, dst_sock)
-            bus_y -= 36.0
-
+    # 2. Assign stage frames BEFORE frame-aware layout so frames reserve proper margins and never overlap.
     frames_added = 0
     if add_frames:
+        unframed = [
+            n for n in tree.nodes
+            if n.bl_idname not in {"NodeFrame", "NodeReroute"} and getattr(n, "parent", None) is None
+        ]
         by_stage = defaultdict(list)
-        for n in real_nodes:
-            if n.parent is not None:
-                continue  # Keep nodes inside user-authored frames untouched.
+        for n in unframed:
             by_stage[classify_node_stage(n.bl_idname, getattr(n, "label", ""))].append(n)
         for stage, members in by_stage.items():
             if not members:
@@ -226,25 +149,97 @@ def tidy_and_frame_node_tree(tree, *, add_frames=True, add_reroutes=True, col_st
             frame.label = label
             frame.use_custom_color = True
             frame.color = color
+            try:
+                frame[_AUTO_FRAME_KEY] = True
+                frame[_AUTO_FRAME_LABEL_KEY] = label
+            except Exception:  # noqa: BLE001
+                pass
             for m in members:
                 m.parent = frame
             frames_added += 1
+
+    # 3. Run hierarchical size-aware layout with preserve_frames=True (zero frame-to-frame overlap).
+    rep = _layout.arrange_node_tree(tree, x_gap=x_gap, y_gap=y_gap, ui_scale=scale, preserve_frames=True)
+    real_nodes = [n for n in tree.nodes if n.bl_idname not in {"NodeFrame", "NodeReroute"}]
+    columns = rep.get("columns", [])
+
+    # Derive visual column indices & true centers directly from final node X positions (works across framed nodes too)
+    rects = {n.name: _layout.node_rect(n, ui_scale=scale) for n in real_nodes}
+    ymin = min((_layout.node_rect(n, ui_scale=scale)[1] for n in tree.nodes), default=0.0)
+    sorted_by_x = sorted(real_nodes, key=lambda n: rects[n.name][0])
+    node_col = {}
+    col_bounds = []  # [xmin, xmax]
+    for n in sorted_by_x:
+        x0, _y0, x1, _y1 = rects[n.name]
+        if not col_bounds or x0 > col_bounds[-1][1] + 20.0:
+            col_bounds.append([x0, x1])
+        else:
+            col_bounds[-1][0] = min(col_bounds[-1][0], x0)
+            col_bounds[-1][1] = max(col_bounds[-1][1], x1)
+        node_col[n.name] = len(col_bounds) - 1
+    col_x = {idx: 0.5 * (b[0] + b[1]) for idx, b in enumerate(col_bounds)}
+
+    # 4. Semantics-preserving reroute bus insertion (preserves is_muted, skips multi-input, atomic per link)
+    reroutes_added = 0
+    if add_reroutes and len(col_bounds) >= 3:
+        bus_y = ymin - max(64.0, y_gap * 1.5)
+        snapshot_links = list(tree.links)
+        for lk in snapshot_links:
+            if not (getattr(lk, "from_node", None) and getattr(lk, "to_node", None)):
+                continue
+            if not _reroute_eligible(lk):
+                continue
+            u_name, v_name = lk.from_node.name, lk.to_node.name
+            if u_name not in node_col or v_name not in node_col:
+                continue
+            l0, l1 = node_col[u_name], node_col[v_name]
+            if l1 - l0 < 2:
+                continue
+            src_sock, dst_sock = lk.from_socket, lk.to_socket
+            was_muted = bool(getattr(lk, "is_muted", False))
+            created_rr = []
+            try:
+                tree.links.remove(lk)
+                prev_sock = src_sock
+                for step_l in range(l0 + 1, l1):
+                    rr = tree.nodes.new("NodeReroute")
+                    created_rr.append(rr)
+                    rx = col_x.get(step_l, float(step_l) * float(col_step))
+                    _layout.set_node_location_abs(rr, (round(rx, 1), round(bus_y, 1)))
+                    seg = tree.links.new(prev_sock, rr.inputs[0])
+                    if was_muted and hasattr(seg, "is_muted"):
+                        seg.is_muted = True
+                    prev_sock = rr.outputs[0]
+                tail = tree.links.new(prev_sock, dst_sock)
+                if was_muted and hasattr(tail, "is_muted"):
+                    tail.is_muted = True
+                reroutes_added += len(created_rr)
+                bus_y -= 36.0
+            except Exception:  # noqa: BLE001
+                for rr in created_rr:
+                    try:
+                        tree.nodes.remove(rr)
+                    except Exception:  # noqa: BLE001
+                        pass
+                try:
+                    restored = tree.links.new(src_sock, dst_sock)
+                    if was_muted and hasattr(restored, "is_muted"):
+                        restored.is_muted = True
+                except Exception:  # noqa: BLE001
+                    pass
 
     return {
         "nodes_laid_out": len(real_nodes),
         "frames_added": frames_added,
         "reroutes_added": reroutes_added,
-        "layers": len(plan["columns"]),
+        "layers": len(columns),
+        "overlaps_after": rep.get("overlaps_after", 0),
+        "backward_links": rep.get("backward_links", 0),
     }
 
 
 def expose_artist_sliders(tree, specs, *, panel_name="Artist Controls", modifier=None):
-    """Expose typed artist-friendly sliders onto ``tree.interface`` and wire them to target sockets.
-
-    Each item in ``specs`` is a dict:
-        ``{"name": "Roughness", "type": "FLOAT", "subtype": "FACTOR", "default": 0.4,
-           "min": 0.0, "max": 1.0, "node": "Principled BSDF", "socket": "Roughness"}``
-    """
+    """Expose typed artist-friendly sliders onto ``tree.interface`` and wire them to target sockets."""
     panel = None
     if panel_name and hasattr(tree.interface, "new_panel"):
         existing_panels = {
@@ -283,14 +278,12 @@ def expose_artist_sliders(tree, specs, *, panel_name="Artist Controls", modifier
         if "description" in sp and hasattr(sock, "description"):
             sock.description = str(sp["description"])
 
-        # Wire Group Input -> target node socket if specified
         t_node = tree.nodes.get(sp.get("node", "")) if sp.get("node") else None
         t_sock = t_node.inputs.get(sp.get("socket", "")) if (t_node is not None and sp.get("socket")) else None
         out_sock = group_in.outputs.get(sname)
         if out_sock is not None and t_sock is not None:
             tree.links.new(out_sock, t_sock)
 
-        # Sync modifier input default if a Geometry Nodes modifier is passed
         if modifier is not None and "default" in sp:
             ident = getattr(sock, "identifier", None)
             if ident:
@@ -313,7 +306,7 @@ def build_coauthored_openpbr_group(mat, *, group_name=None, params=None):
     gname = str(group_name or f"{mat.name}_OpenPBR_Controls")
     ng = bpy.data.node_groups.new(gname, "ShaderNodeTree")
     ng.interface.new_socket(name="Shader", in_out="OUTPUT", socket_type="NodeSocketShader")
-    g_in = ng.nodes.new("NodeGroupInput")
+    ng.nodes.new("NodeGroupInput")
     g_out = ng.nodes.new("NodeGroupOutput")
     bsdf = ng.nodes.new("ShaderNodeBsdfPrincipled")
     bsdf.name = "OpenPBR_BSDF"
@@ -352,30 +345,57 @@ def build_coauthored_openpbr_group(mat, *, group_name=None, params=None):
 
 
 if bpy is not None:
+    def resolve_active_node_tree(context):
+        """Return the active editable NodeTree from a Node Editor, active object, or scene."""
+        space = getattr(context, "space_data", None)
+        if space is not None and getattr(space, "type", "") == "NODE_EDITOR":
+            tree = getattr(space, "edit_tree", None) or getattr(space, "node_tree", None)
+            return tree if _layout.is_layoutable_tree(tree) else None
+        obj = getattr(context, "active_object", None)
+        if obj is not None:
+            gn = next((m.node_group for m in obj.modifiers if m.type == "NODES" and m.node_group), None)
+            if _layout.is_layoutable_tree(gn):
+                return gn
+            mat = getattr(obj, "active_material", None)
+            if mat is not None and _layout.is_layoutable_tree(getattr(mat, "node_tree", None)):
+                return mat.node_tree
+            if obj.type == "LIGHT" and _layout.is_layoutable_tree(getattr(obj.data, "node_tree", None)):
+                return obj.data.node_tree
+        scene = getattr(context, "scene", None)
+        if scene is not None:
+            for comp in compositor_stack.groups(scene):
+                if _layout.is_layoutable_tree(comp):
+                    return comp
+            world = getattr(scene, "world", None)
+            if world is not None and _layout.is_layoutable_tree(getattr(world, "node_tree", None)):
+                return world.node_tree
+        return None
+
+
     class ANGELO_OT_node_graph_coauthor_tidy(bpy.types.Operator):
         bl_idname = "angelo.node_graph_coauthor_tidy"
         bl_label = "Tidy, Frame & Reroute Node Graph"
-        bl_description = "Organize the active Shader or Geometry Nodes graph with semantic frames and reroutes"
+        bl_description = "Organize the active Shader, Geometry, Compositor, World, or Texture node graph left-to-right with semantic frames and reroutes"
         bl_options = {"REGISTER", "UNDO"}
         add_frames: BoolProperty(name="Semantic Frames", default=True)
         add_reroutes: BoolProperty(name="Bus Reroutes", default=True)
 
+        @classmethod
+        def poll(cls, context):
+            return resolve_active_node_tree(context) is not None
+
+        def invoke(self, context, event):
+            wm = getattr(context, "window_manager", None)
+            if wm is not None and not bpy.app.background:
+                return wm.invoke_props_dialog(self)
+            return self.execute(context)
+
         def execute(self, context):
-            tree = None
-            space = getattr(context, "space_data", None)
-            if space is not None and getattr(space, "type", "") == "NODE_EDITOR":
-                tree = getattr(space, "edit_tree", None) or getattr(space, "node_tree", None)
-            if tree is None and context.active_object is not None:
-                obj = context.active_object
-                gn = next((m.node_group for m in obj.modifiers if m.type == "NODES" and m.node_group), None)
-                if gn is not None:
-                    tree = gn
-                elif getattr(obj, "active_material", None) and obj.active_material.use_nodes:
-                    tree = obj.active_material.node_tree
-            if tree is None:
-                self.report({"ERROR"}, "No active Geometry Nodes or Shader node tree found.")
-                return {"CANCELLED"}
             from .ui_text import rpt_
+            tree = resolve_active_node_tree(context)
+            if tree is None:
+                self.report({"ERROR"}, rpt_("No active editable node tree found."))
+                return {"CANCELLED"}
             rep = tidy_and_frame_node_tree(tree, add_frames=self.add_frames, add_reroutes=self.add_reroutes)
             self.report({"INFO"}, rpt_("Laid out {nodes} nodes ({frames} frames, {reroutes} reroutes).", nodes=rep["nodes_laid_out"], frames=rep["frames_added"], reroutes=rep["reroutes_added"]))
             return {"FINISHED"}

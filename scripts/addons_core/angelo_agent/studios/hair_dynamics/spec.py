@@ -12,6 +12,7 @@ from ...action_schema_types import (
     obj,
     text,
 )
+from ..airflow.spec import AIRFLOW_HAIR_SOLVER_SCHEMA, collect_airflow_references
 
 HAIR_DYNAMICS_PROP = "angelo_hair_dynamics_v1"
 HAIR_DYNAMICS_NG_TAG = "angelo_hair_dynamics_v1"
@@ -30,6 +31,12 @@ HAIR_DYNAMICS_OPERATIONS = (
     "REMOVE_COLLIDER",
     "INSPECT",
     "REMOVE",
+    "BAKE_COSSERAT",
+)
+
+HAIR_COSSERAT_FIBRES = (
+    "HUMAN_HAIR", "FINE_HAIR", "COARSE_HAIR", "FUR",
+    "UNDERFUR", "GUARD_HAIR", "MANE_TAIL", "BRISTLE",
 )
 
 HAIR_FEEL_PRESETS = ("SILK", "NATURAL", "COARSE", "STYLED")
@@ -145,6 +152,10 @@ HAIR_DYNAMICS_SIM_SCHEMA = obj({
     "child_pushout": boolean(True),
     "convert_input": boolean(True),
     "resample_for_fingers": boolean(False),
+    "fibre_preset": enum(HAIR_COSSERAT_FIBRES, "HUMAN_HAIR"),
+    "hold_groom": number(0.0, 1.0, 0.65),
+    "frames": integer(1, 240, 24),
+    "airflow": nullable(AIRFLOW_HAIR_SOLVER_SCHEMA),
 }, required=("operation", "groom_object"))
 
 HAIR_DYNAMICS_SCHEMAS = {"hair_dynamics_sim": HAIR_DYNAMICS_SIM_SCHEMA}
@@ -156,11 +167,10 @@ HAIR_DYNAMICS_GEOMETRY_KEEPS = frozenset({"hair_dynamics_sim"})
 
 HAIR_DYNAMICS_NOTES = {
     "hair_dynamics_sim": (
-        "hair_dynamics_sim: strand-level XPBD Cosserat-rod hair dynamics & deforming-mesh collision "
-        "(head, body, articulated hand/fingers, props) on Blender 5.3 CURVES grooms — auto-attaches "
-        "barycentric surface UVs + Capture Rest Geometry, splits rigged hands into closed per-digit "
-        "capsule proxies for finger parting, orders Hair Dynamics before non-swimming child strands "
-        "with collider push-out, adds Custom Force wind, and integrates with BAKE_SIMULATION & sim_cache."
+        "hair_dynamics_sim: strand-level XPBD & direct banded O(N) Cosserat-rod hair/fur dynamics "
+        "(BAKE_COSSERAT with 8 keratin fibre presets, bending EI + torsion GJ, hold_groom, and optional "
+        "two-way/one-way coupled Eulerian airflow via airflow={...}) and deforming-mesh collision "
+        "(head, body, articulated hand/fingers, props) on Blender 5.3 CURVES/CURVE/Particle Hair grooms."
     ),
 }
 

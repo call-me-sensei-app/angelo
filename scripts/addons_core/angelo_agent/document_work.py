@@ -9,6 +9,9 @@ Moved out of ``controller`` to keep it within its size exception. No bpy.
 """
 
 
+CHANGED = "Document changed. Start New Chat before issuing scene commands."
+
+
 def save_quietly(controller):
     """Save ``controller`` where a failure must never stop a bind or a load handler: its state stays in RAM, the next
     save writes it, and the chat says so (``save_failed``)."""
@@ -70,6 +73,7 @@ def holds_document_work(controller):
     state = controller.state
     memory = state.get("task_memory") or {}
     return bool(controller.busy or controller.pending or controller._native_preview_cards or state.get("native_id")
+                or isinstance(state.get("session_handoff"), dict)
                 or any(message.get("role") != "system" for message in state.get("messages", ()))
                 or memory.get("verified_results") or memory.get("planned_steps")
                 or (memory.get("brief") or {}).get("objective"))

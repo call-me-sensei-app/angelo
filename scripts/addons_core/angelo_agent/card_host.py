@@ -9,6 +9,7 @@ take pointer presses and wheel on themselves; timers, motionless hover refreshes
 One card is visible at a time; others wait in a priority queue. The not-connected showcase yields beneath the card.
 """
 
+import sys
 import time
 from dataclasses import dataclass, field
 import bpy
@@ -234,10 +235,17 @@ def _end_nudge():
         _nudge = None
 
 
+def _has_active_spotlight(card_kind):
+    vg_mod = sys.modules.get(__package__ + ".learn_viewport_guide")
+    if vg_mod is None:
+        return False
+    return vg_mod.active_control_spotlight(card_kind) is not None
+
+
 def _redraw():
     if _active is None:
         return
-    if _active.card.animated and not bpy.app.timers.is_registered(_animate):
+    if (_active.card.animated or _has_active_spotlight(_active.card.kind)) and not bpy.app.timers.is_registered(_animate):
         bpy.app.timers.register(_animate, first_interval=ANIMATION_STEP)
     for _window, area in live_windows.window_areas(bpy.context.window_manager):
         if area.session_uid == _active.area:
@@ -283,6 +291,13 @@ def _draw():
         canvas_rtl.begin(state.axis or 0)   # Mirrored about itself right to left (card_room); ended in ``finally``.
         try:
             card_draw.draw(_view, state.plan)
+            vg_mod = sys.modules.get(__package__ + ".learn_viewport_guide")
+            if vg_mod is not None:
+                spot = vg_mod.active_control_spotlight(card.kind)
+                if spot is not None:
+                    card_draw.draw_spotlight(_view, state.plan, spot, scale, time.monotonic(), region.width, region.height)
+                    if not bpy.app.timers.is_registered(_animate):
+                        bpy.app.timers.register(_animate, first_interval=ANIMATION_STEP)
             card_tips.draw(_view, state.plan, ui, region.width, region.height)   # An icon-only control's tooltip.
         finally:
             canvas_rtl.end()
@@ -299,7 +314,7 @@ def _animate():
     for _window, area in live_windows.window_areas(bpy.context.window_manager):
         if area.session_uid == _active.area:
             area.tag_redraw()
-    return ANIMATION_STEP if _active.card.animated else None
+    return ANIMATION_STEP if (_active.card.animated or _has_active_spotlight(_active.card.kind)) else None
 
 
 class ANGELO_OT_card_host(Operator):
@@ -460,6 +475,9 @@ class ANGELO_OT_card_host(Operator):
         with card_scene.asking(host.window()):
             if not card_scene.refused(state.card, action, host):   # A scene write in its scene only.
                 card_input.act(state, action, value, host)   # A grant: in its press's C ticket (grant_guard).
+                runner_mod = sys.modules.get(__package__ + ".learn_lessons_runner")
+                if runner_mod is not None and hasattr(runner_mod, "notify_card_action"):
+                    runner_mod.notify_card_action(state.card.kind, action, value)
         if kit.invalidate_popover(state.plan, state.ui, action=action, value=value,
                                   close=lambda a, v: card_input.act(state, a, v, host)):
             state.plan_key = None   # Rebuild layout on next draw only when picker input was invalidated.

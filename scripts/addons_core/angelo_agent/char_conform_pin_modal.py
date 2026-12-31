@@ -126,7 +126,7 @@ def _draw_pin_badges_2d(op, region, rv3d):
             for idx, pin in enumerate(op._pins):
                 tag = _pin_badge_label(pin, idx)
                 tw, th = blf.dimensions(font_id, tag)
-                for key, accent in (("source", tk.TEAL), ("target", tk.AMBER)):
+                for key, accent in (("source", tk.PICTURE_ACCENT), ("target", tk.DARK["AMBER"])):
                     p2d = view3d_utils.location_3d_to_region_2d(region, rv3d, Vector(pin[key]))
                     if p2d is None:
                         continue

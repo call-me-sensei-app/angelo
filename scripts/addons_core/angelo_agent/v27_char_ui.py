@@ -31,6 +31,8 @@ _MSG_NO_RIG = n_("Select an armature or animated object for the Time Editor.")
 _MSG_NO_CLIP = n_("Enter an existing Action name for Clip A first.")
 _MSG_NO_SCENE = n_("No active scene available for this card.")
 _MSG_OK = n_("Updated creature rig / groom / flesh simulation.")
+_MSG_M2H_CURVES = n_("Generated '{name}' ({curves} hair curves).")
+_MSG_M2H_CARDS = n_("Generated '{name}' ({tris} tris, {cards} hair cards).")
 _MSG_TIME_OK = n_("Built Time Editor clip '{action}' ({frames} frames).")
 _MSG_ERR = n_("Could not run character action: {reason}")
 
@@ -154,11 +156,57 @@ class _V27CharSource:
                 if cobj is None:
                     return (False, "warn", rpt_(n_("Select a Hair Curves object first.")), "")
                 abc_path = pal.resolve_project_output_dir(
-                    "Exports/Groom", custom_path=p.get("output_dir", ""),
+                    "Exports/Groom", custom_path="",
                     filename=f"{safe_filename(cobj.name)}.abc",
                 )
-                res = abc_exp.export_groom_abc(cobj, abc_path)
+                cubic = bool(p.get("vol_ue5_cubic", bool(cobj.get("angelo_anyhair_volumetric"))))
+                res = abc_exp.export_groom_abc(cobj, abc_path, cubic_bezier=cubic)
                 return (True, "success", rpt_(n_("Exported UE5 Groom v1.5 ({curves} strands) -> {path}"), curves=res["curves"], path=res["filepath"]), "")
+            if action == "export_groom_xgen":
+                from .studios.anyhair.export_xgen import export_groom_xgen
+                sel = card_ctx.scope_selected(self.scope)
+                active = self.scope.active() if self.scope else bpy.context.active_object
+                cobj = active if (active and active.type == "CURVES") else next((o for o in sel if o.type == "CURVES"), None)
+                if cobj is None:
+                    return (False, "warn", rpt_(n_("Select a Hair Curves object first.")), "")
+                xg_path = pal.resolve_project_output_dir(
+                    "Exports/XGen", custom_path="",
+                    filename=f"{safe_filename(cobj.name)}_xgen.abc",
+                )
+                res = export_groom_xgen(cobj, xg_path, profile=str(p.get("vol_xgen_profile") or "GUIDES"))
+                return (True, "success", rpt_(n_("Exported Maya XGen {profile} ({curves} curves) -> {path}"), profile=res["profile"], curves=res["curves"], path=res["filepath"]), "")
+            if action == "fit_prefab_scalp":
+                from .studios.anyhair.prefab_scalp import fit_prefab_scalp_to_mesh
+                mesh = card_ctx.scope_active_mesh(self.scope)
+                if mesh is None:
+                    return (False, "warn", rpt_(_MSG_NO_SEL), "")
+                fwd_ax = str(p.get("vol_facing_axis") or "-Y")
+                if fwd_ax.upper() == "AUTO":
+                    fwd_ax = "-Y"
+                s_obj, info = fit_prefab_scalp_to_mesh(
+                    ctx.scene, mesh, head_obj=mesh,
+                    preset=str(p.get("vol_prefab_preset") or "AUTO"),
+                    forward_axis=fwd_ax,
+                )
+                # Deterministically select ONLY the active source mesh and newly fitted scalp via the bound view layer.
+                vl = ctx.view_layer
+                for prev in list(card_ctx.scope_selected(self.scope)):
+                    try:
+                        prev.select_set(False, view_layer=vl) if vl is not None else prev.select_set(False)
+                    except TypeError:
+                        prev.select_set(False)
+                    except Exception:
+                        pass
+                try:
+                    s_obj.select_set(True, view_layer=vl) if vl is not None else s_obj.select_set(True)
+                    mesh.select_set(True, view_layer=vl) if vl is not None else mesh.select_set(True)
+                except TypeError:
+                    s_obj.select_set(True)
+                    mesh.select_set(True)
+                if vl is not None:
+                    vl.objects.active = mesh
+                card_ctx.push_undo(iface_(TITLE))
+                return (True, "success", rpt_(n_("Fitted prefab scalp '{name}' ({quads} quads)."), name=s_obj.name, quads=info["quads"]), "")
             if action == "time_editor":
                 arm = _find_armature(self.scope) or card_ctx.scope_active_mesh(self.scope)
                 if arm is None:
@@ -221,14 +269,28 @@ class _V27CharSource:
             elif action == "mesh_to_hair":
                 other_meshes = [o for o in card_ctx.scope_selected(self.scope) if o.type == "MESH" and o != mesh]
                 scalp_ref = other_meshes[0].name if other_meshes else None
-                m2h.apply_mesh_to_hair_groom(ctx, mesh, {
+                vol_mode = str(p.get("vol_groom_mode") or "HEAD_HAIR")
+                if vol_mode == "FACIAL_HAIR":
+                    cards_mode = False
+                use_vol = bool(
+                    p.get("vol_open")
+                    or p.get("vol_configured")
+                    or vol_mode == "FACIAL_HAIR"
+                    or ("vol_groom_preset" in p and p.get("vol_open") is not False)
+                )
+                use_legacy_facial = bool(facial_mode and vol_mode != "FACIAL_HAIR")
+                raw_vc = str(p.get("vol_card_style") or "ANIME_BLADES").upper()
+                vol_card_style = (raw_vc if raw_vc in ("ANIME_BLADES", "REALISTIC_LAYERS") else "ANIME_BLADES") if use_vol else "AUTO"
+                m2h_res = m2h.apply_mesh_to_hair_groom(ctx, mesh, {
                     "kind": "mesh_to_hair_groom", "target": None,
                     "parameters": {
                         "scalp_object": scalp_ref, "collision_object": scalp_ref,
                         "output_mode": "HAIR_CARDS" if cards_mode else "CURVES",
                         "chroma_key_mode": "AUTO", "chroma_key_color": [0.22, 0.92, 0.22, 1.0],
-                        "chroma_key_threshold": 0.36, "strand_count": max(64, strands * 3),
-                        "segments_per_strand": 12, "macro_lock_count": 28,
+                        "chroma_key_threshold": 0.36,
+                        "strand_count": None if use_vol else max(64, strands * 3),
+                        "segments_per_strand": None if use_vol else 12,
+                        "macro_lock_count": None if use_vol else 28,
                         "child_multiplier": child_m, "clump_strength": 0.55,
                         "curl_amplitude": 0.008, "curl_frequency": 2.5, "frizz_strength": 0.005,
                         "strand_radius": 0.0018, "card_width": 0.018, "collision_margin": 0.003,
@@ -237,14 +299,38 @@ class _V27CharSource:
                         "hair_shader": "ANISOTROPIC_CARD" if cards_mode else "PRINCIPLED_HAIR_HUANG",
                         "simulate_dynamics": False, "sim_frames": 8, "wind_strength": 0.35,
                         "keep_isolated_mesh": False, "hide_source_mesh": False,
-                        "enable_facial_hair": facial_mode, "enabled_regions": None,
-                        "facing_axis": "AUTO", "reconstruct_dermis": facial_mode,
+                        "enable_facial_hair": use_legacy_facial, "enabled_regions": None,
+                        "facing_axis": str(p.get("vol_facing_axis") or "AUTO"),
+                        "reconstruct_dermis": use_legacy_facial,
                         "despill_v2": True, "write_ue5_attributes": True,
                         "export_abc_path": None, "export_abc_preset": "ALEMBIC_YUP_CM",
+                        "export_abc_cubic": bool(p.get("vol_ue5_cubic", use_vol)),
                         "export_groups": None, "ue5_scale": 1.0, "ue5_offset_cm": [0.0, 0.0, 0.0],
+                        "solver_backend": "AUTO", "groom_mode": vol_mode,
+                        "groom_preset": str(p.get("vol_groom_preset") or "STANDARD") if (use_vol and vol_mode != "FACIAL_HAIR") else None,
+                        "hair_style_preset": str(p.get("vol_style_preset") or "DEFAULT") if use_vol else "DEFAULT",
+                        "facial_preset": str(p.get("vol_facial_preset") or "SHORT_BEARD"),
+                        "facial_topology_mode": "AUTO",
+                        "parting_mode": str(p.get("vol_parting_mode") or "AUTO") if use_vol else "AUTO",
+                        "flow_precision": "AUTO",
+                        "card_style": vol_card_style if cards_mode else "AUTO",
+                        "card_triangle_budget": 16000, "card_atlas_resolution": 1024,
+                        "under_scalp_root_cap": bool(p.get("vol_root_cap", False)) if use_vol else False,
+                        "export_xgen_path": None,
+                        "xgen_profile": str(p.get("vol_xgen_profile") or "GUIDES"),
+                        "xgen_scale_mode": "SCENE_METERS_TO_CM", "xgen_scale_cm": 100.0,
                         "groom_name": f"{mesh.name[:40]}_Hair", "seed": 19,
                     },
                 })
+                card_ctx.push_undo(iface_(TITLE))
+                mg = (m2h_res or {}).get("mesh_to_hair") or {}
+                out_name = mg.get("groom_name") or mg.get("object") or mg.get("groom_object") or f"{mesh.name[:40]}_Hair"
+                if cards_mode:
+                    tris = int(mg.get("triangle_count") or mg.get("triangles") or 0)
+                    cards = int(mg.get("card_count") or mg.get("cards") or 0)
+                    return (True, "success", rpt_(_MSG_M2H_CARDS, name=out_name, tris=tris, cards=cards), "")
+                curves = int(mg.get("effective_strands") or mg.get("guide_strands") or mg.get("strands") or mg.get("curves") or 0)
+                return (True, "success", rpt_(_MSG_M2H_CURVES, name=out_name, curves=curves), "")
             elif action == "neural_train":
                 nd.apply_neural_deformer_ops(ctx, mesh, {
                     "kind": "neural_deformer_ops", "target": None,
@@ -276,7 +362,7 @@ class _V27CharSource:
                         "slide_strength": 0.55, "vertex_group": None, "bake_shape_key": True,
                     },
                 })
-        except RefusalError as exc:
+        except (RefusalError, ValueError) as exc:
             return (False, "warn", rpt_(_MSG_ERR, reason=str(exc)), "")
         card_ctx.push_undo(iface_(TITLE))
         return (True, "success", rpt_(_MSG_OK), "")

@@ -188,3 +188,41 @@ def build_hair_curve(context, params, spine, scales):
     spline.use_endpoint_u = True
     spline.order_u = min(3, len(spine))
     return curve
+
+
+def build_smooth_rim_facing(tree, x, y, by_id):
+    """Build Cycles smooth-rim Facing/Normal sockets reading CORNER ``angelo_smooth_normal`` with fallback."""
+    geom = tree.nodes.new('ShaderNodeNewGeometry')
+    geom.location = (x - 860, y - 40)
+    attr = tree.nodes.new('ShaderNodeAttribute')
+    attr.name = attr.label = 'CyclesSmoothRimAttr'
+    attr.attribute_name = 'angelo_smooth_normal'
+    attr.location = (x - 860, y + 120)
+    vt = tree.nodes.new('ShaderNodeVectorTransform')
+    vt.vector_type, vt.convert_from, vt.convert_to = 'NORMAL', 'OBJECT', 'WORLD'
+    vt.location = (x - 680, y + 120)
+    tree.links.new(attr.outputs['Vector'], vt.inputs['Vector'])
+    al = tree.nodes.new('ShaderNodeVectorMath')
+    al.operation, al.location = 'LENGTH', (x - 680, y + 260)
+    tree.links.new(attr.outputs['Vector'], al.inputs[0])
+    has_attr = tree.nodes.new('ShaderNodeMath')
+    has_attr.operation, has_attr.location = 'GREATER_THAN', (x - 520, y + 260)
+    has_attr.inputs[1].default_value = 0.01
+    tree.links.new(al.outputs['Value'], has_attr.inputs[0])
+    n_mix = tree.nodes.new('ShaderNodeMix')
+    n_mix.data_type, n_mix.clamp_factor, n_mix.location = 'VECTOR', True, (x - 500, y + 80)
+    tree.links.new(has_attr.outputs['Value'], by_id(n_mix.inputs, 'Factor_Float'))
+    tree.links.new(geom.outputs['Normal'], by_id(n_mix.inputs, 'A_Vector'))
+    tree.links.new(vt.outputs['Vector'], by_id(n_mix.inputs, 'B_Vector'))
+    eff_n = tree.nodes.new('ShaderNodeVectorMath')
+    eff_n.operation, eff_n.location = 'NORMALIZE', (x - 340, y + 80)
+    tree.links.new(by_id(n_mix.outputs, 'Result_Vector'), eff_n.inputs[0])
+    ndv = tree.nodes.new('ShaderNodeVectorMath')
+    ndv.operation, ndv.location = 'DOT_PRODUCT', (x - 340, y - 60)
+    tree.links.new(eff_n.outputs['Vector'], ndv.inputs[0])
+    tree.links.new(geom.outputs['Incoming'], ndv.inputs[1])
+    fres = tree.nodes.new('ShaderNodeMath')
+    fres.operation, fres.use_clamp, fres.location = 'SUBTRACT', True, (x - 200, y - 60)
+    fres.inputs[0].default_value = 1.0
+    tree.links.new(ndv.outputs['Value'], fres.inputs[1])
+    return geom, fres.outputs['Value'], eff_n.outputs['Vector']

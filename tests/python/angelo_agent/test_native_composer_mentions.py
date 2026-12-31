@@ -155,6 +155,7 @@ class PickerTests(unittest.TestCase):
         ui.refresh(self.state, self.line, self.controller, items=self.ITEMS)
         self.assertTrue(ui.pick(self.state, self.line, self.controller, 0, self.insert))
         self.assertEqual(self.line.body, "Paint @Cube ")
+        self.assertTrue(self.state.get("focus_request"), "clicking a mention keeps focus and caret in the composer")
         self.assertFalse(ui.pick(self.state, self.line, self.controller, 0, self.insert), "Nothing open: nothing picked")
 
 

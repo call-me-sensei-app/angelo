@@ -345,6 +345,8 @@ SNAPSHOT_SETTINGS = n_("Snapshot settings…")
 SNAPSHOT_SETTINGS_WHY = n_("Choose when snapshots are taken and how much disk space they may use")
 SNAPSHOT_REVIEW = n_("Remove old snapshots…")
 SNAPSHOT_REVIEW_WHY = n_("See which snapshots your limits would remove; nothing goes until you confirm")
+CONTINUE_NEW_CHAT = n_("Continue in new chat")
+CONTINUE_NEW_CHAT_WHY = n_("Start a fresh chat on the open file carrying a summary of this chat")
 CONNECTED_APPS = ("claude_code", "codex")   # The apps Angelo sets up itself (external_ui.OFFERED).
 _registry_seen = {}   # The apps' states (``_app_states``), kept between draws.
 _INSTALL_CHECK = 2.0
@@ -449,6 +451,8 @@ def _apps_settings_rows(chosen, fit_target, platform=None, states=None):
                      glyph="snapshot_settings", operator="angelo.checkpoint_settings"))
     rows.append(leaf("apps_settings", "snapshot_review", SNAPSHOT_REVIEW, SNAPSHOT_REVIEW_WHY, glyph="snapshot_review",
                      operator="angelo.checkpoint_retention", opens=("dialog", "done")))   # Nothing to remove: done.
+    rows.append(leaf("apps_settings", "inherit_chat", CONTINUE_NEW_CHAT, CONTINUE_NEW_CHAT_WHY, glyph="inherit_chat",
+                     operator="angelo.inherit_chat", opens="done"))
     return rows
 
 

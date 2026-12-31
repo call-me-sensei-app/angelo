@@ -162,7 +162,8 @@ def draw():
         from . import canvas_rtl
         canvas_rtl.begin(region.width)   # The panel reads from the right in a right-to-left language (start side).
         try:
-            _draw(window, area, region, tiles, canvas_rtl.axis())
+            with tk.themed():
+                _draw(window, area, region, tiles, canvas_rtl.axis())
         finally:   # Layout decides whether this window shows tiles or only the cramped button.
             canvas_rtl.end()
             rail_redraw.note_drawn(window.session_uid, version, tiles, area.session_uid)

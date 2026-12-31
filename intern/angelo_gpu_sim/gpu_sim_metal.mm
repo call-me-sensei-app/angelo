@@ -124,6 +124,9 @@ struct MetalSimState {
   id<MTLComputePipelineState> pso_whitewater = nil;
   id<MTLComputePipelineState> pso_pbr_tiles = nil;
   id<MTLComputePipelineState> pso_pbr_normals = nil;
+  id<MTLComputePipelineState> pso_snow_press = nil;
+  id<MTLComputePipelineState> pso_snow_slump = nil;
+  id<MTLComputePipelineState> pso_snow_refill = nil;
   bool ready = false;
   std::mutex mtx;
 
@@ -216,6 +219,9 @@ static MetalSimState &get_state()
       st.pso_whitewater = mk("k_whitewater_eval");
       st.pso_pbr_tiles = mk("k_pbr_dirty_tiles");
       st.pso_pbr_normals = mk("k_pbr_dirty_normals");
+      st.pso_snow_press = mk("k_snow_tracks_press");
+      st.pso_snow_slump = mk("k_snow_tracks_slump");
+      st.pso_snow_refill = mk("k_snow_tracks_refill");
 
       st.ready = (st.pso_smoke_inject && st.pso_smoke_curl && st.pso_smoke_vort &&
                   st.pso_smoke_div && st.pso_smoke_jacobi && st.pso_smoke_grad &&
@@ -1999,6 +2005,143 @@ int32_t angelo_gpu_sim_metal_pbr_dirty_tiles(const AngeloPbrDirtyTilesDesc *d,
           size_t off = size_t(y) * size_t(res) + size_t(nx0);
           std::memcpy(inout_normal_rgb + off * 3, rn + off * 3, size_t(nx1 - nx0) * 3 * sizeof(float));
         }
+      }
+    }
+    return ANGELO_GPUSIM_BACKEND_METAL;
+  }
+}
+
+int32_t angelo_gpu_sim_metal_snow_tracks(const AngeloSnowTracksDesc *d,
+                                         const int32_t *dirty_tiles,
+                                         const AngeloSnowStamp *stamps,
+                                         const float *base_height,
+                                         float *inout_state_rgba)
+{
+  if (!d || !inout_state_rgba || d->res < 16 || d->res > 4096) return -1;
+  auto &st = get_state();
+  if (!st.ready || !st.pso_snow_press || !st.pso_snow_slump || !st.pso_snow_refill) return -10;
+  std::lock_guard<std::mutex> lk(st.mtx);
+  @autoreleasepool {
+    const int32_t res = d->res;
+    const int32_t ts = std::max(8, std::min(128, d->tile_size > 0 ? d->tile_size : 32));
+    const int32_t grid_tiles = (res + ts - 1) / ts;
+    std::vector<int32_t> valid_dt;
+    if (dirty_tiles && d->num_dirty_tiles > 0) {
+      std::vector<uint8_t> seen(size_t(grid_tiles) * size_t(grid_tiles), 0u);
+      for (int32_t i = 0; i < d->num_dirty_tiles; ++i) {
+        int32_t tx = dirty_tiles[i * 2 + 0], ty = dirty_tiles[i * 2 + 1];
+        if (tx < 0 || ty < 0 || tx >= grid_tiles || ty >= grid_tiles) continue;
+        size_t k = size_t(ty) * size_t(grid_tiles) + size_t(tx);
+        if (!seen[k]) { seen[k] = 1u; valid_dt.push_back(tx); valid_dt.push_back(ty); }
+      }
+    }
+    else {
+      for (int32_t ty = 0; ty < grid_tiles; ++ty)
+        for (int32_t tx = 0; tx < grid_tiles; ++tx) { valid_dt.push_back(tx); valid_dt.push_back(ty); }
+    }
+    const int32_t n_tiles = int32_t(valid_dt.size() / 2u);
+    if (n_tiles < 1) return ANGELO_GPUSIM_BACKEND_METAL;
+
+    if (d->num_stamps > 256) return -2;
+    const int32_t n_stamps = (stamps && d->num_stamps > 0) ? d->num_stamps : 0;
+    const int32_t slump_steps = std::max(0, std::min(8, d->slump_steps));
+    const float refill = std::max(0.0f, std::min(1.0f, d->refill_amount));
+    const size_t n_px = size_t(res) * size_t(res);
+    const size_t st_bytes = n_px * 4u * sizeof(float);
+    const size_t dt_bytes = size_t(n_tiles) * 2u * sizeof(int32_t);
+    const size_t stamp_bytes = std::max<size_t>(sizeof(AngeloSnowStamp), size_t(n_stamps) * sizeof(AngeloSnowStamp));
+    const size_t bh_bytes = base_height ? (n_px * sizeof(float)) : 16u;
+
+    ScopedPoolBuf b_dt(st, dt_bytes), b_stamps(st, stamp_bytes), b_base(st, bh_bytes);
+    ScopedPoolBuf b_a(st, st_bytes), b_b(st, st_bytes);
+    if (!b_dt.buf || !b_stamps.buf || !b_base.buf || !b_a.buf || !b_b.buf) return -12;
+
+    std::memcpy([b_dt.buf contents], valid_dt.data(), dt_bytes);
+    if (n_stamps > 0) std::memcpy([b_stamps.buf contents], stamps, size_t(n_stamps) * sizeof(AngeloSnowStamp));
+    if (base_height) std::memcpy([b_base.buf contents], base_height, n_px * sizeof(float));
+    std::memcpy([b_a.buf contents], inout_state_rgba, st_bytes);
+    std::memcpy([b_b.buf contents], inout_state_rgba, st_bytes);
+
+    float wx = d->wind_xy[0], wy = d->wind_xy[1];
+    float wl = std::sqrt(wx * wx + wy * wy);
+    if (wl < 1e-5f) { wx = 0.93f; wy = 0.37f; wl = 1.0f; }
+    struct SnowTP {
+      int32_t res, tile_size, num_tiles, num_stamps, has_base;
+      float center_x, center_y, area_size, wind_x, wind_y, refill, wetness, repose_scale;
+    } P{res, ts, n_tiles, n_stamps, base_height ? 1 : 0,
+        d->area_center_xy[0], d->area_center_xy[1], std::max(0.1f, d->area_size_m),
+        wx / wl, wy / wl, refill, std::max(0.0f, std::min(1.0f, d->snow_wetness)),
+        std::max(0.4f, std::min(2.5f, d->repose_scale > 0.0f ? d->repose_scale : 1.0f))};
+
+    id<MTLCommandBuffer> cmd = [st.queue commandBuffer];
+    id<MTLComputeCommandEncoder> enc = cmd ? [cmd computeCommandEncoder] : nil;
+    if (!enc) return -13;
+    id<MTLBuffer> cur = b_a.buf, nxt = b_b.buf;
+    const MTLSize grid = MTLSizeMake(uint32_t(ts), uint32_t(ts), uint32_t(n_tiles));
+    const uint32_t max_tg = std::min<uint32_t>(
+        256u,
+        uint32_t(std::min({[st.pso_snow_press maxTotalThreadsPerThreadgroup],
+                           [st.pso_snow_slump maxTotalThreadsPerThreadgroup],
+                           [st.pso_snow_refill maxTotalThreadsPerThreadgroup]})));
+    uint32_t tg_side = std::min<uint32_t>(16u, uint32_t(ts));
+    while (tg_side > 1u && tg_side * tg_side > max_tg) {
+      tg_side >>= 1u;
+    }
+    const MTLSize tpg = MTLSizeMake(tg_side, tg_side, 1u);
+
+    if (n_stamps > 0) {
+      [enc setComputePipelineState:st.pso_snow_press];
+      [enc setBuffer:b_dt.buf offset:0 atIndex:0];
+      [enc setBuffer:b_stamps.buf offset:0 atIndex:1];
+      [enc setBuffer:b_base.buf offset:0 atIndex:2];
+      [enc setBuffer:cur offset:0 atIndex:3];
+      [enc setBytes:&P length:sizeof(P) atIndex:4];
+      [enc dispatchThreads:grid threadsPerThreadgroup:tpg];
+      if (slump_steps > 0 || refill > 1e-6f) {
+        /* Sync untouched halo texels by starting nxt from updated cur only when sparse. */
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if ([cmd status] != MTLCommandBufferStatusCompleted) return -14;
+        std::memcpy([nxt contents], [cur contents], st_bytes);
+        cmd = [st.queue commandBuffer];
+        enc = cmd ? [cmd computeCommandEncoder] : nil;
+        if (!enc) return -13;
+      }
+    }
+    for (int32_t s = 0; s < slump_steps; ++s) {
+      [enc setComputePipelineState:st.pso_snow_slump];
+      [enc setBuffer:b_dt.buf offset:0 atIndex:0];
+      [enc setBuffer:b_base.buf offset:0 atIndex:1];
+      [enc setBuffer:cur offset:0 atIndex:2];
+      [enc setBuffer:nxt offset:0 atIndex:3];
+      [enc setBytes:&P length:sizeof(P) atIndex:4];
+      [enc dispatchThreads:grid threadsPerThreadgroup:tpg];
+      std::swap(cur, nxt);
+    }
+    if (refill > 1e-6f) {
+      [enc setComputePipelineState:st.pso_snow_refill];
+      [enc setBuffer:b_dt.buf offset:0 atIndex:0];
+      [enc setBuffer:cur offset:0 atIndex:1];
+      [enc setBuffer:nxt offset:0 atIndex:2];
+      [enc setBytes:&P length:sizeof(P) atIndex:3];
+      [enc dispatchThreads:grid threadsPerThreadgroup:tpg];
+      std::swap(cur, nxt);
+    }
+    [enc endEncoding];
+    [cmd commit];
+    [cmd waitUntilCompleted];
+    if ([cmd status] != MTLCommandBufferStatusCompleted) return -14;
+
+    const float *src = static_cast<const float *>([cur contents]);
+    for (int32_t ti = 0; ti < n_tiles; ++ti) {
+      int32_t x0 = std::max(0, valid_dt[ti * 2 + 0] * ts);
+      int32_t y0 = std::max(0, valid_dt[ti * 2 + 1] * ts);
+      int32_t x1 = std::min(res, x0 + ts);
+      int32_t y1 = std::min(res, y0 + ts);
+      for (int32_t y = y0; y < y1; ++y) {
+        size_t off = (size_t(y) * size_t(res) + size_t(x0)) * 4u;
+        std::memcpy(inout_state_rgba + off, src + off, size_t(x1 - x0) * 4u * sizeof(float));
       }
     }
     return ANGELO_GPUSIM_BACKEND_METAL;

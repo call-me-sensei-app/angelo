@@ -18,6 +18,13 @@ from .decay_nodes import build_shell_decay_group
 from .masks_nodes import build_weathering_masks_group, verify_masks_tree_topology_safe
 from .presets import PRESET_SPECS, resolve_preset_knobs
 from .props import ensure_registered as ensure_weathering_props
+from .scratches_shader import (
+    SCRATCH_META_PROP,
+    SCRATCH_SPLICE_PROP,
+    apply_scratches_to_object,
+    inspect_object_scratches,
+    remove_scratches_from_object,
+)
 from .shader_group import _find_principled, remove_weathering_shader, splice_weathering_shader
 from .spec import (
     DECAY_MODIFIER_NAME,
@@ -1258,6 +1265,13 @@ def apply_weathering_ops(context, operation):
                 k: round(float(getattr(w, k, 0.0)), 4)
                 for k in ("strength", "rust", "moss", "grime", "damp", "peel", "dust", "erosion")
             }
+            sc_rep = inspect_object_scratches(t, context=context)
+            for sw in sc_rep.get("warnings") or ():
+                if sw not in warnings:
+                    warnings.append(sw)
+            for sf in sc_rep.get("recommended_fixes") or ():
+                if isinstance(sf, dict) and sf not in fixes:
+                    fixes.append(sf)
             reports.append({
                 "object": t.name,
                 "diagonal_m": round(diag, 4),
@@ -1268,6 +1282,7 @@ def apply_weathering_ops(context, operation):
                 "strength": knob_state["strength"],
                 "preset": w.preset,
                 "knobs": knob_state,
+                "scratches": sc_rep,
                 "ground_object": meta.get("ground_object"),
                 "contact_objects": list(meta.get("contact_objects") or ()),
                 "topology_locked": {"locked": locked, "reason": lock_reason},
@@ -1335,15 +1350,30 @@ def apply_weathering_ops(context, operation):
         )
 
     if op == "APPLY_SHADER":
-        pre_err = _prevalidate_shader_targets(targets)
-        if pre_err is not None:
-            code, msg = pre_err
-            return _weather_error(code, msg)
+        scratches_param = p.get("scratches")
+        _AGING_EXPLICIT_KEYS = (
+            "preset", "strength", "rust", "moss", "grime", "damp", "peel", "dust", "snow", "frost", "erosion",
+        )
+        has_explicit_aging = any(p.get(k) is not None for k in _AGING_EXPLICIT_KEYS)
+        scratches_only = scratches_param is not None and not has_explicit_aging
+
+        if not scratches_only:
+            pre_err = _prevalidate_shader_targets(targets)
+            if pre_err is not None:
+                code, msg = pre_err
+                return _weather_error(code, msg)
         if dry_run:
             mats = sorted({sl.material.name for t in targets for sl in t.material_slots if sl.material})
             return make_measured_receipt(
                 "weathering_ops", op,
-                measured={"dry_run": True, "targets": [t.name for t in targets], "materials": mats, "knobs": knobs},
+                measured={
+                    "dry_run": True,
+                    "targets": [t.name for t in targets],
+                    "materials": mats,
+                    "scratches_only": scratches_only,
+                    "scratches": scratches_param,
+                    **({} if scratches_only else {"knobs": knobs}),
+                },
                 scene_changed=False, undo_steps=0,
                 elapsed_ms=(time.perf_counter() - t0) * 1000.0,
             )
@@ -1351,14 +1381,44 @@ def apply_weathering_ops(context, operation):
         single_user = bool(p.get("single_user_materials", False))
         enable_alpha = float(knobs.get("erosion", 0.0)) > 1e-4
         for t in targets:
-            res, err = _apply_shader_to_object(t, knobs, preset_name, single_user=single_user, enable_alpha=enable_alpha)
-            if err:
-                code = err.split(":", 1)[0]
-                return _weather_error(code, err)
-            results.append(res)
+            row = {"object": t.name}
+            if not scratches_only:
+                res, err = _apply_shader_to_object(t, knobs, preset_name, single_user=single_user, enable_alpha=enable_alpha)
+                if err:
+                    code = err.split(":", 1)[0]
+                    return _weather_error(code, err)
+                row.update(res)
+            if scratches_param is not None:
+                sc_res, sc_err = apply_scratches_to_object(t, scratches_param, single_user=single_user, context=context)
+                if sc_err:
+                    code = sc_err.split(":", 1)[0].strip()
+                    sug = None
+                    if code == "WT_COAT_ANISOTROPY_UNSUPPORTED":
+                        sug = {
+                            "kind": "weathering_ops",
+                            "parameters": {
+                                **p,
+                                "scratches": {**scratches_param, "surface": "BASE"},
+                            },
+                        }
+                    elif code == "WT_SHARED_MATERIAL_CONFLICT":
+                        sug = {"kind": "weathering_ops", "parameters": {**p, "single_user_materials": True}}
+                    return _weather_error(code, sc_err, field="scratches", suggested_call=sug)
+                row["scratches"] = sc_res["scratches"]
+                row["scratch_materials"] = sc_res["materials"]
+                if scratches_only:
+                    row["materials"] = sc_res["materials"]
+                    row["warnings"] = sc_res["warnings"]
+                    row["recommended_fixes"] = sc_res["recommended_fixes"]
+            results.append(row)
         return make_measured_receipt(
             "weathering_ops", op,
-            measured={"targets": results, "preset": preset_name, "count": len(results)},
+            measured={
+                "targets": results,
+                "preset": (scratches_param.get("preset") if scratches_only and isinstance(scratches_param, dict) else preset_name),
+                "scratches_only": scratches_only,
+                "count": len(results),
+            },
             elapsed_ms=(time.perf_counter() - t0) * 1000.0,
         )
 
@@ -1493,16 +1553,26 @@ def apply_weathering_ops(context, operation):
         )
 
     if op == "REMOVE":
+        effect = str(p.get("effect") or "ALL").upper()
         if dry_run:
             return make_measured_receipt(
                 "weathering_ops", op,
-                measured={"dry_run": True, "targets": [t.name for t in targets]},
+                measured={"dry_run": True, "effect": effect, "targets": [t.name for t in targets]},
                 scene_changed=False, undo_steps=0,
             )
-        removed = [_remove_weathering_from_object(t) for t in targets]
+        removed = []
+        for t in targets:
+            entry = {"object": t.name, "effect": effect}
+            if effect in {"ALL", "SCRATCHES"}:
+                sc_rem = remove_scratches_from_object(t)
+                entry["unspliced_scratch_materials"] = sc_rem["unspliced_scratch_materials"]
+            if effect in {"ALL", "AGING"}:
+                ag_rem = _remove_weathering_from_object(t)
+                entry.update(ag_rem)
+            removed.append(entry)
         return make_measured_receipt(
             "weathering_ops", op,
-            measured={"removed": removed, "count": len(removed)},
+            measured={"removed": removed, "effect": effect, "count": len(removed)},
             elapsed_ms=(time.perf_counter() - t0) * 1000.0,
         )
 
@@ -1570,6 +1640,11 @@ def apply_weathering_ops(context, operation):
                 sr, err = _apply_shader_to_object(t, knobs, preset_name, single_user=single_user, enable_alpha=eros_val > 1e-4)
                 if err:
                     raise ValueError(err)
+                if p.get("scratches") is not None:
+                    sc_res, sc_err = apply_scratches_to_object(t, p["scratches"], single_user=single_user, context=context)
+                    if sc_err:
+                        raise ValueError(sc_err)
+                    sr["scratches"] = sc_res["scratches"]
                 shader_res.append(sr)
 
             bpy.context.view_layer.update()

@@ -14,14 +14,16 @@ MAX_MAX_RATIO = 0.999
 MAX_DROP_CAP = 0.35
 MAX_ANTIPOP_FRAMES = 20000
 
-OPERATIONS = ("APPLY", "INSPECT")
+OPERATIONS = ("APPLY", "INSPECT", "LIVE_SOFT_IK_SET", "LIVE_SOFT_IK_REMOVE", "LIVE_SOFT_IK_INSPECT")
 LEG_SCOPES = ("BOTH", "LEFT", "RIGHT")
+LIMB_SCOPES = ("LEGS", "ARMS", "ALL")
 SOLVE_MODES = ("AUTO", "PELVIS_3D", "SOFT_IK_EFFECTOR")
 CONTACT_MODES = ("AUTO", "GROUNDED", "ALL_FRAMES")
 OUTPUT_MODES = ("BASE", "OFFSET_LAYER")
 KEY_MODES = ("DENSE", "KEYFRAMES_ONLY", "CURRENT_FRAME")
 DEFAULT_ANTIPOP_LAYER = "Leg Anti-Pop"
 ANTIPOP_OWNER_TAG = "antipop"
+DEFAULT_JITTER_DAMP = 0.0
 
 RAMP_SECONDS = 0.16
 PIN_RAMP_SECONDS = 0.22
@@ -340,3 +342,159 @@ def detect_knee_pops(
         "flip_frame_numbers": flip_sorted[:cap],
         "per_leg": per_leg,
     }
+
+
+def classify_ik_fk_frame(switch_influences, *, ik_thresh=0.999, fk_thresh=0.001):
+    """Classify one frame's IK/FK switch state from evaluated switch constraint influences.
+
+    Returns ``'IK'`` (all >= ik_thresh), ``'FK'`` (all <= fk_thresh), or ``'BLEND'``.
+    """
+    vals = [float(v) for v in (switch_influences or ())]
+    if not vals:
+        return "FK"
+    if all(v >= ik_thresh for v in vals):
+        return "IK"
+    if all(v <= fk_thresh for v in vals):
+        return "FK"
+    return "BLEND"
+
+
+def segment_ik_fk_states(states, frames):
+    """Group per-frame mode labels (``'IK'|'FK'|'BLEND'``) into contiguous span dicts."""
+    n = min(len(states), len(frames))
+    if n == 0:
+        return []
+    spans = []
+    cur_mode = str(states[0])
+    start = 0
+    for i in range(1, n):
+        m = str(states[i])
+        if m != cur_mode:
+            spans.append({
+                "mode": cur_mode,
+                "start_idx": start,
+                "end_idx": i - 1,
+                "frame_start": int(frames[start]),
+                "frame_end": int(frames[i - 1]),
+            })
+            cur_mode = m
+            start = i
+    spans.append({
+        "mode": cur_mode,
+        "start_idx": start,
+        "end_idx": n - 1,
+        "frame_start": int(frames[start]),
+        "frame_end": int(frames[n - 1]),
+    })
+    return spans
+
+
+def ratio_from_bend_angle_rad(bend_rad, upper_len, lower_len):
+    """Inverse of ``knee_bend_angle_rad``: convert flexion angle (0=straight, pi=folded) back to reach ratio."""
+    l1, l2 = max(float(upper_len), 1e-9), max(float(lower_len), 1e-9)
+    d2 = max(0.0, l1 * l1 + l2 * l2 + 2.0 * l1 * l2 * math.cos(max(0.0, min(math.pi, float(bend_rad)))))
+    return math.sqrt(d2) / (l1 + l2)
+
+
+def compute_jitter_damped_ratios(
+    raw_ratios,
+    upper_lens,
+    lower_lens,
+    jitter_damp=DEFAULT_JITTER_DAMP,
+    *,
+    protected_mask=None,
+    ext_onset=0.88,
+):
+    """Gated 5-sample symmetric flexion residual filter for near-straight knee/elbow micro-jitter.
+
+    Requires local oscillatory curvature evidence (sign reversal in adjacent second differences)
+    so intentional crisp single-beat hits pass through untouched. Never requests extension above
+    ``min(raw_ratio, 0.999)`` or below geometric feasibility.
+    """
+    n = len(raw_ratios)
+    damp = max(0.0, min(1.0, float(jitter_damp or 0.0)))
+    if n < 5 or damp <= 1e-6:
+        return [float(r) for r in raw_ratios]
+
+    thetas = []
+    for i in range(n):
+        l1 = max(float(upper_lens[i]), 1e-9)
+        l2 = max(float(lower_lens[i]), 1e-9)
+        d = min(0.999999, max(0.0, float(raw_ratios[i]))) * (l1 + l2)
+        thetas.append(knee_bend_angle_rad(d, l1, l2))
+
+    # First differences d_k = theta_{k+1} - theta_k and second differences a_t = theta_{t-1} - 2*theta_t + theta_{t+1}
+    d1 = [thetas[i + 1] - thetas[i] for i in range(n - 1)]
+    acc = [0.0] * n
+    for i in range(1, n - 1):
+        acc[i] = thetas[i - 1] - 2.0 * thetas[i] + thetas[i + 1]
+
+    abs_acc = sorted(abs(acc[i]) for i in range(1, n - 1))
+    mad = abs_acc[len(abs_acc) // 2] if abs_acc else 0.0
+    osc_scale = max(math.radians(0.8), 2.0 * mad)
+    min_step = math.radians(0.15)
+
+    out = [float(r) for r in raw_ratios]
+    prot = protected_mask if (protected_mask is not None and len(protected_mask) == n) else [False] * n
+    for i in range(2, n - 2):
+        # Strictly stay inside homogeneous unprotected spans (never cross switch/BLEND boundaries).
+        if prot[i - 2] or prot[i - 1] or prot[i] or prot[i + 1] or prot[i + 2]:
+            continue
+        r_i = float(raw_ratios[i])
+        if r_i < ext_onset:
+            continue
+        w_ext = _smoothstep((r_i - ext_onset) / max(0.06, 1.0 - ext_onset))
+        # Require repeated alternating velocity sign reversals (true chatter, never a single crisp hit).
+        local_turn = (d1[i - 1] * d1[i] < 0.0) and abs(d1[i - 1]) > min_step and abs(d1[i]) > min_step
+        repeated_osc = (
+            (d1[i - 2] * d1[i - 1] < 0.0 and abs(d1[i - 2]) > min_step)
+            or (d1[i] * d1[i + 1] < 0.0 and abs(d1[i + 1]) > min_step)
+        )
+        if not (local_turn and repeated_osc):
+            continue
+        w_osc = _smoothstep(abs(acc[i]) / osc_scale)
+        if w_ext * w_osc <= 1e-5:
+            continue
+        theta_bar = (
+            thetas[i - 2] + 4.0 * thetas[i - 1] + 6.0 * thetas[i] + 4.0 * thetas[i + 1] + thetas[i + 2]
+        ) / 16.0
+        d_theta = damp * w_ext * w_osc * (theta_bar - thetas[i])
+        # Only increase bend slightly (or smooth micro-chatter) without exceeding raw straight limit.
+        theta_new = max(0.0, min(math.pi - 1e-4, thetas[i] + d_theta))
+        r_new = ratio_from_bend_angle_rad(theta_new, upper_lens[i], lower_lens[i])
+        out[i] = min(r_i, r_new)
+    return out
+
+
+def smooth_bend_plane_vectors(axes, hints, jitter_damp=DEFAULT_JITTER_DAMP, *, protected_mask=None):
+    """Parallel-transport bend-plane directions perpendicular to limb axis and damp high-frequency wobble."""
+    n = min(len(axes), len(hints))
+    damp = max(0.0, min(1.0, float(jitter_damp or 0.0)))
+    if n < 5 or damp <= 1e-6:
+        return [tuple(h) for h in hints[:n]]
+
+    def _proj_perp(vec, axis):
+        ax = _unit(axis, (0.0, 0.0, -1.0))
+        p = _sub(vec, _mul(ax, _dot(vec, ax)))
+        return _unit(p, vec)
+
+    # Project all hints onto their local perpendicular planes first.
+    perp = [_proj_perp(hints[i], axes[i]) for i in range(n)]
+    prot = protected_mask if (protected_mask is not None and len(protected_mask) == n) else [False] * n
+    out = list(perp)
+    for i in range(2, n - 2):
+        if prot[i - 2] or prot[i - 1] or prot[i] or prot[i + 1] or prot[i + 2]:
+            continue
+        ax = _unit(axes[i], (0.0, 0.0, -1.0))
+        # Transport neighbors into frame i's perpendicular plane.
+        w_sum = (0.0, 0.0, 0.0)
+        for off, wt in ((-2, 1.0), (-1, 4.0), (0, 6.0), (1, 4.0), (2, 1.0)):
+            v_t = _proj_perp(perp[i + off], ax)
+            if _dot(v_t, perp[i]) < 0.0:
+                v_t = _mul(v_t, -1.0)
+            w_sum = _add(w_sum, _mul(v_t, wt))
+        if _norm(w_sum) > 1e-6:
+            avg = _unit(w_sum, perp[i])
+            blended = _add(_mul(perp[i], 1.0 - damp), _mul(avg, damp))
+            out[i] = _proj_perp(blended, ax)
+    return out

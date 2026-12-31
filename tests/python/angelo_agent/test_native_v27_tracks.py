@@ -70,7 +70,10 @@ class V27HostTests(unittest.TestCase):
         })
         self.assertTrue(op_mp["parameters"]["enable_tearing"])
         with self.assertRaises(ValueError):
-            validate_operation({"kind": "multiphysics_coupled_sim", "target": SCENE, "parameters": {"frames": 8}})
+            validate_operation({
+                "kind": "multiphysics_coupled_sim", "target": SCENE,
+                "parameters": {"frames": 8, "airflow": {"enabled": False}},
+            })
 
         validate_operation({
             "kind": "material_fracture_sim", "target": MESH,

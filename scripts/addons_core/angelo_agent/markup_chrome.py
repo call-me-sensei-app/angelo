@@ -217,6 +217,8 @@ def draw(plan, session, s, ui, now, notice=None, busy=False, card=None):
         width = min(chat_view.measure(text, size) + 24 * s, plan["bar_rect"][2] + 240 * s)
         x = plan["bar_rect"][0] + plan["bar_rect"][2] / 2.0 - width / 2.0
         y = plan["bar_rect"][1] + plan["bar_rect"][3] + 44 * s
+        if error:
+            chat_view.shape(x, y, width, 28 * s, tk.CARD, tk.RADIUS_CHIP * s)
         chat_view.shape(x, y, width, 28 * s, tk.CORAL_SOFT if error else tk.TIP_FILL, tk.RADIUS_CHIP * s)
         ui["chips"].append((x, y, width, 28 * s))
         ui["notice_chip"] = (x, y, width, 28 * s)   # A click on it dismisses the notice (markup_overlay).
@@ -251,8 +253,7 @@ def draw(plan, session, s, ui, now, notice=None, busy=False, card=None):
         chat_view.shape(x + 2 * s, y + 2 * s, w - 4 * s, h - 4 * s, tk.TEAL if ready else tk.DISABLED_FILL, (h - 4 * s) / 2)
         glyph("send", x, y, w, h, tk.INK if ready else tk.DISABLED_TEXT, s)
     x, y, w, h = plan["close"]
-    if ui.get("hover") == ("close", None):
-        chat_view.shape(x, y, w, h, tk.CONTROL_HOVER, h / 2)
+    chat_view.shape(x, y, w, h, tk.HIGHLIGHT if ui.get("hover") == ("close", None) else tk.MENU, h / 2)
     glyph("close", x, y, w, h, tk.TEXT, s)
     if card and plan.get("card"):
         _card(plan, card, s, ui)
@@ -266,7 +267,7 @@ def _card(plan, card, s, ui):
     _title, _lines, run = card
     text = plan["card_text"]
     x, y, w, h = plan["card"]
-    chat_view.shape(0, 0, x * 2 + w, y * 2 + h, tk.VEIL)
+    chat_view.shape(0, 0, x * 2 + w, y * 2 + h, tk.SCRIM)
     chat_view.shape(x, y, w, h, tk.MENU, tk.RADIUS_CARD * s)
     top = y + h - ml.EDGE * s
     for index, row in enumerate(text["title"]):

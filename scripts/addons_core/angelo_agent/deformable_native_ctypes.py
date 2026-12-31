@@ -171,6 +171,15 @@ def find_native_library():
         exe_dir.parent / "Resources" / "lib" / fname, exe_dir.parent / "lib" / fname,
         exe_dir.parent / "blender.shared" / fname,
     ])
+    if len(exe_dir.parents) >= 3:
+        # Bundled Python lives at <Resources>/5.3/python/bin/python3.x (macOS/Linux) or <root>/5.3/python/python.exe (Windows).
+        candidates.extend([
+            exe_dir.parents[1] / "lib" / fname,
+            exe_dir.parents[1] / fname,
+            exe_dir.parents[2] / "lib" / fname,
+            exe_dir.parents[2] / "blender.shared" / fname,
+            exe_dir.parents[2] / fname,
+        ])
     if not _is_release_install():
         env_p = os.environ.get("ANGELO_DEFORMABLE_LIB", "").strip()
         if env_p and Path(env_p).is_file():

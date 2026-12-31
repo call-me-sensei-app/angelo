@@ -52,23 +52,51 @@ def apply_garment_pattern_create(context, _obj, operation):
     _mesh(context, body_obj, readonly=True, max_vertices=MAX_BODY_VERTS)
     arm_obj = _resolve_armature(context, params, body_obj, "garment_pattern_create")
     try:
-        created, res = create_pattern_garment_obj(
-            body_obj,
-            name=params["name"],
-            block=params["block"],
-            armature_obj=arm_obj,
-            fabric_preset=params["fabric_preset"],
-            layer_order=params["layer_order"],
-            ease_mm=params["ease_mm"],
-            hem_offset_mm=params["hem_offset_mm"],
-            pleat_count=params["pleat_count"],
-            quad_density_cm=params["quad_density_cm"],
-            open_front=params["open_front"],
-            size_preset=params.get("size_preset", "AVATAR_FIT"),
-            collection=None,
-            link_to_collection=False,
-            track_id=context.track_id,
-        )
+        tier_preset = str(params.get("tier_preset") or "NONE").upper()
+        tier_count = params.get("tier_count")
+        if params["block"] == "PLEATED_SKIRT" and (tier_preset != "NONE" or (tier_count is not None and int(tier_count) > 1)):
+            from .studios.parametric_character.multitier_skirt import build_multitier_skirt_object
+            created, res = build_multitier_skirt_object(
+                body_obj,
+                None,
+                name=params["name"],
+                tier_preset=tier_preset,
+                tier_count=tier_count,
+                pleat_count=(12 if params["pleat_count"] is None else int(params["pleat_count"])),
+                pleat_style=("KNIFE" if params.get("pleat_style", "AUTO") == "AUTO" else params["pleat_style"]),
+                pleat_depth_ratio=params.get("pleat_depth_ratio"),
+                tier_radial_gap_mm=params.get("tier_radial_gap_mm", 8.0),
+                base_length_mm=max(100.0, 340.0 + float(params.get("hem_offset_mm", 0.0))),
+                ease_mm=(12.0 if params["ease_mm"] is None else float(params["ease_mm"])),
+                tier_colors=params.get("tier_colors") or None,
+                fabric_preset=params.get("fabric_preset"),
+                layer_order=params.get("layer_order") or 0,
+                context=context,
+            )
+            if arm_obj is not None:
+                mod = created.modifiers.new("Armature", "ARMATURE")
+                mod.object = arm_obj
+                res["armature"] = arm_obj.name
+        else:
+            created, res = create_pattern_garment_obj(
+                body_obj,
+                name=params["name"],
+                block=params["block"],
+                armature_obj=arm_obj,
+                fabric_preset=params["fabric_preset"],
+                layer_order=params["layer_order"],
+                ease_mm=params["ease_mm"],
+                hem_offset_mm=params["hem_offset_mm"],
+                pleat_count=params["pleat_count"],
+                pleat_style=params.get("pleat_style", "AUTO"),
+                pleat_depth_ratio=params.get("pleat_depth_ratio", 0.55),
+                quad_density_cm=params["quad_density_cm"],
+                open_front=params["open_front"],
+                size_preset=params.get("size_preset", "AVATAR_FIT"),
+                collection=None,
+                link_to_collection=False,
+                track_id=context.track_id,
+            )
     except OverflowError as err:
         raise RefusalError("garment_pattern_create: %s" % err, code="LIMIT_EXCEEDED") from err
     except ValueError as err:
@@ -81,6 +109,7 @@ def apply_garment_pattern_create(context, _obj, operation):
     if committed != params["name"]:
         raise RefusalError("garment_pattern_create NAME_TAKEN: another object is named %r" % params["name"][:64], code="VALIDATION")
     _update_stage(context)
+    res.pop("object", None)
     res["name"] = committed
     return _readback(created, operation, created=True, alias=alias, object=committed, **res)
 
@@ -187,6 +216,23 @@ def apply_garment_trim_shade(context, obj, operation):
             material_name=params["material_name"],
             context=context,
         )
+        if str(params.get("costume_trim") or "NONE").upper() != "NONE":
+            from .studios.parametric_character.costume_trims import add_costume_trim_to_host
+            created_trims, t_res = add_costume_trim_to_host(
+                obj, context.scene,
+                trim_kind=params["costume_trim"],
+                trim_zone=params.get("costume_trim_zone", "CHEST_CENTER"),
+                trim_scale=params.get("costume_trim_scale", 1.0),
+                trim_color=params.get("costume_trim_color", [0.90, 0.24, 0.52, 1.0]),
+                mirror_x=bool(params.get("costume_trim_mirror_x", True)),
+                context=context,
+            )
+            c_names = []
+            for t_o in created_trims:
+                context.add_object(t_o, None)
+                c_names.append(name_created(context, t_o, t_o.name, None, bpy.data.objects.get, requested=False))
+            t_res["created_trims"] = c_names
+            res["costume_trim"] = t_res
     except OverflowError as err:
         raise RefusalError("garment_trim_shade: %s" % err, code="LIMIT_EXCEEDED") from err
     except ValueError as err:

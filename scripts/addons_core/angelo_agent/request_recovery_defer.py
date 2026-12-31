@@ -119,7 +119,7 @@ def defer_read(barrier, tool, records, result, *, require_complete_report=True):
                 if result_snapshot.get("error"):
                     annotated = barrier.refused(tool, {}, result, credit=True)
                 else:
-                    annotated = barrier.read(tool, kept_records, result, credit=True)
+                    annotated = barrier.read(tool, kept_records, result, credit=True, speculative=True)
                 initial_complete = barrier._complete() or barrier.pending is None
             finally:
                 barrier.pending = saved_pending
@@ -146,7 +146,7 @@ def defer_read(barrier, tool, records, result, *, require_complete_report=True):
                 if res_snap.get("error"):
                     fresh = barrier.refused(tool, {}, res_snap, credit=True)
                 else:
-                    fresh = barrier.read(tool, rec_snap, res_snap, credit=True)
+                    fresh = barrier.read(tool, rec_snap, res_snap, credit=True, speculative=True)
                 now_complete = barrier._complete() or barrier.pending is None
             finally:
                 barrier.pending = saved_pending
@@ -185,6 +185,7 @@ def defer_read(barrier, tool, records, result, *, require_complete_report=True):
             return
         rec_snap, res_snap = box[0], box[1]
         sent_complete = delivered_complete[0] if was_complete is None else bool(was_complete)
+        deferred_callbacks = []
         with barrier._lock:
             if (getattr(barrier, "_reset_epoch", 0), barrier.generation) != captured_token:
                 committed[0] = True
@@ -200,7 +201,7 @@ def defer_read(barrier, tool, records, result, *, require_complete_report=True):
                 if res_snap.get("error"):
                     barrier.refused(tool, {}, res_snap, credit=True)
                 else:
-                    barrier.read(tool, rec_snap, res_snap, credit=True)
+                    barrier.read(tool, rec_snap, res_snap, credit=True, speculative=True)
                 if barrier._complete():
                     barrier.pending = saved_pending
                     barrier.records = saved_records
@@ -213,11 +214,13 @@ def defer_read(barrier, tool, records, result, *, require_complete_report=True):
             if res_snap.get("error"):
                 barrier.refused(tool, {}, res_snap, credit=True)
             else:
-                barrier.read(tool, rec_snap, res_snap, credit=True)
+                barrier.read(tool, rec_snap, res_snap, credit=True, callbacks=deferred_callbacks)
             barrier.step()
         committed[0] = True
         box.clear()
         commit.retained_bytes = 0
+        for callback in deferred_callbacks:
+            callback()
 
     annotate.last_complete = bool(initial_complete)
     commit.annotate = annotate

@@ -1038,6 +1038,76 @@ def main():
     )
     check("tracked_topo_edited_body_bones_removed", "jiggle_breast.L" not in arm11.data.bones)
 
+    # 8m. Two-Way Cloth <-> Soft-Tissue COUPLED_IPC mode (real native Exact IPC) + multiphysics_coupled_sim rigged path + REMOVE
+    from angelo_agent.ipc_physics_bridge import ipc_backend_info
+    if ipc_backend_info().get("available"):
+        scene12, arm12, body12, shirt12 = _build_humanoid_scene()
+        # Run COUPLED_IPC over a short 6-frame bounce window with ANATOMICAL multi-zone fabric stiffness
+        res_ipc = bj_ops.apply_body_jiggle_ops(bpy.context, {
+            "kind": "body_jiggle_ops",
+            "target": arm12.name,
+            "parameters": {
+                "operation": "SETUP",
+                "armature": arm12.name,
+                "target_object": body12.name,
+                "garments": [shirt12.name],
+                "mode": "COUPLED_IPC",
+                "preset": "SOFT",
+                "support": "NONE",
+                "cloth_fabric": "SILK_CHIFFON",
+                "fabric_zone_mode": "ANATOMICAL",
+                "ipc_substeps": 1,
+                "frame_start": 1,
+                "frame_end": 4,
+            },
+        })
+        m_ipc = res_ipc["measured"].get("metrics") or {}
+        check("coupled_ipc_setup_ok", res_ipc.get("ok") and res_ipc["measured"].get("mode") == "COUPLED_IPC", res_ipc)
+        check("coupled_ipc_zero_crossings", int(m_ipc.get("ipc_crossing_pairs_final", 99)) == 0, m_ipc)
+        check("coupled_ipc_anatomical_zones_used", int(m_ipc.get("fabric_zones_used", 0)) >= 4, m_ipc)
+        check("coupled_ipc_gap_metrics_reported", "median_side_gap_mm" in m_ipc and "median_center_gap_mm" in m_ipc, m_ipc)
+        check("coupled_ipc_playback_mod_attached", bj_spec.JIGGLE_MODIFIER_NAME in body12.modifiers and bj_spec.JIGGLE_MODIFIER_NAME in shirt12.modifiers)
+        st12 = bj_sample.read_jiggle_state(arm12)
+        bakes12 = list((st12 or {}).get("ipc_bake_objects") or ())
+        check("coupled_ipc_bake_objects_created", len(bakes12) == 2 and all(bn in bpy.data.objects for bn in bakes12), bakes12)
+        # Switch COUPLED_IPC -> MESH -> REMOVE cleanly removes all IPC bake objects & modifiers
+        bj_ops.setup_or_update_body_jiggle(scene12, {"armature": arm12.name, "mode": "MESH"}, is_update=True)
+        check("coupled_ipc_to_mesh_cleans_bakes", all(bn not in bpy.data.objects for bn in bakes12), bakes12)
+        bj_ops.remove_body_jiggle(scene12, {"armature": arm12.name})
+        check("coupled_ipc_remove_clean", bj_spec.JIGGLE_MODIFIER_NAME not in body12.modifiers and bj_spec.JIGGLE_MODIFIER_NAME not in shirt12.modifiers)
+
+        # Also verify multiphysics_coupled_sim rigged armature path directly!
+        from angelo_agent import multiphysics_ops as mp_ops, v260_card_ctx
+        mp_res = mp_ops.apply_multiphysics_coupled_sim(
+            v260_card_ctx.LiveCardContext(scene12, bpy.context.view_layer),
+            {
+            "kind": "multiphysics_coupled_sim",
+            "target": None,
+            "parameters": {
+                "cloth_objects": [shirt12.name],
+                "soft_body_objects": [body12.name],
+                "armature": arm12.name,
+                "material_preset": "SILK_CHIFFON",
+                "soft_body_preset": "FLESH_TISSUE",
+                "fabric_zone_mode": "ANATOMICAL",
+                "measure_gap_metrics": True,
+                "solver_mode": "IPC_EXACT",
+                "frames": 3,
+                "substeps": 1,
+                "gravity_z": -9.81,
+                "wind_vec": [0.0, 0.0, 0.0],
+                "ground_z": 0.0,
+                "bake_keyframes": True,
+            },
+        })
+        check(
+            "mp_coupled_rigged_ipc_ok",
+            mp_res.get("solver_mode") == "IPC_EXACT"
+            and isinstance(mp_res.get("cloth_tissue_metrics"), dict)
+            and int(mp_res.get("ipc_crossing_pairs_final", 99)) == 0,
+            mp_res,
+        )
+
     REPORT.write_text(json.dumps({"success": True, "ok": True, "checks": RESULTS}, indent=2), encoding="utf-8")
     print(f"ANGELO_BODY_JIGGLE_E2E_OK ({len(RESULTS)} checks passed)")
 

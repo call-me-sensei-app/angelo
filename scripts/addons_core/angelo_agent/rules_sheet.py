@@ -319,7 +319,7 @@ def draw(view, state, controller, viewport, width, height, shown=None):
         right -= button_w
         primary = action == "save"
         view.shape(right, y + 12, button_w, 30, tk.TEAL if primary else tk.CANVAS, 8)
-        view.text(label, right + 14, y + 23, 12, tk.CANVAS if primary else tk.TEXT)
+        view.text(label, right + 14, y + 23, 12, tk.INK if primary else tk.TEXT)
         state["hits"].append(((right, y + 12, button_w, 30), PREFIX + action, sheet["shown"] if primary else None))
         right -= 8
     from .chat_covers import cover

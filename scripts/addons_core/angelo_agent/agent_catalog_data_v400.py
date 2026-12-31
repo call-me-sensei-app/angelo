@@ -422,3 +422,6 @@ V400_ACTION_ALIASES = {
     "lichen": ["painterly_studio_ops", "foliage_studio"],
     **{k: ["painterly_studio_ops"] for k in ("brush_stroke", "oil_impasto", "dry_brush", "kuwahara", "painterly_water")},
 }
+from .agent_catalog_data_v410 import V410_ACTION_ALIASES as _V410_A, V410_ROUTING_HINTS as _V410_R  # noqa: E402
+V400_ROUTING_HINTS.update(_V410_R)
+V400_ACTION_ALIASES.update(_V410_A)

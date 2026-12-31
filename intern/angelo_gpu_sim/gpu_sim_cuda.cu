@@ -2437,6 +2437,304 @@ int32_t angelo_gpu_sim_cuda_pbr_dirty_tiles(const AngeloPbrDirtyTilesDesc *d,
   return ok ? ANGELO_GPUSIM_BACKEND_CUDA : -23;
 }
 
+/* ==================== v4.1.0 SNOW TRACKS HEIGHTFIELD KERNELS (CUDA + HIP) ==================== */
+
+__device__ inline float cu_st_clamp(float x, float lo, float hi) { return x < lo ? lo : (x > hi ? hi : x); }
+__device__ inline float cu_st_ss(float a, float b, float x) {
+  float t = cu_st_clamp((x - a) / (b - a), 0.0f, 1.0f);
+  return t * t * (3.0f - 2.0f * t);
+}
+__device__ inline float cu_st_hash2(int32_t x, int32_t y) {
+  uint32_t h = uint32_t(x) * 374761393u + uint32_t(y) * 668265263u;
+  h = (h ^ (h >> 13u)) * 1274126177u;
+  return float((h ^ (h >> 16u)) & 0x00FFFFFFu) / 16777216.0f;
+}
+__device__ inline float cu_st_wave(float px, float py) {
+  int32_t ix = int32_t(floorf(px)), iy = int32_t(floorf(py));
+  float fx = px - float(ix), fy = py - float(iy);
+  float ux = fx * fx * (3.0f - 2.0f * fx), uy = fy * fy * (3.0f - 2.0f * fy);
+  float a = cu_st_hash2(ix, iy), b = cu_st_hash2(ix + 1, iy);
+  float c = cu_st_hash2(ix, iy + 1), d = cu_st_hash2(ix + 1, iy + 1);
+  return ((a + (b - a) * ux) + ((c + (d - c) * ux) - (a + (b - a) * ux)) * uy) * 2.0f - 1.0f;
+}
+__device__ inline float cu_st_layered(float px, float py, int32_t oct) {
+  float sum = 0.0f, amp = 0.5f, freq = 1.0f;
+  for (int32_t i = 0; i < oct; ++i) {
+    sum += amp * cu_st_wave(px * freq + 17.3f * float(i), py * freq + 31.7f * float(i));
+    freq *= 2.03f; amp *= 0.5f;
+  }
+  return sum;
+}
+__device__ inline float cu_st_boot_sole(float qx, float qy) {
+  float tx = qx - 0.006f * (1.0f - qy * 6.0f), ty = fmaxf(0.0f, fabsf(qy - 0.062f) - 0.045f);
+  float toe = sqrtf(tx * tx + ty * ty) - 0.048f;
+  float hy = fmaxf(0.0f, fabsf(qy + 0.098f) - 0.018f);
+  float heel = sqrtf(qx * qx + hy * hy) - 0.036f;
+  float arch = fmaxf(fabsf(qx) - 0.027f, fabsf(qy + 0.03f) - 0.06f);
+  return fminf(fminf(toe, heel), arch);
+}
+
+__global__ void cu_snow_tracks_press(const int32_t *tiles, const AngeloSnowStamp *stamps,
+                                     const float *base_h, float *state_rgba,
+                                     int32_t res, int32_t ts, int32_t n_tiles, int32_t n_stamps,
+                                     float cx, float cy, float area, float wet_amb)
+{
+  int32_t bt = (ts + 15) / 16;
+  int32_t ti = int32_t(blockIdx.x) / bt;
+  if (ti >= n_tiles) return;
+  int32_t lx = (int32_t(blockIdx.x) % bt) * 16 + int32_t(threadIdx.x);
+  int32_t ly = int32_t(blockIdx.y) * 16 + int32_t(threadIdx.y);
+  if (lx >= ts || ly >= ts) return;
+  int32_t x = tiles[ti * 2 + 0] * ts + lx, y = tiles[ti * 2 + 1] * ts + ly;
+  if (x < 0 || y < 0 || x >= res || y >= res) return;
+  size_t idx = size_t(y) * size_t(res) + size_t(x);
+  float px = ((float(x) + 0.5f) / float(res) - 0.5f) * area + cx;
+  float py = ((float(y) + 0.5f) / float(res) - 0.5f) * area + cy;
+  float base = base_h ? base_h[idx] : 0.0f;
+  float height = base + state_rgba[idx * 4 + 0], comp = state_rgba[idx * 4 + 1];
+  float loose = state_rgba[idx * 4 + 2], wet = state_rgba[idx * 4 + 3];
+  float rough = 0.30f + 1.15f * cu_st_ss(-0.5f, 0.6f, cu_st_layered(px * 3.6f, py * 3.6f, 3)) +
+                0.30f * cu_st_layered(px * 11.0f, py * 11.0f, 3);
+  for (int32_t si = 0; si < n_stamps; ++si) {
+    AngeloSnowStamp S = stamps[si];
+    float radius = S.radius, pres = cu_st_clamp(S.pressure > 0.0f ? S.pressure : 1.0f, 0.1f, 4.0f);
+    if (radius < 0.0f) {
+      float cs = cosf(S.yaw_rad), sn = sinf(S.yaw_rad);
+      float dx = px - S.start_xyz[0], dy = py - S.start_xyz[1];
+      float qx = cs * dx + sn * dy, qy = -sn * dx + cs * dy;
+      if (radius < -1.5f) qx = -qx;
+      float edge = cu_st_boot_sole(qx, qy) + 0.006f * cu_st_wave(px * 13.0f, py * 13.0f) +
+                   0.0012f * cu_st_wave(px * 41.0f, py * 41.0f);
+      float ahead = cu_st_ss(0.0f, 0.16f, qy);
+      float tread = 0.006f * cu_st_ss(0.0f, 0.5f, sinf(qy * 260.0f + 2.2f * fabsf(qx) * 60.0f)) *
+                    cu_st_ss(0.0f, -0.010f, edge);
+      float floor1 = S.start_xyz[2] + tread + 0.05f * qy - 0.015f * (pres - 1.0f);
+      if (edge < 0.0f && height > floor1) {
+        float sink = height - floor1;
+        comp = fmaxf(comp, cu_st_ss(0.0f, 0.05f, sink) * cu_st_clamp(pres, 0.5f, 1.5f));
+        height = height + (floor1 - height) * cu_st_ss(0.0f, -0.016f, edge);
+        wet = fmaxf(wet, cu_st_clamp(wet_amb + 0.25f * sink * 10.0f, 0.0f, 1.0f));
+      } else if (edge < 0.13f && edge > 0.0f) {
+        float outward = edge / (0.026f + 0.022f * ahead);
+        float ragged = 0.25f + 0.55f * fminf(1.7f, rough * rough) +
+                       0.7f * fmaxf(0.0f, cu_st_layered(px * 34.0f, py * 34.0f, 2));
+        ragged *= cu_st_ss(0.13f, 0.035f, edge + 0.03f * cu_st_layered(px * 9.0f, py * 9.0f, 2));
+        height += (0.007f + 0.009f * ahead) * outward * expf(1.0f - outward) * ragged * pres;
+        loose = fminf(1.0f, loose + 0.60f * expf(-outward * 0.7f) * ragged);
+      }
+      continue;
+    }
+    float wx = S.end_xyz[0] - S.start_xyz[0], wy = S.end_xyz[1] - S.start_xyz[1];
+    float wlen2 = wx * wx + wy * wy;
+    float along = cu_st_clamp(((px - S.start_xyz[0]) * wx + (py - S.start_xyz[1]) * wy) / fmaxf(wlen2, 1e-9f), 0.0f, 1.0f);
+    float mx = S.start_xyz[0] + wx * along, my = S.start_xyz[1] + wy * along;
+    float mz = S.start_xyz[2] + (S.end_xyz[2] - S.start_xyz[2]) * along;
+    float dist = sqrtf((px - mx) * (px - mx) + (py - my) * (py - my));
+    dist += 0.06f * cu_st_layered(px * 3.1f, py * 3.1f, 3) * cu_st_ss(0.45f, 0.95f, dist / fmaxf(radius, 1e-4f));
+    float moved = sqrtf(wlen2), dropped = fmaxf(0.0f, S.start_xyz[2] - S.end_xyz[2]);
+    float deep = fmaxf(0.0f, base - (S.end_xyz[2] - radius)) * pres;
+    float rd = fmaxf(0.0f, radius - deep);
+    float mouth = sqrtf(fmaxf(1e-6f, radius * radius - rd * rd));
+    if (dist < radius) {
+      float under = mz - sqrtf(fmaxf(0.0f, radius * radius - dist * dist));
+      if (height > under) {
+        float sink = height - under;
+        comp = fmaxf(comp, 0.35f * cu_st_ss(0.0f, 0.06f, sink) * pres);
+        loose *= 0.82f; height = under;
+        wet = fmaxf(wet, cu_st_clamp(wet_amb + 0.18f * sink * 10.0f, 0.0f, 1.0f));
+      }
+    }
+    float outward = (dist - mouth * 0.96f) / (0.012f + mouth * 0.54f);
+    if (outward > 0.0f && outward < 6.0f && deep > 0.002f) {
+      float pile = outward * expf(1.0f - outward) * fmaxf(0.0f, rough);
+      float share = deep * moved / (2.0f * mouth) * 0.17f + dropped * 0.26f;
+      height += pile * share;
+      loose = fminf(1.0f, loose + pile * share * 40.0f);
+    }
+  }
+  state_rgba[idx * 4 + 0] = height - base;
+  state_rgba[idx * 4 + 1] = cu_st_clamp(comp, 0.0f, 1.0f);
+  state_rgba[idx * 4 + 2] = cu_st_clamp(loose, 0.0f, 1.0f);
+  state_rgba[idx * 4 + 3] = cu_st_clamp(wet, 0.0f, 1.0f);
+}
+
+__global__ void cu_snow_tracks_slump(const int32_t *tiles, const float *base_h,
+                                     const float *in_st, float *out_st,
+                                     int32_t res, int32_t ts, int32_t n_tiles,
+                                     float cx, float cy, float area, float repose_scale)
+{
+  int32_t bt = (ts + 15) / 16;
+  int32_t ti = int32_t(blockIdx.x) / bt;
+  if (ti >= n_tiles) return;
+  int32_t lx = (int32_t(blockIdx.x) % bt) * 16 + int32_t(threadIdx.x);
+  int32_t ly = int32_t(blockIdx.y) * 16 + int32_t(threadIdx.y);
+  if (lx >= ts || ly >= ts) return;
+  int32_t x = tiles[ti * 2 + 0] * ts + lx, y = tiles[ti * 2 + 1] * ts + ly;
+  if (x < 0 || y < 0 || x >= res || y >= res) return;
+  size_t idx = size_t(y) * size_t(res) + size_t(x);
+  float cell = area / float(res);
+  float px = ((float(x) + 0.5f) / float(res) - 0.5f) * area + cx;
+  float py = ((float(y) + 0.5f) / float(res) - 0.5f) * area + cy;
+  float h_here = (base_h ? base_h[idx] : 0.0f) + in_st[idx * 4 + 0];
+  float c_here = in_st[idx * 4 + 1], l_here = in_st[idx * 4 + 2];
+  const int32_t dx[8] = {1, -1, 0, 0, 1, -1, 1, -1};
+  const int32_t dy[8] = {0, 0, 1, -1, 1, -1, -1, 1};
+  const float ds[8] = {1.0f, 1.0f, 1.0f, 1.0f, 1.41421356f, 1.41421356f, 1.41421356f, 1.41421356f};
+  float gained = 0.0f;
+  for (int32_t k = 0; k < 8; ++k) {
+    int32_t nx = max(0, min(res - 1, x + dx[k])), ny = max(0, min(res - 1, y + dy[k]));
+    size_t nidx = size_t(ny) * size_t(res) + size_t(nx);
+    float drop = ((base_h ? base_h[nidx] : 0.0f) + in_st[nidx * 4 + 0]) - h_here;
+    float firm = fmaxf(c_here, in_st[nidx * 4 + 1]);
+    float loose = cu_st_ss(0.15f, 0.7f, fmaxf(l_here, in_st[nidx * 4 + 2])) * (1.0f - firm);
+    float holds = 0.8f + 0.55f * cu_st_ss(-0.4f, 0.4f,
+        cu_st_layered((px + float(dx[k]) * cell * 0.5f) * 3.5f + 9.0f,
+                      (py + float(dy[k]) * cell * 0.5f) * 3.5f + 9.0f, 3));
+    float lim = ((holds + 2.2f * firm * firm) * (1.0f - loose) + 0.72f * loose) * repose_scale * cell * ds[k];
+    float slides = fmaxf(0.0f, fabsf(drop) - lim) * 0.12f;
+    gained += (drop >= 0.0f ? slides : -slides);
+  }
+  out_st[idx * 4 + 0] = in_st[idx * 4 + 0] + gained;
+  out_st[idx * 4 + 1] = c_here;
+  out_st[idx * 4 + 2] = cu_st_clamp(l_here + fabsf(gained) * 90.0f, 0.0f, 1.0f);
+  out_st[idx * 4 + 3] = in_st[idx * 4 + 3];
+}
+
+__global__ void cu_snow_tracks_refill(const int32_t *tiles, const float *in_st, float *out_st,
+                                      int32_t res, int32_t ts, int32_t n_tiles,
+                                      float cx, float cy, float area, float wx, float wy,
+                                      float refill, float wet_amb)
+{
+  int32_t bt = (ts + 15) / 16;
+  int32_t ti = int32_t(blockIdx.x) / bt;
+  if (ti >= n_tiles) return;
+  int32_t lx = (int32_t(blockIdx.x) % bt) * 16 + int32_t(threadIdx.x);
+  int32_t ly = int32_t(blockIdx.y) * 16 + int32_t(threadIdx.y);
+  if (lx >= ts || ly >= ts) return;
+  int32_t x = tiles[ti * 2 + 0] * ts + lx, y = tiles[ti * 2 + 1] * ts + ly;
+  if (x < 0 || y < 0 || x >= res || y >= res) return;
+  size_t idx = size_t(y) * size_t(res) + size_t(x);
+  float cell = area / float(res);
+  float px = ((float(x) + 0.5f) / float(res) - 0.5f) * area + cx;
+  float py = ((float(y) + 0.5f) / float(res) - 0.5f) * area + cy;
+  float tr = in_st[idx * 4 + 0], tg = in_st[idx * 4 + 1], tb = in_st[idx * 4 + 2], ta = in_st[idx * 4 + 3];
+  float around = 0.0f;
+  for (int32_t k = 0; k < 8; ++k) {
+    float a = float(k) * 0.78539816f;
+    int32_t nx = max(0, min(res - 1, int32_t(rintf(float(x) + cosf(a) * 3.0f))));
+    int32_t ny = max(0, min(res - 1, int32_t(rintf(float(y) + sinf(a) * 3.0f))));
+    around += in_st[(size_t(ny) * size_t(res) + size_t(nx)) * 4 + 0] * 0.125f;
+  }
+  float shelter = 0.0f;
+  for (int32_t s = 1; s <= 5; ++s) {
+    float dp = (float(s) * 0.035f) / cell;
+    int32_t nx = max(0, min(res - 1, int32_t(rintf(float(x) - wx * dp))));
+    int32_t ny = max(0, min(res - 1, int32_t(rintf(float(y) - wy * dp))));
+    shelter = fmaxf(shelter, in_st[(size_t(ny) * size_t(res) + size_t(nx)) * 4 + 0] - tr);
+  }
+  float fill = refill * (0.35f + 5.0f * cu_st_ss(0.0f, 0.09f, shelter)) * (1.0f + 0.6f * cu_st_wave(px * 5.0f, py * 5.0f));
+  tr = tr + (around - tr) * fminf(0.6f, refill * 2.4f);
+  tr += (tr < 0.0f) ? fminf(-tr, fill * 0.085f) : -fminf(tr, refill * tr * 0.55f);
+  out_st[idx * 4 + 0] = tr;
+  out_st[idx * 4 + 1] = fmaxf(0.0f, tg - refill * 1.4f);
+  out_st[idx * 4 + 2] = fmaxf(0.0f, tb - refill * 1.5f);
+  out_st[idx * 4 + 3] = fmaxf(wet_amb, ta - refill * 0.8f);
+}
+
+int32_t angelo_gpu_sim_cuda_snow_tracks(const AngeloSnowTracksDesc *d,
+                                        const int32_t *dirty_tiles,
+                                        const AngeloSnowStamp *stamps,
+                                        const float *base_height,
+                                        float *inout_state_rgba)
+{
+  if (!d || !inout_state_rgba || d->res < 16 || d->res > 4096) return -1;
+  int dev_count = 0;
+  if (cudaGetDeviceCount(&dev_count) != cudaSuccess || dev_count < 1) return -20;
+  const int32_t res = d->res;
+  const int32_t ts = std::max(8, std::min(128, d->tile_size > 0 ? d->tile_size : 32));
+  const int32_t grid_tiles = (res + ts - 1) / ts;
+  std::vector<int32_t> valid_dt;
+  if (dirty_tiles && d->num_dirty_tiles > 0) {
+    std::vector<uint8_t> seen(size_t(grid_tiles) * size_t(grid_tiles), 0u);
+    for (int32_t i = 0; i < d->num_dirty_tiles; ++i) {
+      int32_t tx = dirty_tiles[i * 2 + 0], ty = dirty_tiles[i * 2 + 1];
+      if (tx < 0 || ty < 0 || tx >= grid_tiles || ty >= grid_tiles) continue;
+      size_t k = size_t(ty) * size_t(grid_tiles) + size_t(tx);
+      if (!seen[k]) { seen[k] = 1u; valid_dt.push_back(tx); valid_dt.push_back(ty); }
+    }
+  } else {
+    for (int32_t ty = 0; ty < grid_tiles; ++ty)
+      for (int32_t tx = 0; tx < grid_tiles; ++tx) { valid_dt.push_back(tx); valid_dt.push_back(ty); }
+  }
+  const int32_t n_tiles = int32_t(valid_dt.size() / 2u);
+  if (n_tiles < 1) return ANGELO_GPUSIM_BACKEND_CUDA;
+  if (d->num_stamps > 256) return -2;
+  const int32_t n_stamps = (stamps && d->num_stamps > 0) ? d->num_stamps : 0;
+  const size_t n_px = size_t(res) * size_t(res);
+  const size_t st_b = n_px * 4u * sizeof(float), dt_b = size_t(n_tiles) * 2u * sizeof(int32_t);
+  const size_t sp_b = std::max<size_t>(sizeof(AngeloSnowStamp), size_t(n_stamps) * sizeof(AngeloSnowStamp));
+  const size_t bh_b = base_height ? (n_px * sizeof(float)) : 0u;
+  int32_t *ddt = static_cast<int32_t *>(cuda_pool().acquire(dt_b));
+  AngeloSnowStamp *dsp = static_cast<AngeloSnowStamp *>(cuda_pool().acquire(sp_b));
+  float *dbh = base_height ? static_cast<float *>(cuda_pool().acquire(bh_b)) : nullptr;
+  float *da = static_cast<float *>(cuda_pool().acquire(st_b));
+  float *db = static_cast<float *>(cuda_pool().acquire(st_b));
+  auto free_all = [&]() {
+    auto &pool = cuda_pool();
+    if (ddt) pool.release(ddt, dt_b);
+    if (dsp) pool.release(dsp, sp_b);
+    if (dbh) pool.release(dbh, bh_b);
+    if (da) pool.release(da, st_b);
+    if (db) pool.release(db, st_b);
+  };
+  if (!ddt || !dsp || !da || !db || (base_height && !dbh)) { free_all(); return -21; }
+  bool up = (cudaMemcpy(ddt, valid_dt.data(), dt_b, cudaMemcpyHostToDevice) == cudaSuccess &&
+             (n_stamps == 0 || cudaMemcpy(dsp, stamps, size_t(n_stamps) * sizeof(AngeloSnowStamp), cudaMemcpyHostToDevice) == cudaSuccess) &&
+             (!dbh || cudaMemcpy(dbh, base_height, bh_b, cudaMemcpyHostToDevice) == cudaSuccess) &&
+             cudaMemcpy(da, inout_state_rgba, st_b, cudaMemcpyHostToDevice) == cudaSuccess &&
+             cudaMemcpy(db, inout_state_rgba, st_b, cudaMemcpyHostToDevice) == cudaSuccess);
+  if (!up) { free_all(); return -21; }
+  float wx = d->wind_xy[0], wy = d->wind_xy[1], wl = std::sqrt(wx * wx + wy * wy);
+  if (wl < 1e-5f) { wx = 0.93f; wy = 0.37f; wl = 1.0f; }
+  wx /= wl; wy /= wl;
+  const float area = std::max(0.1f, d->area_size_m);
+  const float wet_amb = std::max(0.0f, std::min(1.0f, d->snow_wetness));
+  const float repose = std::max(0.4f, std::min(2.5f, d->repose_scale > 0.0f ? d->repose_scale : 1.0f));
+  const float refill = std::max(0.0f, std::min(1.0f, d->refill_amount));
+  const int32_t slump_steps = std::max(0, std::min(8, d->slump_steps));
+  const int32_t bt = (ts + 15) / 16;
+  dim3 blk(16, 16, 1), grd(uint32_t(bt * n_tiles), uint32_t(bt), 1u);
+  float *cur = da, *nxt = db;
+  bool ok = true;
+  if (n_stamps > 0) {
+    cu_snow_tracks_press<<<grd, blk>>>(ddt, dsp, dbh, cur, res, ts, n_tiles, n_stamps,
+                                       d->area_center_xy[0], d->area_center_xy[1], area, wet_amb);
+    ok = ok && (cudaGetLastError() == cudaSuccess);
+    if (ok && (slump_steps > 0 || refill > 1e-6f)) {
+      ok = (cudaMemcpy(nxt, cur, st_b, cudaMemcpyDeviceToDevice) == cudaSuccess);
+    }
+  }
+  for (int32_t s = 0; ok && s < slump_steps; ++s) {
+    cu_snow_tracks_slump<<<grd, blk>>>(ddt, dbh, cur, nxt, res, ts, n_tiles,
+                                       d->area_center_xy[0], d->area_center_xy[1], area, repose);
+    ok = ok && (cudaGetLastError() == cudaSuccess);
+    std::swap(cur, nxt);
+  }
+  if (ok && refill > 1e-6f) {
+    cu_snow_tracks_refill<<<grd, blk>>>(ddt, cur, nxt, res, ts, n_tiles,
+                                        d->area_center_xy[0], d->area_center_xy[1], area, wx, wy, refill, wet_amb);
+    ok = ok && (cudaGetLastError() == cudaSuccess);
+    std::swap(cur, nxt);
+  }
+  const cudaError_t sync_err = cudaDeviceSynchronize();
+  ok = ok && (sync_err == cudaSuccess);
+  if (ok) {
+    ok = (cudaMemcpy(inout_state_rgba, cur, st_b, cudaMemcpyDeviceToHost) == cudaSuccess);
+  }
+  free_all();
+  return ok ? ANGELO_GPUSIM_BACKEND_CUDA : -23;
+}
+
 }  // extern "C"
 
 #endif  /* ANGELO_GPUSIM_HAS_CUDA */

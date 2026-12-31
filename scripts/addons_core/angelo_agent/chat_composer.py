@@ -14,6 +14,7 @@ field, like every Blender text field (``canvas_rtl.unmirrored``).
 """
 
 import math
+import sys
 import time
 
 from . import canvas_controls, canvas_rtl, chat_goal, chat_layout, composer_edit, composer_scroll  # noqa: F401
@@ -220,7 +221,7 @@ def draw(state, ui, controller, *, geometry, composer_bottom, composer_height, l
     state["composer_card"] = (cx, composer_bottom, cw, composer_height)   # Tooltips open clear of its text.
     if geometry.get("compact"):
         state.update(composer=(0, 0, 0, 0), draft_rows=[], draft_lines=draft_lines, font_size=size,
-                     hint=hint(controller), hint_rows=[], text_scale=view._scale)
+                     hint=hint(controller), hint_rows=[], text_scale=view._scale, caret_active=False)
         composer_scroll.place(state, (0, 0, 0, 0), 0, line_height, 0)
         if line:
             from . import composer_ime
@@ -396,12 +397,13 @@ def _draw_field(view, state, controller, composer_bottom, composer_height, line,
             composer_scroll.draw_bar(view, state)   # With the text: a left-to-right field in every language.
     state["text_scale"] = view._scale  # The draft is measured, clicked and drawn at this one scale (view.measure).
     caret_shown = first <= caret_row < first + rows   # Scrolled away from it: no caret drawn over another row.
-    if line and not waiting and state.get("focused", True) and time.monotonic() % 1 < 0.5 and caret_shown:
+    state["caret_active"] = False
+    if line and not waiting and state.get("focused", True) and caret_shown:
+        state["caret_active"] = True
+        if _caret_state[1]: _wake_caret_blink()
         value, offset = draft_lines[caret_row]
-        x = column_x(value, caret - offset, size)
-        y = start_y - (caret_row - first) * line_height
-        with canvas_rtl.unmirrored():
-            view.shape(x, y - 3, 1, line_height - 3, ui_tokens.TEXT)
+        _paint_caret(view, state, column_x(value, caret - offset, size),
+                     start_y - (caret_row - first) * line_height, line_height)
     if line:   # The input method's candidate window at the caret, blinking or not (its row, scrolled away).
         value, offset = draft_lines[caret_row] if caret_shown and draft_lines else ("", caret)
         composer_ime.place(state, column_x(value, caret - offset, size) if caret_shown else DRAFT_LEFT,
@@ -422,3 +424,74 @@ def _draw_draft(view, state, size, line_height, width):
                 if right > left:
                     view.shape(left, y - 3, right - left, line_height, ui_tokens.SELECTION)
         view.text(value.rstrip(), DRAFT_LEFT, y, size, shaped=False)
+
+
+_caret_state = [0, False]   # [reset generation, True while animate_popovers is in its 1.0 s idle sleep].
+
+
+def _paint_caret(view, state, x, y, line_height):
+    """Draw the caret now or, during a kept marble frame, replay it live over the blitted texture."""
+    def draw_caret(_now=None):
+        visible = caret_visible(state)
+        state["_caret_blink_token"] = (_caret_state[0], visible)
+        if visible:
+            view.shape(x, y - 3, 1, line_height - 3, ui_tokens.TEXT)
+    with canvas_rtl.unmirrored():
+        marble = sys.modules.get(__package__ + ".marble_draw")
+        marble.paint(state, draw_caret, mark=False) if marble and getattr(marble, "placing", None) else draw_caret()
+
+
+def reset_caret_blink():
+    """Forget stored caret blink phases when the chat view registers or unregisters."""
+    _caret_state[:] = [_caret_state[0] + 1, False]
+
+
+def caret_visible(state, now=None):
+    """Whether ``state``'s caret is in its visible half-second phase (anchored to the last focus or edit)."""
+    now = time.monotonic() if now is None else now
+    anchor = state.get("caret_blink_at") if isinstance(state, dict) else None
+    elapsed = now - anchor[0] if isinstance(anchor, tuple) and len(anchor) == 2 and anchor[1] is time.monotonic and now >= anchor[0] else now
+    return (elapsed % 1.0) < 0.5
+
+
+def _wake_caret_blink():
+    """Switch ``animate_popovers`` out of its 1.0 s idle sleep when a caret becomes active."""
+    _caret_state[1] = False
+    timers = getattr(getattr(sys.modules.get("bpy"), "app", None), "timers", None)
+    callback = getattr(sys.modules.get(__package__ + ".chat_view"), "animate_popovers", None)
+    if timers is not None and callback is not None and timers.is_registered(callback):
+        timers.unregister(callback); timers.register(callback, first_interval=0.1, persistent=True)
+
+
+def touch_caret(state):
+    """Reset the caret blink to visible right after focus or input, waking the blink timer if idle."""
+    if isinstance(state, dict):
+        state["caret_blink_at"] = (time.monotonic(), time.monotonic)
+        state.pop("_caret_blink_token", None)
+    if _caret_state[1]: _wake_caret_blink()
+
+
+def _caret_blinking(state):
+    """Whether ``state`` currently displays an active blinking composer caret."""
+    if not isinstance(state, dict) or state.get("composer_hidden") or state.get("popover"):
+        return False
+    return (bool(state["focused"]) and state.get("caret_active", True)) if "focused" in state else bool(state.get("caret_active"))
+
+
+def caret_blink_interval(manager, views):
+    """Invalidate focused chat regions on half-second caret phase flips; return 0.1 s while active, else None."""
+    from . import live_windows
+    if not any(_caret_blinking(v) for v in views.values()):
+        _caret_state[1] = True; return None
+    _caret_state[1] = False
+    now, frames = time.monotonic(), sys.modules.get(__package__ + ".marble_frames")
+    for window in live_windows.windows(manager):
+        for area in live_windows.areas(window):
+            state = views.get(area.session_uid)
+            if _caret_blinking(state) and state.get("_caret_blink_token") != (token := (_caret_state[0], caret_visible(state, now))):
+                state["_caret_blink_token"] = token
+                if (region := next((r for r in area.regions if r.type == 'WINDOW'), None)) is not None:
+                    if frames is not None and not getattr(frames, "bypass", False) and area.session_uid in getattr(frames, "_kept", ()):
+                        frames.request(area)
+                    region.tag_redraw()
+    return 0.1

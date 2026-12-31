@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Multilingual & natural-language catalog aliases for Angelo v4.1.0 3D Pose Gallery (NO_NUMPY_OK)."""
+
+POSE_GALLERY_ALIASES = {
+    "pose_gallery": ["pose_library_ops", "ref_sandbox_stage", "ref_sandbox_pose", "ref_sandbox_look"],
+    "pose_bank": ["pose_library_ops", "ref_sandbox_stage", "ref_sandbox_pose"],
+    "starter_poses": ["pose_library_ops", "ref_sandbox_stage", "ref_sandbox_pose"],
+    "3d_poses": ["pose_library_ops", "ref_sandbox_stage", "ref_sandbox_pose"],
+    "pose_presets": ["pose_library_ops", "ref_sandbox_pose"],
+    "pose_reference": ["ref_sandbox_stage", "ref_sandbox_look", "pose_library_ops"],
+    "duo_pose": ["pose_library_ops", "ref_sandbox_stage", "ref_sandbox_pose"],
+    "two_character_pose": ["pose_library_ops", "ref_sandbox_stage", "ref_sandbox_pose"],
+    "couple_pose": ["pose_library_ops", "ref_sandbox_stage", "ref_sandbox_pose"],
+    "holding_hands": ["pose_library_ops", "ref_sandbox_stage", "ref_sandbox_pose"],
+    "contrapposto": ["pose_library_ops", "ref_sandbox_stage", "ref_sandbox_pose"],
+    "ref_pack": ["ref_sandbox_look", "ref_sandbox_stage"],
+    "pass_pack": ["ref_sandbox_look"],
+    "multi_angle_pack": ["ref_sandbox_look"],
+    "depth_pass": ["ref_sandbox_look"],
+    "depth_map": ["ref_sandbox_look"],
+    "line_art_pose": ["ref_sandbox_look", "ref_sandbox_stage"],
+    "controlnet_pose": ["ref_sandbox_look", "ref_sandbox_stage", "pose_library_ops"],
+    "pose_my_character": ["ref_sandbox_look", "pose_library_ops"],
+    "photo_to_pose": ["mocap_studio_ops", "pose_library_ops"],
+    "pose_from_photo": ["mocap_studio_ops", "pose_library_ops"],
+    "image_to_pose": ["mocap_studio_ops", "pose_library_ops"],
+    "inspect_pose": ["pose_library_ops"],
+    "mannequin_pose": ["ref_sandbox_stage", "ref_sandbox_pose", "pose_library_ops"],
+    "姿势库": ["pose_library_ops", "ref_sandbox_stage", "ref_sandbox_pose", "ref_sandbox_look"],
+    "人偶姿势": ["ref_sandbox_stage", "ref_sandbox_pose", "pose_library_ops"],
+    "双人姿势": ["pose_library_ops", "ref_sandbox_stage", "ref_sandbox_pose"],
+    "深度图": ["ref_sandbox_look"],
+    "照片转姿势": ["mocap_studio_ops", "pose_library_ops"],
+    "ポーズ集": ["pose_library_ops", "ref_sandbox_stage", "ref_sandbox_pose"],
+    "デッサン人形": ["ref_sandbox_stage", "ref_sandbox_pose", "pose_library_ops"],
+}

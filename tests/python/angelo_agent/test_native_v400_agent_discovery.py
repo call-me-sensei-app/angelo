@@ -250,10 +250,15 @@ class McpResourcesAndOfflineGuideCliTests(unittest.TestCase):
                 self.assertIn("angelo://guides/beyond-blender", init["instructions"], mode_name)
                 res_list = srv.answer("resources/list", {})["resources"]
                 uris = [r["uri"] for r in res_list]
-                self.assertEqual(len(uris), 8, mode_name)
+                self.assertEqual(len(uris), 13, mode_name)
                 self.assertIn("angelo://guides/cad-bim-remodeling", uris)
                 self.assertIn("angelo://guides/subd-lowlod-modeling", uris)
                 self.assertIn("angelo://guides/heavy-scene", uris)
+                self.assertIn("angelo://guides/sparse-apic-fluid", uris)
+                self.assertIn("angelo://guides/tailor-airflow-ipc", uris)
+                self.assertIn("angelo://guides/vrm-vrma", uris)
+                self.assertIn("angelo://guides/jolt-physics", uris)
+                self.assertIn("angelo://guides/visual-diagnostics", uris)
                 for uri in uris:
                     read = srv.answer("resources/read", {"uri": uri})
                     self.assertEqual(read["contents"][0]["uri"], uri)
@@ -274,7 +279,27 @@ class McpResourcesAndOfflineGuideCliTests(unittest.TestCase):
             s_list = angelo_server_mcp.dispatch_rpc(
                 {"jsonrpc": "2.0", "id": 2, "method": "resources/list"}, "http://127.0.0.1:8420", mode=smode,
             )["result"]["resources"]
-            self.assertEqual(len(s_list), 8, smode)
+            self.assertEqual(len(s_list), 13, smode)
+            s_jolt = angelo_server_mcp.dispatch_rpc(
+                {"jsonrpc": "2.0", "id": 23, "method": "resources/read", "params": {"uri": "angelo://guides/jolt-physics"}},
+                "http://127.0.0.1:8420", mode=smode,
+            )["result"]
+            self.assertIn("Jolt 5.6", s_jolt["contents"][0]["text"])
+            s_tailor = angelo_server_mcp.dispatch_rpc(
+                {"jsonrpc": "2.0", "id": 24, "method": "resources/read", "params": {"uri": "angelo://guides/tailor-airflow-ipc"}},
+                "http://127.0.0.1:8420", mode=smode,
+            )["result"]
+            self.assertIn("Two-Way Coupled Airflow", s_tailor["contents"][0]["text"])
+            s_vd = angelo_server_mcp.dispatch_rpc(
+                {"jsonrpc": "2.0", "id": 25, "method": "resources/read", "params": {"uri": "angelo://guides/visual-diagnostics"}},
+                "http://127.0.0.1:8420", mode=smode,
+            )["result"]
+            self.assertIn("SILHOUETTE", s_vd["contents"][0]["text"])
+            s_vrm = angelo_server_mcp.dispatch_rpc(
+                {"jsonrpc": "2.0", "id": 22, "method": "resources/read", "params": {"uri": "angelo://guides/vrm-vrma"}},
+                "http://127.0.0.1:8420", mode=smode,
+            )["result"]
+            self.assertIn("vrm_studio_ops", s_vrm["contents"][0]["text"])
             s_read = angelo_server_mcp.dispatch_rpc(
                 {"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": "angelo://guides/hair-studio"}},
                 "http://127.0.0.1:8420", mode=smode,
@@ -344,6 +369,7 @@ class McpResourcesAndOfflineGuideCliTests(unittest.TestCase):
             (["--format", "text", "guide", "subd"], "subd_cage_ops"),
             (["guide", "readiness"], "unreal_render"),
             (["--format", "text", "guide", "vfx"], "vfx_shot_ops"),
+            (["--format", "text", "guide", "apic"], "fluid_liquid_sim"),
         ):
             buf = io.StringIO()
             with redirect_stdout(buf):

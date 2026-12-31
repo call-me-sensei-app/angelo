@@ -256,7 +256,12 @@ class AuditTests(unittest.TestCase):
               "motion_combo_ops.py": "input_policy.overlay_passes(event, context.window_manager)",
               "pbr_brush_tool.py": "input_policy.overlay_passes(event, context.window_manager)",
               "char_conform_pin_modal.py": "input_policy.overlay_passes(event, context.window_manager)",
-              "rig_transfer_joints_modal.py": "input_policy.overlay_passes(event, context.window_manager)"}
+              "rig_transfer_joints_modal.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "animator_pivot_bank_modal.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "body_jiggle_region_modal.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "learn_lessons_runner.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "garment_tailor_seam_modal.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "voice_ui.py": "input_policy.overlay_passes(event, context.window_manager)"}
     REFRESH = ("intro.py", "card_host.py", "connect_hero.py", "providers_page_host.py", "flow_menu.py")
 
     def test_every_modal_handler_is_known_and_consults_the_policy(self):

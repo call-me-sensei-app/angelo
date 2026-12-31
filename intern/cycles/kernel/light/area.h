@@ -551,16 +551,18 @@ ccl_device_forceinline bool area_light_tree_parameters(const ccl_global KernelLi
   const float dot_u = dot(point_to_centroid, half_u);
   const float dot_v = dot(point_to_centroid, half_v);
 
-  /* Evaluate the 4 rectangle corners using inversesqrtf and precomputed centroid/axis dots. */
-  const float3 c0 = to_centroid - half_u - half_v;
-  const float3 c1 = to_centroid + half_u - half_v;
-  const float3 c2 = to_centroid - half_u + half_v;
-  const float3 c3 = to_centroid + half_u + half_v;
+  /* Expand ||to_centroid +/- half_u +/- half_v||^2 algebraically to avoid building 4 float3
+   * corner vectors and 4 vector dot products. Include 2 * dot(half_u, half_v) so sheared
+   * area-light transforms remain exact. */
+  const float base_dist_sq = max_dist_sq + 0.25f * (sqr(klight->area.len_u) + sqr(klight->area.len_v));
+  const float du = 2.0f * min_distance * dot_u;
+  const float dv = 2.0f * min_distance * dot_v;
+  const float duv = 2.0f * dot(half_u, half_v);
 
-  const float d0_sq = len_squared(c0);
-  const float d1_sq = len_squared(c1);
-  const float d2_sq = len_squared(c2);
-  const float d3_sq = len_squared(c3);
+  const float d0_sq = base_dist_sq - du - dv + duv;
+  const float d1_sq = base_dist_sq + du - dv - duv;
+  const float d2_sq = base_dist_sq - du + dv - duv;
+  const float d3_sq = base_dist_sq + du + dv + duv;
 
   const float inv_d0 = (d0_sq > 0.0f) ? inversesqrtf(d0_sq) : 0.0f;
   const float inv_d1 = (d1_sq > 0.0f) ? inversesqrtf(d1_sq) : 0.0f;

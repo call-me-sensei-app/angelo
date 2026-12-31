@@ -228,7 +228,7 @@ def paint(state, region_width, region_height, scale):
     width, height = region_width / scale, region_height / scale
     canvas_rtl.begin(width)
     try:
-        with scissor_rect.host(), scissor_rect.scope() as clipping:   # The list, then the scrollbar; Blender's back.
+        with tk.themed(), scissor_rect.host(), scissor_rect.scope() as clipping:   # The list, then the scrollbar; Blender's back.
             items = state["rows"]
             wrap_rows(chat_view, items, menu_width(width))
             # The box stays under its button in every language (the top bar is not mirrored); only its content mirrors:

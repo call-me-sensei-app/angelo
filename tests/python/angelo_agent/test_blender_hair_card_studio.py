@@ -33,6 +33,7 @@ from angelo_agent import (  # noqa: E402
     hair_card_studio_spec as hc_spec,
     hair_card_studio_ui as hc_ui,
     scene_queries,
+    scene_settings,
     ui,
 )
 from test_blender_cloth_refit import _run_program  # noqa: E402
@@ -103,7 +104,7 @@ def run():
     # 1. Read-only inspect_hair_cards before creating any hair asset
     ro = agent_catalog_readonly.execute_read_only_program(window, {
         "mode": "PREVIEW",
-        "operations": [{"kind": "inspect_hair_cards", "target": None, "parameters": {"include": ["presets", "schema"]}}],
+        "operations": [{"kind": "inspect_hair_cards", "target": scene_settings.scene_handle(scene), "parameters": {"include": ["presets", "schema"]}}],
     })
     assert ro is not None and ro["read_only"] is True and ro["scene_changed"] is False
     ro_res = ro["operation_results"][0]["result"]
@@ -149,7 +150,7 @@ def run():
     r_hc = scene_queries.object_revision(window, hc_obj)
     ro2 = agent_catalog_readonly.execute_read_only_program(window, {
         "mode": "PREVIEW",
-        "operations": [{"kind": "inspect_hair_cards", "target": None, "parameters": {"hair_object": h_hc, "include": ["audit", "recipe", "export_preflight"]}}],
+        "operations": [{"kind": "inspect_hair_cards", "target": scene_settings.scene_handle(scene), "parameters": {"hair_object": h_hc, "include": ["audit", "recipe", "export_preflight"]}}],
     })
     insp = ro2["operation_results"][0]["result"]
     assert insp.get("revision") == 1, f"Unexpected inspect result: {insp}"

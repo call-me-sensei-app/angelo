@@ -82,32 +82,34 @@ if spec.get("engine"):   # Collision in the form this engine reads, on this copy
 folder = os.path.dirname(target)
 descriptor, scratch = tempfile.mkstemp(prefix=".angelo-link-", suffix=os.path.splitext(target)[1], dir=folder)
 os.close(descriptor)
+from angelo_agent.engine_export_state import suppress_camera_flatten as _suppress_cam_flatten
 try:
-    if exporter == "fbx":
-        addon_utils.enable("io_scene_fbx", default_set=False, persistent=False)
-        if "object_types" in options:
-            options["object_types"] = set(options["object_types"])
-        result = bpy.ops.export_scene.fbx(filepath=scratch, check_existing=False, use_selection=False, **options)
-    else:
-        addon_utils.enable("io_scene_gltf2", default_set=False, persistent=False)
-        for item in baked:   # export_baked.plan's "used": this copy only, never saved.
-            # By (name, library) when given (engine_link_assets.baked_for_save): a linked object or material may share
-            # a local one's name.
-            keys = (item[0], item[1]) if len(item) == 2 else ((item[0], item[2]), (item[1], item[3]))
-            obj, material = bpy.data.objects.get(keys[0]), bpy.data.materials.get(keys[1])
-            if obj is not None and material is not None:
-                # A linked object stays linked (made local, its linked children and users would lose it), so its
-                # parents, constraints and collections hold; this copy's own writes reach it all the same.
-                data = obj.data
-                if data.library is not None or data.override_library is not None or data.users > 1:
-                    obj.data = data.copy()   # Its own mesh: an object sharing it keeps its materials, a linked one too.
-                if not obj.material_slots:   # As the web export writes it (export_baked.substitute).
-                    obj.data.materials.append(material)
-                for slot in obj.material_slots:   # On the mesh: the exporter reads a modified mesh's materials.
-                    slot.link, slot.material = 'DATA', material
-        result = bpy.ops.export_scene.gltf(filepath=scratch, check_existing=False, export_format="GLB",
-                                           will_save_settings=False, use_active_scene=True, use_selection=False,
-                                           **options)
+    with _suppress_cam_flatten():
+        if exporter == "fbx":
+            addon_utils.enable("io_scene_fbx", default_set=False, persistent=False)
+            if "object_types" in options:
+                options["object_types"] = set(options["object_types"])
+            result = bpy.ops.export_scene.fbx(filepath=scratch, check_existing=False, use_selection=False, **options)
+        else:
+            addon_utils.enable("io_scene_gltf2", default_set=False, persistent=False)
+            for item in baked:   # export_baked.plan's "used": this copy only, never saved.
+                # By (name, library) when given (engine_link_assets.baked_for_save): a linked object or material may share
+                # a local one's name.
+                keys = (item[0], item[1]) if len(item) == 2 else ((item[0], item[2]), (item[1], item[3]))
+                obj, material = bpy.data.objects.get(keys[0]), bpy.data.materials.get(keys[1])
+                if obj is not None and material is not None:
+                    # A linked object stays linked (made local, its linked children and users would lose it), so its
+                    # parents, constraints and collections hold; this copy's own writes reach it all the same.
+                    data = obj.data
+                    if data.library is not None or data.override_library is not None or data.users > 1:
+                        obj.data = data.copy()   # Its own mesh: an object sharing it keeps its materials, a linked one too.
+                    if not obj.material_slots:   # As the web export writes it (export_baked.substitute).
+                        obj.data.materials.append(material)
+                    for slot in obj.material_slots:   # On the mesh: the exporter reads a modified mesh's materials.
+                        slot.link, slot.material = 'DATA', material
+            result = bpy.ops.export_scene.gltf(filepath=scratch, check_existing=False, export_format="GLB",
+                                               will_save_settings=False, use_active_scene=True, use_selection=False,
+                                               **options)
     if "FINISHED" not in result or not os.path.getsize(scratch):
         raise RuntimeError("Blender's %s exporter didn't write the file" % exporter)
     if os.path.exists(target):

@@ -158,8 +158,7 @@ class UVCheckerCard(kit.BaseCard):
         self._label(b, iface_(PATTERN))
         b.segmented("pattern", [(value, iface_(label)) for value, label in PATTERNS], s.pattern, width=b.inner,
                     enabled=enabled)
-        b.gap(6)
-        b.paragraph(iface_(WHY[s.pattern]), 12, kit.MUTED)
+        b.caption(iface_(WHY[s.pattern]), 12)
         if s.pattern in {"TEXEL_DENSITY", "STRETCH"}:
             steps = DENSITY_STEPS if s.pattern == "TEXEL_DENSITY" else STRETCH_STEPS
             b.gap(4)

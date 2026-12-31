@@ -8,15 +8,20 @@ Imports NO ``bpy`` and NO ``numpy`` (host-tested in LTR & RTL).
 from . import animator_pack_card_sections as sections, card_fold, card_keep_clear as keep, card_kit as kit
 from .studios.body_jiggle import card_section as jiggle_section
 from .studios.mocap_studio import card_section as mocap_vid_sec
+from .studios.parametric_character import card_section as param_sec
+from .studios.procedural_motion import card_section as proc_motion_sec
 from .animator_pack_card_text import (  # noqa: F401
-    ADD_IK_BTN, ANTIPOP_BTN, ANTIPOP_CHECK_BTN, ANTIPOP_CONTACT_CHOICES, ANTIPOP_CONTACT_LABEL,
+    ADD_IK_BTN, ANTIPOP_BTN, ANTIPOP_BTN_ARMS, ANTIPOP_BTN_LIMBS, ANTIPOP_CHECK_ARMS_BTN, ANTIPOP_CHECK_BTN,
+    ANTIPOP_CHECK_LIMBS_BTN, ANTIPOP_CONTACT_CHOICES, ANTIPOP_CONTACT_LABEL, ANTIPOP_HUD_OFF_BTN, ANTIPOP_HUD_ON_BTN,
     ANTIPOP_JUMP_NEXT_BTN, ANTIPOP_JUMP_PREV_BTN, ANTIPOP_JUMP_WORST_BTN, ANTIPOP_LEG_BOTH, ANTIPOP_LEG_CHOICES,
-    ANTIPOP_LEG_LEFT, ANTIPOP_LEG_RIGHT, ANTIPOP_LEGS_LABEL, ANTIPOP_MODE_CHOICES, ANTIPOP_MODE_LABEL,
-    ANTIPOP_MORE_SECTION, ANTIPOP_PIN_AUTO, ANTIPOP_PIN_FREE, ANTIPOP_PIN_LABEL, ANTIPOP_PIN_LOCK,
-    ANTIPOP_PRESET_BALANCED, ANTIPOP_PRESET_CRISP, ANTIPOP_PRESET_SOFT, ANTIPOP_SECTION,
-    ANTIPOP_THRESHOLD_CHOICES, ANTIPOP_THRESHOLD_LABEL, APPLY_EASE_BTN, APPLY_MASK_BTN, BAKE_FK_BTN, BAKE_IK_BTN,
-    BUILD_PICKER_BTN, CHIP_ARMS_MODE, CHIP_BONE, CHIP_DONE, CHIP_LEGS_MODE, CHIP_NEED_CAMERA, CHIP_NEED_PARENT,
-    CHIP_NEED_TARGET, CHIP_OVERLAY_ON, CHIP_PREVIEW, CHIP_RIG, CHIP_TARGET, CHIP_WARN, CLEAR_OVERLAY_BTN, DONE,
+    ANTIPOP_LEG_LEFT, ANTIPOP_LEG_RIGHT, ANTIPOP_LEGS_LABEL, ANTIPOP_LIMB_SCOPE_CHOICES, ANTIPOP_LIVE_SOFT_MIX_BTN,
+    ANTIPOP_LIVE_SOFT_OFF_BTN, ANTIPOP_LIVE_SOFT_ON_BTN, ANTIPOP_LIVE_SOFT_REMOVE_BTN, ANTIPOP_MODE_CHOICES,
+    ANTIPOP_MODE_LABEL, ANTIPOP_MORE_SECTION, ANTIPOP_PIN_AUTO, ANTIPOP_PIN_FREE, ANTIPOP_PIN_LABEL, ANTIPOP_PIN_LOCK,
+    ANTIPOP_PRESET_BALANCED, ANTIPOP_PRESET_CRISP, ANTIPOP_PRESET_SOFT, ANTIPOP_PRESET_SUBTLE, ANTIPOP_SECTION,
+    ANTIPOP_STRENGTH_LABEL, ANTIPOP_THRESHOLD_CHOICES, ANTIPOP_THRESHOLD_LABEL, APPLY_EASE_BTN, APPLY_MASK_BTN,
+    BAKE_FK_BTN, BAKE_IK_BTN, BUILD_PICKER_BTN, CHIP_ARMS_MODE, CHIP_BONE, CHIP_DONE, CHIP_HUD, CHIP_LEGS_MODE,
+    CHIP_NEED_CAMERA, CHIP_NEED_PARENT, CHIP_NEED_TARGET, CHIP_OVERLAY_ON, CHIP_PIVOT, CHIP_PREVIEW, CHIP_RIG,
+    CHIP_SOFT_IK, CHIP_TARGET, CHIP_WARN, CLEAR_OVERLAY_BTN, DONE,
     EASE_CARD_CHOICES, EASE_LOCK_SHAPE_TOGGLE, EASE_PER_SEGMENT_TOGGLE, EDIT_TRAIL_BTN, ERROR_KIND,
     EVEN_SPEED_BTN, FACE_BANK_CHOICES, FACE_BANK_LABEL, FACE_FORWARD_CHOICES, FACE_FORWARD_LABEL,
     FACE_FULL_3D_TOGGLE, FACE_TRAVEL_BTN, FACE_TRAVEL_SECTION_LABEL, FRAME_RANGE_LABEL, GHOST_BTN,
@@ -54,7 +59,8 @@ class AnimatorPackCard(kit.BaseCard):
     scene_actions = frozenset({
         "space_switch", "apply_mask", "add_ik", "add_arm_ik",
         "snap_ik", "snap_fk", "bake_ik", "bake_fk", "toggle_ik_vis",
-        "check_knee_pop", "soften_knee_pop",
+        "check_knee_pop", "soften_knee_pop", "live_soft_ik_toggle", "live_soft_ik_remove", "live_soft_ik_strength",
+        "limb_hud_toggle",
         "antipop_jump_worst", "antipop_jump_prev", "antipop_jump_next",
         "show_trail", "edit_trail_knots", "smooth_3d_arc", "even_3d_arc", "capture_ghosts", "toggle_live_trail", "toggle_speed_labels",
         "apply_ease_preset", "apply_even_speed", "apply_face_travel", "restore_face_travel",
@@ -62,12 +68,15 @@ class AnimatorPackCard(kit.BaseCard):
         "live_puppet", "live_hand_feel", "tween_slider", "plant_feet", "mirror_pose",
         "scrub_slider", "toggle_sliders_bar",
         "temp_pivot_create", "temp_pivot_bake",
+        "pivot_bank_modal", "pivot_bank_presets", "pivot_bank_add", "pivot_bank_select",
         "pivot_session_start", "pivot_session_add", "pivot_session_relocate", "pivot_session_bake", "pivot_session_cancel",
         "xform_copy", "xform_paste", "xform_hold",
         "global_offset_current", "repath_extract", "repath_apply",
         "mirror_anim", "mirror_anim_half",
         "selset_save", "selset_auto", "selset_select", "selset_key", "selset_reset",
-        "pose_save", "clip_save", "pose_blend_apply", "pose_mirror_blend", "com_hud", "secondary_overlap",
+        "pose_save", "clip_save", "pose_blend_apply", "pose_mirror_blend",
+        "starter_pose_apply", "starter_pose_mirror", "starter_pose_random",
+        "com_hud", "secondary_overlap",
         "rig_blueprint_build", "rig_ref_layer_add", "rig_blueprint_rebuild",
         "shot_sculpt_quick", "sticky_pin_quick", "delta_mush_apply",
         "skin_layers_compile", "zm_cache_build", "zm_cache_clear",
@@ -75,14 +84,16 @@ class AnimatorPackCard(kit.BaseCard):
         "mocap_live_start", "mocap_live_stop", "mocap_calibrate", "mocap_rec_start", "mocap_rec_stop",
         "mocap_vid_download", "mocap_vid_capture", "mocap_vid_cancel",
         "mocap_grant_approve", "mocap_grant_dismiss",
-        "mocap_check", "mocap_clean_fix", "mocap_pin_contacts", "mocap_balance",
+        "mocap_check", "mocap_clean_fix", "mocap_clean_face", "mocap_face_toggle_raw", "mocap_face_revert",
+        "mocap_pin_contacts", "mocap_balance",
         "mocap_make_loop", "mocap_mirror_take", "mocap_offset_layer", "mocap_bake_offset",
         "mech_detect", "mech_rig_vehicle", "mech_gear_train", "mech_piston", "mech_cable",
         "ref_deck_toggle", "ref_deck_add", "ref_deck_sheet", "ref_deck_grid",
         "ref_deck_board_select", "ref_deck_board_add", "ref_deck_opacity",
-        "ref_deck_sync_here", "ref_deck_speed_toggle", "ref_deck_flip_v", "ref_deck_clear_draw", "ref_deck_remove",
+        "ref_deck_sync_here", "ref_deck_speed_toggle", "ref_deck_flip_h", "ref_deck_flip_v", "ref_deck_grayscale",
+        "ref_deck_guide_cycle", "ref_deck_clear_frame", "ref_deck_clear_draw", "ref_deck_reset_ab", "ref_deck_remove",
         "jiggle_setup", "jiggle_update", "jiggle_test_bounce", "jiggle_adjust_regions", "jiggle_remove", "jiggle_export",
-    })
+    }) | proc_motion_sec.PM_CARD_ACTIONS | param_sec.ANIMATOR_SEC_CHAIN_ACTIONS
 
     def __init__(self, source):
         self.source = source
@@ -108,14 +119,20 @@ class AnimatorPackCard(kit.BaseCard):
         self.hide_inactive_ik = True
         self.antipop_threshold = "0.955"
         self.antipop_legs = "BOTH"
+        self.antipop_limb_scope = "LEGS"
+        self.antipop_jitter = "0.0"
         self.antipop_mode = "AUTO"
         self.antipop_contact = "AUTO"
         self.antipop_pin = "AUTO"
         self.antipop_output = "BASE"
         self.antipop_key_mode = "DENSE"
+        self.antipop_live_strength = "1.0"
         self.pivot_source = "CURSOR"
         self.pivot_base_motion = "HOLD"
         self.pivot_output = "BASE"
+        self.pivot_key_mode = "DENSE"
+        self.bank_pivot_page = 0
+        self.ref_deck_board_page = 0
         self.antipop_open = False
         self.antipop_more_open = False
         self.antipop_diag = None   # (cache_key, worst_frame, incident_frames, notice_kind, summary_text)
@@ -131,7 +148,11 @@ class AnimatorPackCard(kit.BaseCard):
         self.mocap_open = False
         self.mocap_tab = "PERFORM"
         self.mocap_protocol = "VMC"
+        self.mocap_face_preset = "ADAPTIVE"
+        self.mocap_face_strength = "1.0"
         mocap_vid_sec.init_video_state(self)
+        proc_motion_sec.init_pm_state(self)
+        param_sec.init_animator_sec_state(self)
         self.jiggle_open = False
         self.jiggle_more_open = False
         self.jiggle_breast = True
@@ -142,11 +163,16 @@ class AnimatorPackCard(kit.BaseCard):
         self.jiggle_mode = "MESH"
         self.jiggle_loop = False
         self.jiggle_asym = True
+        self.jiggle_cloth_fabric = "SILK_CHIFFON"
+        self.jiggle_fabric_zone_mode = "UNIFORM"
         self._jiggle_sync_key = None
         self._jiggle_regions_dirty = False
         self.picker_open = False
         self.pose_entry = ""
         self.pose_blend = "0.5"
+        self.starter_pose_cat = "STANDING"
+        self.starter_pose_id = "contrapposto_classic"
+        self._starter_rand_n = 1
         self.trail_space = "WORLD"
         self.slider_mode = "TWEEN"
         self.offset_space = "WORLD"
@@ -160,38 +186,84 @@ class AnimatorPackCard(kit.BaseCard):
         self.screen = keep.NOTHING
         self.region_h = 0
 
+    _PRIMARY_SECTIONS = (
+        "antipop_open", "ik_fk_open", "space_mask_open", "trail_open",
+        "pro_tools_open", "pose_lib_open", "mocap_open", "picker_open",
+    )
+
+    def _open_primary(self, target_attr):
+        """Mutually exclusive primary disclosure opener keeping card height strictly inside 760/860/820 px caps."""
+        self._puppet_open = (target_attr == "_puppet_open")
+        for attr in self._PRIMARY_SECTIONS:
+            setattr(self, attr, attr == target_attr)
+
     def select_target_tab(self, target_tab):
         tok = str(target_tab or "").strip().upper()
-        if tok in ("TRAILS", "MOTION_PATHS"):
-            self.trail_open = True
+        if tok in ("ANTIPOP", "SOFT_IK", "LIVE_SOFT_IK", "LIMB_HUD"):
+            self._open_primary("antipop_open")
+        elif tok in ("PIVOT_BANK", "MULTI_PIVOT", "PRO_TOOLS"):
+            self._open_primary("pro_tools_open")
+        elif tok in ("TRAILS", "MOTION_PATHS"):
+            self._open_primary("trail_open")
             self.trail_tab = "TRAIL"
         elif tok in ("REF_DECK", "MOTION_REF_DECK"):
-            self.trail_open = True
+            self._open_primary("trail_open")
             self.trail_tab = "REF_DECK"
         elif tok == "POSE_LIBRARY":
-            self.pose_lib_open = True
+            self._open_primary("pose_lib_open")
             self.pose_lib_tab = "POSE"
         elif tok in ("RIG_SCULPT", "RIG_ANIM_STUDIO", "MODULAR_RIG"):
-            self._puppet_open = False
-            self.pose_lib_open = True
+            self._open_primary("pose_lib_open")
             self.pose_lib_tab = "RIG_SCULPT"
+        elif tok in ("SECONDARY_CHAINS", "SKIRT_BONES", "SPRING_CHAINS"):
+            self._open_primary("pose_lib_open")
+            self.pose_lib_tab = "RIG_SCULPT"
+            self.sec_chains_open = True
         elif tok in ("MOCAP", "PERFORM", "VIDEO", "VIDEO_CAPTURE", "CLEAN", "LOOPS", "MECH", "VEHICLE", "VEHICLE_MECH_RIG"):
-            self.mocap_open = True
+            self._open_primary("mocap_open")
             self.mocap_tab = (
                 "MECH" if tok in ("MECH", "VEHICLE", "VEHICLE_MECH_RIG")
                 else ("VIDEO" if tok in ("VIDEO", "VIDEO_CAPTURE")
                       else ("CLEAN" if tok == "CLEAN" else ("LOOPS" if tok == "LOOPS" else "PERFORM")))
             )
         elif tok in ("JIGGLE", "BODY_JIGGLE"):
-            self._puppet_open = False
-            self.pose_lib_open = True
+            self._open_primary("pose_lib_open")
             self.pose_lib_tab = "JIGGLE"
             self.jiggle_open = True
+        elif tok in ("PROCEDURAL_MOTION", "PROC_MOTION", "TRAVERSAL", "GAIT"):
+            self._open_primary("pose_lib_open")
+            self.pose_lib_tab = "PROC_MOTION"
+            self.pm_open = True
         self.open_choice = None
         self._version += 1
 
+    def reveal_control(self, action, value=None):
+        """Unfold card and reveal the section owning ``action`` for Coach spotlighting."""
+        if self.fold.folded:
+            self.fold.folded = False
+            SESSION["collapsed"] = False
+        act = str(action or "")
+        if act in proc_motion_sec.PM_CARD_ACTIONS or act.startswith("pm_") or act == "toggle_proc_motion":
+            self._open_primary("pose_lib_open")
+            self.pose_lib_tab = "PROC_MOTION"
+            self.pm_open = True
+        elif act in param_sec.ANIMATOR_SEC_CHAIN_ACTIONS or act.startswith("sec_chain") or act == "toggle_sec_chains":
+            self._open_primary("pose_lib_open")
+            self.pose_lib_tab = "RIG_SCULPT"
+            self.sec_chains_open = True
+        elif act.startswith(("antipop_", "live_soft_ik", "limb_hud")) or act in ("check_knee_pop", "soften_knee_pop", "toggle_antipop"):
+            self._open_primary("antipop_open")
+        elif act.startswith(("pivot_bank", "pivot_session", "temp_pivot")) or act == "toggle_pro_tools":
+            self._open_primary("pro_tools_open")
+        elif act.startswith("ref_deck"):
+            self._open_primary("trail_open")
+            self.trail_tab = "REF_DECK"
+        self.open_choice = None
+        self._version += 1
+        return True
+
     def _antipop_cache_key(self, armature_name):
-        return (armature_name, self.frame_range, self.antipop_legs, self.antipop_threshold)
+        return (armature_name, self.frame_range, self.antipop_legs, self.antipop_limb_scope, self.antipop_threshold)
 
     def set_antipop_diag(self, armature_name, worst_frame, incident_frames, notice_kind, summary_text):
         self.antipop_diag = (
@@ -228,7 +300,7 @@ class AnimatorPackCard(kit.BaseCard):
         self._jiggle_sync_key = key
         self._jiggle_regions_dirty = False
         if state.jiggle_configured:
-            if state.jiggle_mode in ("MESH", "BONE"):
+            if state.jiggle_mode in ("MESH", "BONE", "COUPLED_IPC"):
                 self.jiggle_mode = state.jiggle_mode
             if state.jiggle_preset in ("FIRM", "NATURAL", "SOFT", "STYLIZED"):
                 self.jiggle_preset = state.jiggle_preset
@@ -240,6 +312,10 @@ class AnimatorPackCard(kit.BaseCard):
             self.jiggle_glute = bool(state.jiggle_glute)
             self.jiggle_loop = bool(state.jiggle_loop)
             self.jiggle_asym = bool(state.jiggle_asym)
+            if state.jiggle_cloth_fabric in ("SILK_CHIFFON", "MEASURED_JERSEY", "COTTON_POPLIN", "HEAVY_DENIM"):
+                self.jiggle_cloth_fabric = state.jiggle_cloth_fabric
+            if state.jiggle_fabric_zone_mode in ("UNIFORM", "ANATOMICAL"):
+                self.jiggle_fabric_zone_mode = state.jiggle_fabric_zone_mode
 
     def drag(self, x, top):
         SESSION["anchor"] = (x, self.region_h - top)
@@ -265,7 +341,8 @@ class AnimatorPackCard(kit.BaseCard):
             state.ik_limb_states, state.ik_controls_visible, state.has_existing_leg_ik,
             state.has_camera, state.has_temp_pivot, state.has_repath_curve,
             state.has_xform_clip, state.has_face_travel_backup, state.live_trail, state.speed_labels_on, state.selection_sets,
-            state.pose_entries, state.pivot_session_count, state.ref_deck_clip_count, state.ref_deck_open,
+            state.pose_entries, state.pivot_session_count, state.live_soft_ik_on, state.limb_hud_on,
+            state.bank_pivots, state.active_bank_pivot, state.ref_deck_clip_count, state.ref_deck_open,
             state.ref_deck_active_board_id, state.ref_deck_boards, state.ref_deck_grid, state.ref_deck_opacity, state.ref_deck_selected_clip,
             mocap_vid_sec.video_version_key(self, state),
             state.jiggle_configured, state.jiggle_mode, state.jiggle_anim_changed,
@@ -276,16 +353,19 @@ class AnimatorPackCard(kit.BaseCard):
             self.face_forward_axis, self.face_full_3d, self.face_bank_strength, self.trail_tab, self.ref_deck_grid,
             self.trail_space, self.slider_mode, self.offset_space, self.active_selset,
             self.frame_range, self.ik_limb, self.ik_step, self.hide_inactive_ik,
-            self.antipop_threshold, self.antipop_legs, self.antipop_mode,
+            self.antipop_threshold, self.antipop_legs, self.antipop_limb_scope, self.antipop_jitter, self.antipop_mode,
             self.antipop_contact, self.antipop_pin, self.antipop_output, self.antipop_key_mode,
-            self.pivot_source, self.pivot_base_motion, self.pivot_output,
+            self.pivot_source, self.pivot_base_motion, self.pivot_output, self.pivot_key_mode,
             self.antipop_open, self.antipop_more_open, self.antipop_diag,
             self.puppet_open, self.ik_fk_open, self.space_mask_open,
-            self.trail_open, self.pro_tools_open, self.pose_lib_open, self.pose_lib_tab, self.rig_preset, self.pose_entry, self.pose_blend,
+            self.trail_open, self.pro_tools_open, self.pose_lib_open, self.pose_lib_tab, self.rig_preset,
+            self.pose_entry, self.pose_blend, self.starter_pose_cat, self.starter_pose_id,
             self.jiggle_open, self.jiggle_more_open, self.jiggle_breast, self.jiggle_glute,
             self.jiggle_preset, self.jiggle_support, self.jiggle_amount, self.jiggle_mode,
-            self.jiggle_loop, self.jiggle_asym,
+            self.jiggle_loop, self.jiggle_asym, self.jiggle_cloth_fabric, self.jiggle_fabric_zone_mode,
             self.mocap_open, self.mocap_tab, self.mocap_protocol,
+            proc_motion_sec.pm_version_tuple(self),
+            param_sec.animator_sec_version_key(self),
             self.picker_open, self.picker_page, self.open_choice,
             self.status, self.error, self.fold.folded, SESSION["anchor"], self._version, language(),
         )
@@ -396,30 +476,60 @@ class AnimatorPackCard(kit.BaseCard):
             self.fold.toggle()
             SESSION["collapsed"] = self.fold.folded
         elif action == "toggle_antipop":
-            self.antipop_open, self.open_choice = not self.antipop_open, None
+            if self.antipop_open:
+                self.antipop_open = False
+            else:
+                self._open_primary("antipop_open")
+            self.open_choice = None
         elif action == "toggle_antipop_more":
             self.antipop_more_open, self.open_choice = not self.antipop_more_open, None
         elif action == "toggle_ik_fk":
-            self.ik_fk_open, self.open_choice = not self.ik_fk_open, None
+            if self.ik_fk_open:
+                self.ik_fk_open = False
+            else:
+                self._open_primary("ik_fk_open")
+            self.open_choice = None
         elif action == "toggle_space_mask":
-            self.space_mask_open, self.open_choice = not self.space_mask_open, None
+            if self.space_mask_open:
+                self.space_mask_open = False
+            else:
+                self._open_primary("space_mask_open")
+            self.open_choice = None
         elif action == "toggle_trail":
-            self.trail_open, self.open_choice = not self.trail_open, None
+            if self.trail_open:
+                self.trail_open = False
+            else:
+                self._open_primary("trail_open")
+            self.open_choice = None
         elif action == "toggle_pro_tools":
-            self.pro_tools_open, self.open_choice = not self.pro_tools_open, None
+            if self.pro_tools_open:
+                self.pro_tools_open = False
+            else:
+                self._open_primary("pro_tools_open")
+            self.open_choice = None
         elif action == "toggle_pose_lib":
-            self.pose_lib_open, self.open_choice = not self.pose_lib_open, None
-        elif action == "pose_lib_tab" and value in ("POSE", "JIGGLE", "RIG_SCULPT"):
+            if self.pose_lib_open:
+                self.pose_lib_open = False
+            else:
+                self._open_primary("pose_lib_open")
+            self.open_choice = None
+        elif action == "pose_lib_tab" and value in ("POSE", "JIGGLE", "RIG_SCULPT", "PROC_MOTION"):
             self.pose_lib_tab, self.open_choice = value, None
             if value == "JIGGLE":
                 self.jiggle_open = True
+            elif value == "PROC_MOTION":
+                self.pm_open = True
         elif action == "pose_subtab" and value in ("POSE_LIB", "RIG_SCULPT"):
             self.pose_lib_tab = "POSE" if value == "POSE_LIB" else "RIG_SCULPT"
             self.open_choice = None
         elif action == "rig_preset" and value in ("HUMANOID_FULL", "HUMANOID_FACE_CURVES", "QUADRUPED_MODULAR", "STYLIZED_CREATURE"):
             self.rig_preset, self.open_choice = value, None
         elif action == "toggle_mocap":
-            self.mocap_open, self.open_choice = not self.mocap_open, None
+            if self.mocap_open:
+                self.mocap_open = False
+            else:
+                self._open_primary("mocap_open")
+            self.open_choice = None
         elif action == "toggle_jiggle":
             self.jiggle_open, self.open_choice = not self.jiggle_open, None
         elif action == "toggle_jiggle_more":
@@ -436,8 +546,12 @@ class AnimatorPackCard(kit.BaseCard):
             self.jiggle_support, self.open_choice = value, None
         elif action == "jiggle_amount" and value in ("0.35", "0.70", "1.0", "1.4"):
             self.jiggle_amount, self.open_choice = value, None
-        elif action == "jiggle_mode" and value in ("MESH", "BONE"):
+        elif action == "jiggle_mode" and value in ("MESH", "BONE", "COUPLED_IPC"):
             self.jiggle_mode, self.open_choice = value, None
+        elif action == "jiggle_cloth_fabric" and value in ("SILK_CHIFFON", "MEASURED_JERSEY", "COTTON_POPLIN", "HEAVY_DENIM"):
+            self.jiggle_cloth_fabric, self.open_choice = value, None
+        elif action == "jiggle_fabric_zone_mode" and value in ("UNIFORM", "ANATOMICAL"):
+            self.jiggle_fabric_zone_mode, self.open_choice = value, None
         elif action == "jiggle_toggle_loop":
             self.jiggle_loop = not self.jiggle_loop
         elif action == "jiggle_toggle_asym":
@@ -446,16 +560,41 @@ class AnimatorPackCard(kit.BaseCard):
             self.mocap_tab, self.open_choice = value, None
         elif action == "mocap_protocol":
             self.mocap_protocol, self.open_choice = str(value or "VMC"), None
-        elif mocap_vid_sec.handle_video_action(self, action):
+        elif action == "mocap_face_preset" and value in ("LIGHT", "ADAPTIVE", "STRONG"):
+            self.mocap_face_preset, self.open_choice = value, None
+        elif action == "mocap_face_strength" and value in ("0.5", "0.8", "1.0"):
+            self.mocap_face_strength, self.open_choice = value, None
+        elif mocap_vid_sec.handle_video_action(self, action, value):
+            pass
+        elif proc_motion_sec.handle_pm_ui_action(self, action, value):
+            pass
+        elif param_sec.handle_animator_sec_ui_action(self, action, value):
             pass
         elif action == "pose_entry":
             self.pose_entry, self.open_choice = str(value or ""), None
+        elif action == "starter_pose_cat":
+            from .studios.pose_library.pose_bank_data import starter_pose_choices
+            self.starter_pose_cat = str(value or "STANDING")
+            opts = starter_pose_choices(self.starter_pose_cat)
+            if opts and not any(k == self.starter_pose_id for k, _ in opts):
+                self.starter_pose_id = opts[0][0]
+            self.open_choice = None
+        elif action == "starter_pose_id":
+            self.starter_pose_id, self.open_choice = str(value or "contrapposto_classic"), None
         elif action == "pose_blend" and value in ("0.25", "0.5", "0.75", "1.0"):
             self.pose_blend, self.open_choice = value, None
         elif action == "toggle_picker":
-            self.picker_open, self.open_choice = not self.picker_open, None
+            if self.picker_open:
+                self.picker_open = False
+            else:
+                self._open_primary("picker_open")
+            self.open_choice = None
         elif action == "toggle_puppet":
-            self._puppet_open, self.open_choice = not self.puppet_open, None
+            if self.puppet_open:
+                self._puppet_open = False
+            else:
+                self._open_primary("_puppet_open")
+            self.open_choice = None
         elif action == "toggle_hide_inactive_ik":
             self.hide_inactive_ik = not self.hide_inactive_ik
         elif action == "frame_range" and value in ("AROUND_CURRENT", "SCENE_RANGE", "ACTION_RANGE"):
@@ -468,26 +607,57 @@ class AnimatorPackCard(kit.BaseCard):
         elif action == "antipop_threshold" and value in ("0.94", "0.955", "0.97", "0.985"):
             self.antipop_threshold, self.open_choice = value, None
             self.antipop_diag = None
+            sync_fn = getattr(self.source, "sync_live_antipop", None)
+            if callable(sync_fn):
+                sync_fn(self.antipop_threshold, self.antipop_limb_scope, self.antipop_legs)
         elif action == "antipop_legs" and value in ("BOTH", "LEFT", "RIGHT"):
             self.antipop_legs, self.open_choice = value, None
             self.antipop_diag = None
+        elif action == "antipop_limb_scope" and value in ("LEGS", "ARMS", "ALL"):
+            self.antipop_limb_scope, self.open_choice = value, None
+            self.antipop_diag = None
+            sync_fn = getattr(self.source, "sync_live_antipop", None)
+            if callable(sync_fn):
+                sync_fn(self.antipop_threshold, self.antipop_limb_scope, self.antipop_legs)
+        elif action == "antipop_limb_scope_cycle":
+            _ord_sc = ("LEGS", "ARMS", "ALL")
+            self.antipop_limb_scope = _ord_sc[(_ord_sc.index(self.antipop_limb_scope) + 1) % 3] if self.antipop_limb_scope in _ord_sc else "LEGS"
+            self.antipop_diag = None
+            sync_fn = getattr(self.source, "sync_live_antipop", None)
+            if callable(sync_fn):
+                sync_fn(self.antipop_threshold, self.antipop_limb_scope, self.antipop_legs)
+        elif action == "bank_pivot_page_next":
+            self.bank_pivot_page = int(self.bank_pivot_page) + 1
+        elif action == "ref_deck_board_page_next":
+            self.ref_deck_board_page = int(self.ref_deck_board_page) + 1
+        elif action == "antipop_jitter" and value in ("0.0", "0.35", "0.7"):
+            self.antipop_jitter, self.open_choice = value, None
+        elif action == "antipop_jitter_cycle":
+            _ord_j = ("0.0", "0.35", "0.7")
+            self.antipop_jitter = _ord_j[(_ord_j.index(self.antipop_jitter) + 1) % 3] if self.antipop_jitter in _ord_j else "0.0"
         elif action == "antipop_mode" and value in ("AUTO", "PELVIS_3D", "SOFT_IK_EFFECTOR"):
             self.antipop_mode, self.open_choice = value, None
         elif action == "antipop_contact" and value in ("AUTO", "GROUNDED", "ALL_FRAMES"):
             self.antipop_contact, self.open_choice = value, None
+        elif action == "antipop_contact_cycle":
+            _ord_c = ("AUTO", "GROUNDED", "ALL_FRAMES")
+            self.antipop_contact = _ord_c[(_ord_c.index(self.antipop_contact) + 1) % 3] if self.antipop_contact in _ord_c else "AUTO"
         elif action == "antipop_pin" and value in ("AUTO", "PIN", "FREE"):
             self.antipop_pin, self.open_choice = value, None
+        elif action == "antipop_pin_cycle":
+            _ord_p = ("AUTO", "PIN", "FREE")
+            self.antipop_pin = _ord_p[(_ord_p.index(self.antipop_pin) + 1) % 3] if self.antipop_pin in _ord_p else "AUTO"
         elif action == "antipop_output" and value in ("BASE", "OFFSET_LAYER"):
             self.antipop_output, self.open_choice = value, None
         elif action == "antipop_output_toggle":
             self.antipop_output = "OFFSET_LAYER" if self.antipop_output == "BASE" else "BASE"
         elif action == "antipop_key_mode" and value in ("DENSE", "KEYFRAMES_ONLY", "CURRENT_FRAME"):
             self.antipop_key_mode, self.open_choice = value, None
-        elif action == "pivot_source" and value in ("CURSOR", "FLOOR", "TARGET"):
+        elif action == "pivot_source" and value in ("CURSOR", "BANK", "FLOOR", "TARGET"):
             self.pivot_source, self.open_choice = value, None
         elif action == "pivot_source_cycle":
-            _ord = ("CURSOR", "FLOOR", "TARGET")
-            self.pivot_source = _ord[(_ord.index(self.pivot_source) + 1) % 3] if self.pivot_source in _ord else "CURSOR"
+            _ord = ("CURSOR", "FLOOR", "TARGET", "BANK")
+            self.pivot_source = _ord[(_ord.index(self.pivot_source) + 1) % len(_ord)] if self.pivot_source in _ord else "CURSOR"
         elif action == "pivot_base_motion" and value in ("HOLD", "PLAY"):
             self.pivot_base_motion, self.open_choice = value, None
         elif action == "pivot_base_toggle":
@@ -496,6 +666,8 @@ class AnimatorPackCard(kit.BaseCard):
             self.pivot_output, self.open_choice = value, None
         elif action == "pivot_output_toggle":
             self.pivot_output = "OFFSET_LAYER" if self.pivot_output == "BASE" else "BASE"
+        elif action == "pivot_key_mode_toggle":
+            self.pivot_key_mode = "SPARSE_FIT" if self.pivot_key_mode == "DENSE" else "DENSE"
         elif action == "picker_prev":
             self.picker_page = max(0, self.picker_page - 1)
         elif action == "picker_next":
@@ -566,13 +738,18 @@ class AnimatorPackCard(kit.BaseCard):
                     "trail_space": self.trail_space, "slider_mode": self.slider_mode, "offset_space": self.offset_space,
                     "frame_range": self.frame_range, "ik_limb": self.ik_limb, "ik_step": int(self.ik_step),
                     "hide_inactive_ik": bool(self.hide_inactive_ik), "antipop_threshold": float(self.antipop_threshold),
-                    "antipop_legs": self.antipop_legs, "antipop_mode": self.antipop_mode,
+                    "antipop_legs": self.antipop_legs, "antipop_limb_scope": self.antipop_limb_scope,
+                    "antipop_jitter": float(self.antipop_jitter), "antipop_mode": self.antipop_mode,
                     "antipop_contact": self.antipop_contact, "antipop_pin": self.antipop_pin,
                     "antipop_output": self.antipop_output, "antipop_key_mode": self.antipop_key_mode,
                     "pivot_source": self.pivot_source, "pivot_base_motion": self.pivot_base_motion,
-                    "pivot_output": self.pivot_output, "pose_entry": self.pose_entry,
+                    "pivot_output": self.pivot_output, "pivot_key_mode": self.pivot_key_mode, "pose_entry": self.pose_entry,
                     "pose_blend": float(self.pose_blend), "rig_preset": self.rig_preset,
+                    "starter_pose_cat": self.starter_pose_cat, "starter_pose_id": self.starter_pose_id,
+                    "starter_rand_seed": self._starter_rand_n,
                     "mocap_protocol": self.mocap_protocol,
+                    "mocap_face_preset": self.mocap_face_preset,
+                    "mocap_face_strength": float(self.mocap_face_strength),
                     "ref_deck_grid": str(value) if (action == "ref_deck_grid" and value in ("1X1", "2X1", "2X2", "3X3")) else self.ref_deck_grid,
                     **mocap_vid_sec.collect_video_params(self),
                     "jiggle_breast": bool(self.jiggle_breast), "jiggle_glute": bool(self.jiggle_glute),
@@ -580,10 +757,16 @@ class AnimatorPackCard(kit.BaseCard):
                     "jiggle_preset": self.jiggle_preset, "jiggle_support": self.jiggle_support,
                     "jiggle_amount": float(self.jiggle_amount), "jiggle_mode": self.jiggle_mode,
                     "jiggle_loop": bool(self.jiggle_loop), "jiggle_asym": bool(self.jiggle_asym),
+                    "jiggle_cloth_fabric": self.jiggle_cloth_fabric,
+                    "jiggle_fabric_zone_mode": self.jiggle_fabric_zone_mode,
+                    **proc_motion_sec.pm_options(self),
+                    **param_sec.animator_sec_options(self),
                 },
                 host,
             )
             if ok:
+                if action == "starter_pose_random":
+                    self._starter_rand_n += 1
                 if action == "ref_deck_grid" and value in ("1X1", "2X1", "2X2", "3X3"):
                     self.ref_deck_grid = str(value)
                 if action in ("jiggle_setup", "jiggle_update"):

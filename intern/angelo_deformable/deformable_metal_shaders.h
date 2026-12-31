@@ -691,7 +691,7 @@ kernel void k_stitch_grad(
     gs = diff * keff;
   } else {
     float dist = length(diff);
-    if (dist <= 1e-6f) return;
+    if (dist <= s_rest || dist <= 1e-6f) return;
     gs = diff * (keff * (dist - s_rest) / dist);
   }
   atomic_add_v3(grad, a, -gs);

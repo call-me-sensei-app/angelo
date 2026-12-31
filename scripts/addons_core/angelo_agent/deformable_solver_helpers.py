@@ -2,15 +2,17 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Internal NumPy plasticity/tearing/DAT helpers and Blender bake/modifier helpers for Deformable Physics."""
 
-import re
-import tempfile
+import hashlib, os, re, tempfile, uuid  # noqa: E401
 from pathlib import Path
 
 import numpy as np
 
-from .deformable_solver_spec import ATTR_TORN_FACE, CACHE_MOD_NAME, DEFORMABLE_REST_SK, TEAR_MOD_NAME, TEAR_NG_NAME
+from .deformable_solver_spec import ATTR_TORN_FACE, DEFORMABLE_REST_SK, TEAR_MOD_NAME, TEAR_NG_NAME
 from .deformable_solver_utils import write_pc2_point_cache
 from . import mesh_buffers
+
+_PC2_SESSION_TAG = uuid.uuid4().hex[:8]
+_PC2_DOC_EPOCH = [0, False]  # [load_post_count, hooked]
 
 
 def apply_dat_truncation(pos_prev, pos_cand, free_mask, *, body_query=None, body_thickness=0.003,
@@ -214,19 +216,13 @@ def scale_rest_state(sess, scale_factor):
     if sess.tet_cage is not None:
         return
     s = max(0.5, min(1.5, float(scale_factor)))
-    if len(sess._base_rest_lens):
-        sess.rest_lens = sess._base_rest_lens * s
-    if len(sess._base_bend_rest_dist):
-        sess.bend_rest_dist = sess._base_bend_rest_dist * s
+    if len(sess._base_rest_lens): sess.rest_lens = sess._base_rest_lens * s
+    if len(sess._base_bend_rest_dist): sess.bend_rest_dist = sess._base_bend_rest_dist * s
     if sess._base_tri_dm_inv is not None and len(sess._base_tri_dm_inv):
         sess._tri_dm_inv = (sess._base_tri_dm_inv / s).astype(np.float32)
         sess._tri_area = (sess._base_tri_area * (s * s)).astype(np.float32)
     if sess.native is not None:
-        sess.native.update_rest_state(
-            tri_dm_inv=sess._tri_dm_inv,
-            tri_area=sess._tri_area,
-            edge_rest_len=sess.rest_lens,
-        )
+        sess.native.update_rest_state(tri_dm_inv=sess._tri_dm_inv, tri_area=sess._tri_area, edge_rest_len=sess.rest_lens)
 
 
 def write_torn_face_attr(obj, torn_face_mask):
@@ -285,71 +281,94 @@ def attach_tear_geonodes_modifier(obj, *, track_id=None, remove_old_ng=True):
     return mod, ng
 
 
+def _default_pc2_doc_scope():
+    """Return a deterministic per-document folder name so default PC2 caches never collide across .blend files."""
+    try:
+        import bpy
+        bfp = str(getattr(bpy.data, "filepath", "") or "").strip()
+        if bfp:
+            return "doc_" + hashlib.sha256(str(Path(bfp).resolve()).encode("utf-8")).hexdigest()[:12]
+        if not _PC2_DOC_EPOCH[1] and hasattr(getattr(bpy, "app", None), "handlers"):
+            lp = getattr(bpy.app.handlers, "load_post", None)
+            if lp is not None:
+                def _bump(*_a): _PC2_DOC_EPOCH[0] += 1
+                try: _bump = bpy.app.handlers.persistent(_bump)
+                except Exception: pass
+                lp.append(_bump); _PC2_DOC_EPOCH[1] = True
+        ptr = bpy.data.as_pointer() if hasattr(bpy.data, "as_pointer") else id(bpy.data)
+        return "unsaved_" + hashlib.sha256(f"{_PC2_SESSION_TAG}:{os.getpid()}:{_PC2_DOC_EPOCH[0]}:{ptr}".encode("utf-8")).hexdigest()[:12]
+    except Exception:
+        return "host_" + hashlib.sha256(f"{_PC2_SESSION_TAG}:{os.getpid()}".encode("utf-8")).hexdigest()[:8]
+
+
 def safe_pc2_filepath(cache_dir, obj_name):
-    """Sanitize object name and confine ``.pc2`` point-cache destination strictly within ``cache_dir``."""
+    """Sanitize object name and confine ``.pc2`` destination strictly within ``cache_dir`` (per-document if default)."""
     if cache_dir:
         base_dir = Path(cache_dir)
     else:
+        doc_scope = _default_pc2_doc_scope()
         try:
             from . import private_roots
-            base_dir = private_roots.scratch_root() / "angelo-sim-cache"
+            base_dir = private_roots.scratch_root() / "angelo-sim-cache" / doc_scope
         except (ImportError, OSError, ValueError):
-            base_dir = Path(tempfile.gettempdir()) / "angelo-sim-cache"
-    out_dir = base_dir.resolve()
-    safe_stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(obj_name or "")).strip("._")[:32] or "sim"
-    pc2_file = (out_dir / f"{safe_stem}.pc2").resolve()
+            base_dir = Path(tempfile.gettempdir()) / "angelo-sim-cache" / doc_scope
+    out_dir, raw_nm = base_dir.resolve(), str(obj_name or "")
+    safe_stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw_nm).strip("._")[:24] or "sim"
+    name_tag = hashlib.sha256(raw_nm.encode("utf-8")).hexdigest()[:8]
+    pc2_file = out_dir / f"{safe_stem}_{name_tag}.pc2"
+    if pc2_file.is_symlink():
+        raise ValueError("Refusing a linked PC2 cache destination")
     if not pc2_file.is_relative_to(out_dir):
         raise ValueError(f"Unsafe point-cache destination for {obj_name!r}")
     return pc2_file
 
 
 def ensure_rest_shape_key(obj):
-    if obj.data.shape_keys is None:
-        obj.shape_key_add(name="Basis", from_mix=False)
+    if obj.data.shape_keys is None: obj.shape_key_add(name="Basis", from_mix=False)
     if DEFORMABLE_REST_SK not in obj.data.shape_keys.key_blocks:
         sk = obj.shape_key_add(name=DEFORMABLE_REST_SK, from_mix=False)
-        for i, v in enumerate(obj.data.vertices):
-            sk.data[i].co = v.co.copy()
+        for i, v in enumerate(obj.data.vertices): sk.data[i].co = v.co.copy()
 
 
-def bake_sim_frames_to_object(obj, scene, baked_frames_local, *, bake_mode="APPLY_FRAME", cache_dir=None, track_id=None):
+def bake_sim_frames_to_object(obj, scene, baked_frames_local, *, bake_mode="APPLY_FRAME", cache_dir=None, track_id=None, start_frame=None):
     """Write simulated local frames to mesh vertices, animated Shape Keys, or confined ``.pc2`` cache."""
     bake_u = str(bake_mode or "APPLY_FRAME").upper()
+    if bake_u not in ("APPLY_FRAME", "SHAPE_KEYS", "POINT_CACHE_PC2"):
+        raise ValueError(f"Unsupported bake_mode {bake_mode!r} for direct mesh baking")
     cache_path, shape_keys_written = "", 0
+    eff_start_f = int(start_frame) if start_frame is not None else (int(scene.frame_start) if scene is not None else 1)
     if bake_u == "SHAPE_KEYS":
-        ensure_rest_shape_key(obj)
-        sks = obj.data.shape_keys
-        for old_kb in [k for k in sks.key_blocks if k.name.startswith("AngeloSim_F")]:
-            obj.shape_key_remove(old_kb)
-        start_f = int(scene.frame_start) if scene is not None else 1
+        ensure_rest_shape_key(obj); sks = obj.data.shape_keys
+        for old_kb in [k for k in sks.key_blocks if re.match(r"^AngeloSim_F-?\d+$", k.name)]: obj.shape_key_remove(old_kb)
         for fi, coords in enumerate(baked_frames_local):
-            f = start_f + fi
+            f = eff_start_f + fi
             sk = obj.shape_key_add(name=f"AngeloSim_F{f:04d}", from_mix=False)
             sk.data.foreach_set("co", coords.ravel())
             for kf, val in ((f - 1, 0.0), (f, 1.0), (f + 1, 0.0)):
-                sk.value = val
-                sk.keyframe_insert(data_path="value", frame=kf)
+                sk.value = val; sk.keyframe_insert(data_path="value", frame=kf)
             shape_keys_written += 1
-        if shape_keys_written > 0:
-            sks.key_blocks[-1].value = 1.0
+        if shape_keys_written > 0: sks.key_blocks[-1].value = 1.0
         if track_id is not None and obj.data.shape_keys is not None:
             track_id(obj.data.shape_keys)
             ad = obj.data.shape_keys.animation_data
-            if ad is not None and ad.action is not None:
-                track_id(ad.action)
+            if ad is not None and ad.action is not None: track_id(ad.action)
     elif bake_u == "POINT_CACHE_PC2":
+        from . import owned_paths
         from .v300_path_guard import current_server_scope, require_write_path
+        from .deformable_pc2 import bake_pc2, owned_modifier
+        owned_modifier(obj, strict=True)
         if current_server_scope() is not None:
             cache_dir = require_write_path(cache_dir, default_name="angelo-sim-cache")
-        pc2_file = require_write_path(safe_pc2_filepath(cache_dir, obj.name))
-        ensure_rest_shape_key(obj)
-        write_pc2_point_cache(pc2_file, np.stack(baked_frames_local, axis=0), start_frame=int(scene.frame_start) if scene else 1)
-        old_c = obj.modifiers.get(CACHE_MOD_NAME)
-        if old_c is not None:
-            obj.modifiers.remove(old_c)
-        mod_c = obj.modifiers.new(CACHE_MOD_NAME, "MESH_CACHE")
-        mod_c.cache_format = "PC2"
-        mod_c.filepath = str(pc2_file)
+            pc2_file = require_write_path(safe_pc2_filepath(cache_dir, obj.name))
+        elif cache_dir:
+            pc2_file = require_write_path(safe_pc2_filepath(cache_dir, obj.name))
+        else:
+            pc2_file = safe_pc2_filepath(None, obj.name)
+            try: owned_paths.require_writable(pc2_file)
+            except PermissionError as err:
+                from .refusal_codes import RefusalError
+                raise RefusalError(str(err), code="READ_ONLY") from err
+        bake_pc2(obj, pc2_file, np.stack(baked_frames_local, axis=0), eff_start_f, write_pc2_point_cache)
         cache_path = str(pc2_file)
     else:
         ensure_rest_shape_key(obj)
@@ -357,54 +376,53 @@ def bake_sim_frames_to_object(obj, scene, baked_frames_local, *, bake_mode="APPL
         mesh_buffers.write_positions(obj.data, flat)
         if obj.data.shape_keys is not None and len(obj.data.shape_keys.key_blocks) > 0:
             obj.data.shape_keys.key_blocks[0].data.foreach_set("co", flat)
-        if track_id is not None and obj.data.shape_keys is not None:
-            track_id(obj.data.shape_keys)
+        if track_id is not None and obj.data.shape_keys is not None: track_id(obj.data.shape_keys)
         obj.data.update()
     return bake_u, cache_path, shape_keys_written
 
 
-def extract_mesh_topology(obj, pin_group="", stiff_group="", dens_group="", bend_group=""):
-    """Extract world-space verts, triangles, edges, loose stitches, and vertex-group maps from a Blender mesh."""
+def extract_mesh_topology(obj, pin_group="", stiff_group="", dens_group="", bend_group="", *, loose_edge_filter="TAGGED_FIRST"):
+    """Extract world-space verts, triangles, edges, merged stitches, and vertex-group maps from a Blender mesh."""
     import bmesh
 
     mw, mesh = obj.matrix_world, obj.data
-    bm = bmesh.new()
-    bm.from_mesh(mesh)
-    bm.verts.ensure_lookup_table()
-    bm.edges.ensure_lookup_table()
-    bm.faces.ensure_lookup_table()
+    mw_np = np.asarray(mw, dtype=np.float64)
+    flip_winding = bool(np.linalg.det(mw_np[:3, :3]) < 0.0)
+    verts = np.empty(len(mesh.vertices) * 3, dtype=np.float64)
+    mesh.vertices.foreach_get("co", verts)
+    verts = verts.reshape(-1, 3) @ mw_np[:3, :3].T + mw_np[:3, 3]
 
-    verts = np.array([tuple(mw @ v.co) for v in bm.verts], dtype=np.float64)
-    tris, face_edges, loose_edges = [], set(), []
-    for f in bm.faces:
-        vs = [v.index for v in f.verts]
-        for k in range(1, len(vs) - 1):
-            tris.append((vs[0], vs[k], vs[k + 1]))
-        for e in f.edges:
-            a, b = e.verts[0].index, e.verts[1].index
-            face_edges.add((min(a, b), max(a, b)))
-    for e in bm.edges:
-        if len(e.link_faces) == 0:
-            loose_edges.append((e.verts[0].index, e.verts[1].index))
-    bm.free()
+    tris, face_edges = [], set()
+    if hasattr(mesh, "calc_loop_triangles"):
+        mesh.calc_loop_triangles()
+        for lt in mesh.loop_triangles:
+            a, b, c = int(lt.vertices[0]), int(lt.vertices[1]), int(lt.vertices[2])
+            tris.append((a, c, b) if flip_winding else (a, b, c))
+        for poly in mesh.polygons:
+            for a, b in poly.edge_keys: face_edges.add((a, b) if a < b else (b, a))
+    else:
+        bm = bmesh.new(); bm.from_mesh(mesh)
+        bm.verts.ensure_lookup_table(); bm.edges.ensure_lookup_table(); bm.faces.ensure_lookup_table()
+        for f in bm.faces:
+            vs = [v.index for v in f.verts]
+            for k in range(1, len(vs) - 1):
+                tris.append((vs[0], vs[k + 1], vs[k]) if flip_winding else (vs[0], vs[k], vs[k + 1]))
+            for e in f.edges:
+                a, b = e.verts[0].index, e.verts[1].index; face_edges.add((min(a, b), max(a, b)))
+        bm.free()
     nv = len(verts)
-    if not loose_edges:
-        from .deformable_ortho_cloth import read_mesh_seam_pairs
-        loose_edges = read_mesh_seam_pairs(mesh, nv)
+    from .garment_sewing_helpers import extract_mesh_sewing_stitches
+    loose_edges = extract_mesh_sewing_stitches(mesh, loose_edge_filter=loose_edge_filter)[0]
 
     def _vg_weights(gname, default_val):
         arr = np.full(nv, float(default_val), dtype=np.float64)
         vg = obj.vertex_groups.get(gname) if gname else None
-        if vg is None:
-            return arr
+        if vg is None: return arr
         gi = vg.index
         for v in mesh.vertices:
             for g in v.groups:
-                if g.group == gi:
-                    arr[v.index] = float(g.weight)
-                    break
+                if g.group == gi: arr[v.index] = float(g.weight); break
         return arr
-
     pin_ids = [int(i) for i in np.where(_vg_weights(pin_group, 0.0) >= 0.5)[0]]
     stiff_m = 0.25 + 1.75 * _vg_weights(stiff_group, 0.5) if stiff_group else None
     dens_m = 0.25 + 1.75 * _vg_weights(dens_group, 0.5) if dens_group else None
@@ -416,20 +434,15 @@ def extract_combined_colliders(colliders):
     """Concatenate world-space triangle meshes from all collider objects into float32/int32 arrays."""
     all_v, all_t, v_off = [], [], 0
     for c in colliders:
-        if c is None or c.type != "MESH" or len(c.data.polygons) == 0:
-            continue
+        if c is None or c.type != "MESH" or len(c.data.polygons) == 0: continue
         mw = np.asarray(c.matrix_world, dtype=np.float64)
-        raw = np.empty(len(c.data.vertices) * 3, dtype=np.float32)
-        mesh_buffers.read_positions(c.data, raw)
-        pts = raw.reshape(-1, 3) @ mw[:3, :3].T + mw[:3, 3]
-        all_v.append(pts.astype(np.float32))
+        raw = np.empty(len(c.data.vertices) * 3, dtype=np.float32); mesh_buffers.read_positions(c.data, raw)
+        pts = raw.reshape(-1, 3) @ mw[:3, :3].T + mw[:3, 3]; all_v.append(pts.astype(np.float32))
         for p in c.data.polygons:
             vs = p.vertices
-            for k in range(1, len(vs) - 1):
-                all_t.append((v_off + vs[0], v_off + vs[k], v_off + vs[k + 1]))
+            for k in range(1, len(vs) - 1): all_t.append((v_off + vs[0], v_off + vs[k], v_off + vs[k + 1]))
         v_off += len(pts)
-    if not all_v or not all_t:
-        return None, None
+    if not all_v or not all_t: return None, None
     return np.concatenate(all_v, axis=0), np.asarray(all_t, dtype=np.int32)
 
 
@@ -440,60 +453,44 @@ def make_multi_collider_query(colliders):
 
     queries = []
     for obj in colliders:
-        if obj is None or obj.type != "MESH" or len(obj.data.polygons) == 0:
-            continue
-        mw = obj.matrix_world
-        verts = [mw @ v.co for v in obj.data.vertices]
+        if obj is None or obj.type != "MESH" or len(obj.data.polygons) == 0: continue
+        mw = obj.matrix_world; verts = [mw @ v.co for v in obj.data.vertices]
         tris = [(p.vertices[0], p.vertices[k], p.vertices[k + 1]) for p in obj.data.polygons for k in range(1, len(p.vertices) - 1)]
         if tris:
-            cx = sum(v.x for v in verts) / len(verts)
-            cy = sum(v.y for v in verts) / len(verts)
+            cx, cy = sum(v.x for v in verts) / len(verts), sum(v.y for v in verts) / len(verts)
             queries.append(make_bvh_body_query(BVHTree.FromPolygons(verts, tris, all_triangles=True), (cx, cy)))
-    if not queries:
-        return None
-    if len(queries) == 1:
-        return queries[0]
+    if not queries: return None
+    if len(queries) == 1: return queries[0]
 
     def _query(pts):
         best_p, best_n, best_d = queries[0](pts)
         for q in queries[1:]:
-            p, n, d = q(pts)
-            closer = d < best_d
+            p, n, d = q(pts); closer = d < best_d
             best_p[closer], best_n[closer], best_d[closer] = p[closer], n[closer], d[closer]
         return best_p, best_n, best_d
-
     return _query
 
 
-def concat_coupled_cloth(targets, pin_group, stiff_group, dens_group, bend_group, pin_target):
+def concat_coupled_cloth(targets, pin_group, stiff_group, dens_group, bend_group, pin_target, *, loose_edge_filter="TAGGED_FIRST"):
     """Concatenate primary + coupled cloth meshes into one combined topology with per-object slices."""
     all_v, all_t, all_e, all_l, all_pins = [], [], [], [], []
     all_stiff, all_dens, all_bend, slices = [], [], [], []
     any_stiff, any_dens, any_bend = bool(stiff_group), bool(dens_group), bool(bend_group)
     v_off, t_off = 0, 0
     for o in targets:
-        v, t, e, le, p_ids, sm, dm, bm = extract_mesh_topology(o, pin_group=pin_group, stiff_group=stiff_group, dens_group=dens_group, bend_group=bend_group)
-        nv, nt = len(v), len(t)
-        all_v.append(v)
+        v, t, e, le, p_ids, sm, dm, bm = extract_mesh_topology(o, pin_group=pin_group, stiff_group=stiff_group, dens_group=dens_group, bend_group=bend_group, loose_edge_filter=loose_edge_filter)
+        nv, nt = len(v), len(t); all_v.append(v)
         all_t.extend((a + v_off, b + v_off, c + v_off) for a, b, c in t)
-        all_e.extend((a + v_off, b + v_off) for a, b in e)
-        all_l.extend((a + v_off, b + v_off) for a, b in le)
+        all_e.extend((a + v_off, b + v_off) for a, b in e); all_l.extend((a + v_off, b + v_off) for a, b in le)
         all_pins.extend(idx + v_off for idx in p_ids)
         all_stiff.append(sm if sm is not None else np.ones(nv, dtype=np.float64))
         all_dens.append(dm if dm is not None else np.ones(nv, dtype=np.float64))
         all_bend.append(bm if bm is not None else np.ones(nv, dtype=np.float64))
-        slices.append((o, v_off, v_off + nv, t_off, t_off + nt))
-        v_off, t_off = v_off + nv, t_off + nt
-    verts = np.concatenate(all_v, axis=0)
-    pin_targets = verts.copy()
+        slices.append((o, v_off, v_off + nv, t_off, t_off + nt)); v_off, t_off = v_off + nv, t_off + nt
+    verts = np.concatenate(all_v, axis=0); pin_targets = verts.copy()
     if pin_target is not None and pin_target.type == "MESH" and len(pin_target.data.vertices) > 0:
         pt_mw = pin_target.matrix_world
         pt_pts = np.array([tuple(pt_mw @ v.co) for v in pin_target.data.vertices], dtype=np.float64)
-        for idx in all_pins:
-            pin_targets[idx] = pt_pts[int(np.argmin(np.linalg.norm(pt_pts - verts[idx], axis=1)))]
-    return (
-        verts, all_t, all_e, all_l, all_pins, pin_targets,
-        np.concatenate(all_stiff) if any_stiff else None,
-        np.concatenate(all_dens) if any_dens else None,
-        np.concatenate(all_bend) if any_bend else None, slices,
-    )
+        for idx in all_pins: pin_targets[idx] = pt_pts[int(np.argmin(np.linalg.norm(pt_pts - verts[idx], axis=1)))]
+    return (verts, all_t, all_e, all_l, all_pins, pin_targets, np.concatenate(all_stiff) if any_stiff else None,
+            np.concatenate(all_dens) if any_dens else None, np.concatenate(all_bend) if any_bend else None, slices)

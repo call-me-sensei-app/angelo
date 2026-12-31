@@ -15,6 +15,7 @@ from . import anime_card as card_mod, anime_card_ops as ops, card_identity, card
 from .display_text import operator_reason
 from .studios.painterly import card_bridge as paint_bridge
 from .studios.painterly_foliage import card_bridge as pf_bridge, ui_ops as pf_ui_ops
+from .studios.parametric_character import card_section as param_sec
 from .studios.puppet_25d import card_bridge as p25_bridge
 from .ui_text import iface_, n_, plural_
 
@@ -27,7 +28,9 @@ PICK_SOURCE_PROMPT = n_("Choose an illustration (.png / .jpg / .webp) or layered
 APPLIED_CEL = n_("Applied {style} ({bands}) to {objects}")
 APPLIED_OUTLINE = n_("Applied inverted-hull outline to {objects}")
 APPLIED_NORMALS_MOD = n_("Added live ellipsoidal normals to {objects}")
+APPLIED_NORMALS_BONE_RADIAL = n_("Added live Bone-Radial GN normals to {objects}")
 APPLIED_NORMALS_BAKE = n_("Baked ellipsoidal normals onto {objects}")
+APPLIED_FACE_SDF = n_("Applied 3-Elevation Face SDF ({preset}) to {name}")
 ADDED_LINEART = n_("Added GPv3 Line Art ({name})")
 ADDED_HAIR = n_("Added stylized hair strand ({name})")
 APPLIED_HAIR_HIGHLIGHT = n_("Applied anime hair highlight to {objects}")
@@ -38,6 +41,8 @@ PUPPET_ACTIONS = frozenset({
     "puppet_export_psd", "puppet_remove",
     "cheat_apply", "cheat_tune", "cheat_reset", "cheat_bake_orbit",
     "cheat_export_scripts", "cheat_remove",
+    "flatten_apply", "flatten_tune", "flatten_toggle", "flatten_paint_mask", "flatten_export_shaders", "flatten_remove",
+    "tb_apply", "tb_tune", "tb_toggle", "tb_export_shaders", "tb_remove",
 })
 PAINTERLY_ACTIONS = frozenset({
     "pf_create_tree", "pf_dress_proxy", "pf_restyle_mesh",
@@ -151,6 +156,8 @@ class Live:
                     for obj in layer.objects:
                         obj.select_set(obj in meshes, view_layer=layer)
                     layer.objects.active = meshes[0]
+                if action in param_sec.ANIME_FACE_CURVE_ACTIONS:
+                    return param_sec.dispatch_anime_face_curves(options, meshes)
                 result = _invoke_op(action, options)
             except (ReferenceError, RuntimeError) as error:
                 return False, operator_reason(error)
@@ -222,13 +229,26 @@ def _invoke_op(action, options):
     if action == "apply_outline":
         return bpy.ops.angelo.anime_outline("EXEC_DEFAULT", True, thickness=options["thickness"])
     if action == "apply_normals":
-        return bpy.ops.angelo.anime_face_normals("EXEC_DEFAULT", True, apply_bake=options["apply_bake"])
+        normal_mode = options.get("normal_mode") or ("BAKE" if options.get("apply_bake") else "DATA_TRANSFER")
+        return bpy.ops.angelo.anime_face_normals(
+            "EXEC_DEFAULT", True, normal_mode=normal_mode, apply_bake=bool(options.get("apply_bake", False)),
+        )
+    if action == "apply_face_sdf":
+        return bpy.ops.angelo.anime_face_sdf(
+            "EXEC_DEFAULT", True,
+            look_preset=options.get("look_preset", "CEL"),
+            multi_elevation=bool(options.get("multi_elevation", True)),
+        )
     if action == "add_lineart":
         return bpy.ops.angelo.anime_lineart("EXEC_DEFAULT", True)
     if action == "add_hair":
         return bpy.ops.angelo.anime_hair_strand("EXEC_DEFAULT", True)
     if action == "apply_hair_highlight":
-        return bpy.ops.angelo.stylized_hair_highlight("EXEC_DEFAULT", True, preset="CRISP_COMB")
+        return bpy.ops.angelo.stylized_hair_highlight(
+            "EXEC_DEFAULT", True,
+            preset=options.get("hair_preset", "CRISP_COMB"),
+            preserve_existing_color=True,
+        )
     return bpy.ops.angelo.anime_lighting("EXEC_DEFAULT", True)
 
 
@@ -241,8 +261,17 @@ def _feedback(action, options, receipt):
     if action == "apply_outline":
         return iface_(APPLIED_OUTLINE, objects=objs)
     if action == "apply_normals":
-        tpl = APPLIED_NORMALS_BAKE if options["apply_bake"] else APPLIED_NORMALS_MOD
+        mode = options.get("normal_mode") or ("BAKE" if options.get("apply_bake") else "DATA_TRANSFER")
+        if mode == "BAKE":
+            tpl = APPLIED_NORMALS_BAKE
+        elif mode == "BONE_RADIAL":
+            tpl = APPLIED_NORMALS_BONE_RADIAL
+        else:
+            tpl = APPLIED_NORMALS_MOD
         return iface_(tpl, objects=objs)
+    if action == "apply_face_sdf":
+        preset_lbl = _style_label("TOUMEIKAN") if options.get("look_preset") == "TOUMEIKAN" else "Cel"
+        return iface_(APPLIED_FACE_SDF, preset=preset_lbl, name=receipt.get("target", ""))
     if action == "add_lineart":
         return iface_(ADDED_LINEART, name=receipt.get("object", "AnimeLineArt"))
     if action == "add_hair":

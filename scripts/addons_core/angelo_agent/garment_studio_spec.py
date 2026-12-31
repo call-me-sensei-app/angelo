@@ -25,6 +25,8 @@ from .action_schema_types import (
 from .cloth_fabric_library import FABRIC_PRESETS, LAYER_ORDER_MAX, LAYER_ORDER_MIN
 from .cloth_refit_spec import MAX_SIM_SUBSTEPS
 from .garment_darts import SIZE_GRADING_PRESETS, SIZE_GRADING_TABLE  # noqa: F401
+from .studios.yarn_tailoring.spec import PLEAT_STYLES
+from .studios.parametric_character.spec import COSTUME_TRIM_KINDS, TIER_PRESETS, TRIM_ANCHOR_ZONES
 from .ui_text import n_
 
 DEFAULT_STUDIO_SIM_STEPS = 96
@@ -155,6 +157,12 @@ GARMENT_PATTERN_CREATE_SCHEMA = obj({
     "ease_mm": nullable(number(0.0, 60.0)),
     "hem_offset_mm": number(-200.0, 200.0, 0.0),
     "pleat_count": nullable(integer(0, 32)),
+    "pleat_style": enum(PLEAT_STYLES, "AUTO"),
+    "pleat_depth_ratio": number(0.15, 0.95, 0.55),
+    "tier_preset": enum(TIER_PRESETS, "NONE"),
+    "tier_count": nullable(integer(1, 5)),
+    "tier_radial_gap_mm": number(3.0, 25.0, 8.0),
+    "tier_colors": array(array(number(0.0, 1.0), 4, 4), 0, 5, []),
     "quad_density_cm": number(0.5, 6.0, 2.8),
     "open_front": nullable({"type": "boolean"}),
     "size_preset": enum(SIZE_GRADING_PRESETS, "AVATAR_FIT"),
@@ -195,6 +203,11 @@ GARMENT_TRIM_SHADE_SCHEMA = obj({
     "seam_piping_mm": number(0.0, 5.0, 1.4),
     "add_collar": boolean(False),
     "add_hardware": enum(HARDWARE_MODES, "NONE"),
+    "costume_trim": enum(("NONE",) + COSTUME_TRIM_KINDS, "NONE"),
+    "costume_trim_zone": enum(TRIM_ANCHOR_ZONES, "CHEST_CENTER"),
+    "costume_trim_scale": number(0.25, 3.0, 1.0),
+    "costume_trim_color": RGBA([0.90, 0.24, 0.52, 1.0]),
+    "costume_trim_mirror_x": boolean(True),
     "outline_mm": number(0.0, 5.0, 1.2),
     "bake_seam_ao": boolean(True),
     "material_name": nullable(text(64)),
@@ -235,10 +248,13 @@ GARMENT_STUDIO_SCHEMAS = {
 
 GARMENT_STUDIO_KINDS = frozenset(GARMENT_STUDIO_SCHEMAS)
 GARMENT_STUDIO_CREATE_KINDS = frozenset({"garment_pattern_create"})
-GARMENT_STUDIO_CREATES = {"garment_pattern_create": ["object", "mesh"]}
+GARMENT_STUDIO_CREATES = {
+    "garment_pattern_create": ["object", "mesh", "material"],
+    "garment_trim_shade": ["object", "mesh", "material"],
+}
 
 GARMENT_STUDIO_MUTATIONS = {
-    "garment_pattern_create": ("object", "mesh", "vertex_groups"),
+    "garment_pattern_create": ("object", "mesh", "materials", "vertex_groups"),
     "garment_sew_drape": ("object", "mesh", "modifiers", "vertex_groups"),
     "garment_quad_finalize": ("object", "mesh"),
     "garment_trim_shade": ("object", "mesh", "materials", "modifiers", "vertex_groups", "node_groups"),
@@ -249,8 +265,10 @@ GARMENT_STUDIO_NOTES = {
     "garment_pattern_create": (
         "garment_pattern_create: drafts a clean all-quad parametric 2D tailored pattern (14 blocks: tees, shirt, "
         "hoodie with 2-piece hood, tailored open blazer with lapels & collar, kimono jacket with open underarm vent, "
-        "pleated/A-line skirts, tailored/cargo trousers, dress, shoulder cape, scarf, harness straps) wrapped around "
-        "body_object with 1:1 metric pattern UVs, seam pairs, S/M/L size_preset grading, and boundary groups. "
+        "pleated/A-line skirts with true overlapping flat-strip pleat_style=KNIFE|BOX|INVERTED_BOX|ACCORDION|WAVE, "
+        "pleat_depth_ratio, and coaxial multi-tier tier_preset=NONE|IDOL_4_TIER|PETTICOAT_2_TIER|GOTHIC_3_TIER|ASYMMETRIC_PEPLUM "
+        "(tier_count, tier_radial_gap_mm, tier_colors), tailored/cargo trousers, dress, shoulder cape, scarf, harness straps) wrapped around "
+        "body_object with 1:1 metric pattern UVs, seam pairs, fold_edge_angles, S/M/L size_preset grading, and boundary groups. "
         "Choose block for cut and fabric_preset for drape. A TAILORED_BLAZER can use JACKET_LEATHER or WOOL_GABARDINE."
     ),
     "garment_sew_drape": (
@@ -301,8 +319,19 @@ def canonical_garment_stylized_folds(result, _raw=None):
         raise ValueError("garment_stylized_folds SKETCH_CUT mode requires at least 1 fold stroke")
 
 
+def canonical_garment_pattern_create(result, _raw=None):
+    p = result["parameters"]
+    tp = str(p.get("tier_preset") or "NONE").upper()
+    tc = p.get("tier_count")
+    if (tp != "NONE" or (tc is not None and int(tc) > 1)) and p.get("block") != "PLEATED_SKIRT":
+        raise ValueError(
+            "garment_pattern_create tier_preset/tier_count > 1 requires block='PLEATED_SKIRT' (got %r)" % p.get("block")
+        )
+
+
 def garment_studio_spec_rules():
     return {
+        "garment_pattern_create": canonical_garment_pattern_create,
         "garment_sew_drape": canonical_garment_sew_drape,
         "garment_quad_finalize": canonical_garment_quad_finalize,
         "garment_stylized_folds": canonical_garment_stylized_folds,
@@ -336,7 +365,8 @@ def garment_studio_work_counts(kind, params, base_counts):
         return v, e, f
     if kind == "garment_pattern_create":
         dens = max(0.5, float(params.get("quad_density_cm", 2.8)))
-        est_f = int(min(MAX_PATTERN_QUADS, max(400, round(2400.0 * (2.8 / dens) ** 2))))
+        tiers_n = max(1, int(params.get("tier_count") or (4 if str(params.get("tier_preset") or "NONE") != "NONE" else 1)))
+        est_f = int(min(MAX_PATTERN_QUADS * tiers_n, max(400, round(2400.0 * (2.8 / dens) ** 2)) * tiers_n))
         return est_f + 200, est_f * 2 + 200, est_f
     if kind == "garment_sew_drape":
         steps = max(1, int(params.get("sim_steps", DEFAULT_STUDIO_SIM_STEPS)))

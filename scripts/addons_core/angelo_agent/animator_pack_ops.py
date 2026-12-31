@@ -307,6 +307,19 @@ class ANGELO_OT_anim_leg_antipop(bpy.types.Operator):
         items=[(k, v, "") for k, v in card_mod.ANTIPOP_LEG_CHOICES],
         default="BOTH",
     )
+    limb_scope: bpy.props.EnumProperty(
+        name="Limb Scope",
+        items=[(k, v, "") for k, v in card_mod.ANTIPOP_LIMB_SCOPE_CHOICES],
+        default="LEGS",
+    )
+    jitter_damp: bpy.props.FloatProperty(
+        name="Micro-Jitter Damping",
+        description="Gated high-frequency oscillation damping for straight-limb chatter (0 = off)",
+        default=leg_math.DEFAULT_JITTER_DAMP,
+        min=0.0,
+        max=1.0,
+        precision=2,
+    )
     soft_ratio: bpy.props.FloatProperty(
         name="Soft Threshold",
         description="Leg extension ratio where soft knee easing begins (0.955 = 95.5% of straight leg length)",
@@ -399,6 +412,7 @@ class ANGELO_OT_anim_leg_antipop(bpy.types.Operator):
                 frame_start=self.frame_start,
                 frame_end=self.frame_end,
                 legs=self.legs,
+                limb_scope=self.limb_scope,
                 soft_ratio=rs,
                 max_ratio=max_r,
                 strength=alpha,
@@ -409,6 +423,7 @@ class ANGELO_OT_anim_leg_antipop(bpy.types.Operator):
                 key_mode=self.key_mode,
                 layer_name=self.layer_name.strip(),
                 pin_boundaries=pin_arg,
+                jitter_damp=self.jitter_damp,
                 pelvis_bone=self.pelvis_bone.strip(),
                 left_foot_bone=self.left_foot_bone.strip(),
                 right_foot_bone=self.right_foot_bone.strip(),
@@ -417,18 +432,30 @@ class ANGELO_OT_anim_leg_antipop(bpy.types.Operator):
         except (ValueError, RefusalError) as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
-        if res["frames_adjusted"] <= 0:
+        verdict = str(res.get("verdict", "SOLVED")).upper()
+        if verdict == "CLEAN":
             self.report({"INFO"}, rpt_(
                 _MSG_ANTIPOP_CLEAN, ext_after=res["max_extension_after"] * 100.0,
             ))
             return {"FINISHED"}
-        level = {"WARNING"} if res.get("verdict") in ("PARTIAL", "FAILED") else {"INFO"}
+        if verdict == "UNCHANGED" or res["frames_adjusted"] <= 0:
+            self.report({"WARNING"}, rpt_(
+                "No frames adjusted (peak reach {pct:.1f}%).",
+                pct=res["max_extension_after"] * 100.0,
+            ))
+            return {"FINISHED"}
+        level = {"ERROR"} if verdict == "FAILED" else ({"WARNING"} if verdict == "PARTIAL" else {"INFO"})
         layer_tag = f" [{res['layer_name']}]" if (res.get("output_mode") == "OFFSET_LAYER" and res.get("layer_name")) else ""
-        if res.get("solve_mode_used") == "SOFT_IK_EFFECTOR":
+        used_shift = res.get("solve_mode") == "SOFT_IK_EFFECTOR" or (
+            self.limb_scope in ("ARMS", "ALL")
+            and float(res.get("max_effector_shift_mm", 0.0)) > 0.05
+            and float(res.get("max_pelvis_drop_mm", 0.0)) <= 0.05
+        )
+        if used_shift:
             msg = plural_(
                 res["frames_adjusted"],
-                "Softened knee pop across {count} frame (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, shift {shift:.1f} mm){layer}.",
-                "Softened knee pop across {count} frames (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, shift {shift:.1f} mm){layer}.",
+                "Softened limb pop across {count} frame (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, shift {shift:.1f} mm){layer}.",
+                "Softened limb pop across {count} frames (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, shift {shift:.1f} mm){layer}.",
                 ext_before=res["max_extension_before"] * 100.0,
                 ext_after=res["max_extension_after"] * 100.0,
                 snap_before=res["max_knee_snap_deg_before"],
@@ -439,8 +466,8 @@ class ANGELO_OT_anim_leg_antipop(bpy.types.Operator):
         else:
             msg = plural_(
                 res["frames_adjusted"],
-                "Softened knee pop across {count} frame (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, drop {drop:.1f} mm){layer}.",
-                "Softened knee pop across {count} frames (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, drop {drop:.1f} mm){layer}.",
+                "Softened limb pop across {count} frame (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, drop {drop:.1f} mm){layer}.",
+                "Softened limb pop across {count} frames (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, drop {drop:.1f} mm){layer}.",
                 ext_before=res["max_extension_before"] * 100.0,
                 ext_after=res["max_extension_after"] * 100.0,
                 snap_before=res["max_knee_snap_deg_before"],

@@ -101,8 +101,12 @@ class TestHygieneAndContracts(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             lines = text.splitlines()
             self.assertLessEqual(len(lines), 500, f"{path.name} has {len(lines)} lines (>500)")
-            self.assertIn("SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.", lines[0])
-            self.assertIn("SPDX-License-Identifier: GPL-2.0-or-later", lines[1])
+            header = "\n".join(lines[:4])
+            self.assertIn("SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.", header)
+            self.assertTrue(
+                "SPDX-License-Identifier: GPL-2.0-or-later" in header or "SPDX-License-Identifier: MPL-2.0" in header,
+                f"unexpected SPDX license in {path.name}",
+            )
             tree = ast.parse(text, filename=str(path))
             for node in ast.walk(tree):
                 if isinstance(node, ast.ImportFrom):
@@ -377,7 +381,12 @@ class TestImageToPbrCard(unittest.TestCase):
         card = card_mod.ImageToPbrCard(_Src())
         plan = card.layout(FakeView(), 1280, 775, 1.0, kit.UiState())
         self.assertFalse(card.fold.folded)
-        self.assertLess(plan.card[3], 680.0, f"Card height overflowed laptop viewport: {plan.card[3]}")
+        # Kit rhythm (4.1.0): on a laptop the options may scroll a little; the actions stay pinned, in view.
+        self.assertLessEqual(plan.card[3], 755.0, f"Card height overflowed laptop viewport: {plan.card[3]}")
+        self.assertLessEqual({"generate", "done"}, plan.hit_actions())
+        full = card.layout(FakeView(), 1280, 1000, 1.0, kit.UiState())
+        self.assertLess(full.card[3], 800.0)
+        self.assertFalse(full.scroll)
 
         # Recipe hydration verified (Audit #3 P0-2)
         self.assertEqual(card.surface_type, "CERAMIC_TILE")

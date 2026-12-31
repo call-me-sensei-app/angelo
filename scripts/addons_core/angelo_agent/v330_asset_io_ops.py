@@ -103,6 +103,12 @@ def _invoke_importer(fmt, safe_path, *, pack_images=True):
         try: pmx_import.import_pmx(bpy.context, p, weld_vertices=True, max_parent_levels=0, forbid_symlinks=True)
         except pmx_import.PmxImportError as exc: raise RefusalError(f"PMX import failed: {exc}", code="VALIDATION") from exc
         return {"FINISHED"}
+    if fmt in ("VRM", "VRMA"):
+        try:
+            if fmt == "VRM": from . import vrm_sandbox; vrm_sandbox.import_vrm_file(p, context=bpy.context, build_mtoon_shaders=True)
+            else: from . import vrm_vrma_import; vrm_vrma_import.import_vrma_file(p, context=bpy.context, action_mode="STASH")
+        except (ValueError, RuntimeError) as exc: raise RefusalError(f"{fmt} import failed: {exc}", code="VALIDATION") from exc
+        return {"FINISHED"}
     raise RefusalError(f"Unsupported import format: {fmt}", code="VALIDATION")
 
 
@@ -341,45 +347,35 @@ def _target_spec_for_staged(context, ref, staged_obj):
 def _resolve_export_staged_scope(context, obj, operation):
     p = operation["parameters"]
     targets, col_name, sel_only = p.get("targets"), p.get("collection"), bool(p.get("selection_only", True))
-    if targets is not None and len(targets) == 0:
-        raise RefusalError("asset_export 'targets' cannot be empty", code="VALIDATION")
-    if (obj is not None and (targets or col_name)) or (targets and col_name):
-        raise RefusalError("asset_export cannot combine target, targets, and collection", code="VALIDATION")
-    if (obj is not None or targets or col_name) and not sel_only:
-        raise RefusalError("asset_export cannot combine selection_only=False with target, targets, or collection", code="VALIDATION")
+    if targets is not None and len(targets) == 0: raise RefusalError("asset_export 'targets' cannot be empty", code="VALIDATION")
+    if (obj is not None and (targets or col_name)) or (targets and col_name): raise RefusalError("asset_export cannot combine target, targets, and collection", code="VALIDATION")
+    if (obj is not None or targets or col_name) and not sel_only: raise RefusalError("asset_export cannot combine selection_only=False with target, targets, or collection", code="VALIDATION")
     if targets:
         pairs = [(ref, context.resolve(ref)) for ref in targets]
         return "OBJECTS", [o for _, o in pairs], [_target_spec_for_staged(context, r, o) for r, o in pairs], None
-    if obj is not None:
-        return "OBJECTS", [obj], [_target_spec_for_staged(context, operation.get("target"), obj)], None
+    if obj is not None: return "OBJECTS", [obj], [_target_spec_for_staged(context, operation.get("target"), obj)], None
     if col_name:
         live_sc = _find_live_scene(context)
         live_col = find_scene_collection(live_sc, col_name)
-        if live_col is None and col_name not in set(context.extras.get("created_collections", ())):
-            raise RefusalError(f"Collection '{col_name}' not found in bound scene for asset_export", code="VALIDATION")
+        if live_col is None and col_name not in set(context.extras.get("created_collections", ())): raise RefusalError(f"Collection '{col_name}' not found in bound scene for asset_export", code="VALIDATION")
         live_uids = {int(o.session_uid) for o in getattr(live_sc, "objects", ())} if live_sc is not None else set()
         orig_uids = {int(o.session_uid) for o in getattr(context, "originals", {}).values()}
         bystanders, preview_objs, seen = {}, [], set()
         for o in getattr(live_col, "all_objects", getattr(live_col, "objects", ())) if live_col is not None else ():
             if (uid := int(o.session_uid)) in live_uids and uid not in seen:
                 seen.add(uid); preview_objs.append(o)
-                if uid not in orig_uids:
-                    bystanders[str(uid)] = member_digest(o)
+                if uid not in orig_uids: bystanders[str(uid)] = member_digest(o)
         for alias, aobj in getattr(context, "aliases", {}).items():
             if col_name in (context.extras.get("memberships", {}).get(alias) or ()) and int(aobj.session_uid) not in seen:
                 seen.add(int(aobj.session_uid)); preview_objs.append(aobj)
         for nm, cols in (context.extras.get(NAMED, {}) or {}).items():
             if col_name in cols and (so := getattr(context.scene, "objects", None) and context.scene.objects.get(nm)) is not None:
-                if int(so.session_uid) not in seen:
-                    seen.add(int(so.session_uid)); preview_objs.append(so)
-        if not preview_objs:
-            raise RefusalError(f"Collection '{col_name}' is empty for asset_export", code="VALIDATION")
+                if int(so.session_uid) not in seen: seen.add(int(so.session_uid)); preview_objs.append(so)
+        if not preview_objs: raise RefusalError(f"Collection '{col_name}' is empty for asset_export", code="VALIDATION")
         return "COLLECTION", preview_objs, [], bystanders
-    if sel_only:
-        raise RefusalError("asset_export with selection_only=True requires target, targets, or collection", code="VALIDATION")
+    if sel_only: raise RefusalError("asset_export with selection_only=True requires target, targets, or collection", code="VALIDATION")
     objs = list(getattr(_find_live_scene(context), "objects", ()) or getattr(context.scene, "objects", ()))
-    if not objs:
-        raise RefusalError("Scene contains no objects to export", code="VALIDATION")
+    if not objs: raise RefusalError("Scene contains no objects to export", code="VALIDATION")
     return "SCENE", objs, [], None
 
 

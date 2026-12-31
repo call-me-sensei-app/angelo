@@ -1,9 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Atomic allowlisted live writes with a pre-established rollback journal.
-
-ProgramCommitMixin runs only inside the host's normal UNDO operator; it requires verified private stages,
-_apply_settings and storage cleanup (native captures use exact rights and preserve refused residue)."""
+"""Atomic allowlisted live writes with a pre-established rollback journal (host UNDO operator only)."""
 
 import contextlib
 
@@ -163,9 +160,11 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
                                    field_journal, replaced_trees, isolated, **observer)
                 if "vertex_groups" in resources:
                     for source in staged.vertex_groups:
-                        if original.vertex_groups.get(source.name) is None:
+                        target = original.vertex_groups.get(source.name)
+                        if target is None:
                             target = original.vertex_groups.new(name=source.name)
                             new_groups.append((original, target))
+                        target.lock_weight = bool(getattr(source, "lock_weight", False))
                 if "animation" in resources:
                     if staged.animation_data is not None:
                         animation = original.animation_data_create()
@@ -243,6 +242,8 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
             v260_commit_hooks.apply(stage, self.scene, source_map, undo_journal, deferred_renders=deferred_renders)
             if scope is not None and deferred_renders:
                 scope.call._deferred_post_renders = deferred_renders
+            if any(k.startswith("v330_") for k in (stage.extras or ())):
+                self.mutation_started = True
             v330_commit_hooks.apply(stage, self.scene, source_map, field_journal, undo_journal, keep_roots)
             _adopt_names(replaced, field_journal)
             apply_renames(stage, field_journal)  # action_set RENAME, after names are adopted.
@@ -452,10 +453,9 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
         camera_guards.annotate(cameras, result)  # Unkeyed animated values its frame update replaced.
         for obj in stage.extras.get("_v330_doomed_objects") or ():
             if obj is not None and not getattr(obj, "users_collection", None):
-                try:
-                    bpy.data.objects.remove(obj)
-                except Exception:
-                    pass
+                with contextlib.suppress(Exception): bpy.data.objects.remove(obj)
+        for fn in stage.extras.pop("v300_commit_success_cleanups", ()):
+            with contextlib.suppress(Exception): fn()
         if isolated:
             result["isolated_shared_data"] = isolated
         if stage.extras.get(shared_edits.EDITS):  # Materials edited for all their users, and who they are.

@@ -23,7 +23,7 @@ _BASE_MUTATING_TOOLS = frozenset({
     "angelo_apply_batch", "angelo_apply_recipe",
     "angelo_cloth_sim", "cloth_sim", "angelo_mesh_to_hair", "mesh_to_hair",
     "angelo_batch_rig_export", "batch_rig_export",
-    "angelo_session_reset", "angelo_session_load",
+    "angelo_session_reset", "angelo_session_load", "angelo_import_file",
 })
 
 
@@ -283,6 +283,14 @@ class HeadlessSession:
                 ans = self._call_worker("session_load", args)
                 with self._lock:
                     self._scene_gen += 1
+            elif name == "angelo_import_file" and args.get("_staged_upload_path"):
+                if from_agent:
+                    raise ValueError("Agent may not stage server uploads directly")
+                from .server_pool_worker import stage_inline_inputs
+                args = stage_inline_inputs(args, self.session_dir)
+                ans = self._call_worker("session_tool", {"tool": name, "arguments": args, "from_agent": False}, check_rss=True)
+                if ans.get("ok"):
+                    with self._lock: self._scene_gen += 1
             elif self.gpu_pool is not None and self.cpu_only:
                 from .server_gpu_pool import is_gpu_routed_tool
                 if is_gpu_routed_tool(name, args):
@@ -300,8 +308,8 @@ class HeadlessSession:
                     if ans.get("ok") and is_mutating_tool(name):
                         with self._lock: self._scene_gen += 1
             else:
-                ans = self._call_worker("session_tool", {"tool": name, "arguments": args, "from_agent": bool(from_agent)},
-                                        check_rss=is_mutating_tool(name))
+                tp = {"tool": name, "arguments": args, "from_agent": bool(from_agent), **({"max_still_seconds": max(30.0, float(self.job_timeout) - 60.0)} if name == "angelo_job_start" else {})}
+                ans = self._call_worker("session_tool", tp, check_rss=is_mutating_tool(name))
                 if ans.get("ok") and is_mutating_tool(name):
                     with self._lock: self._scene_gen += 1
             self._emit_event("tool_result", {"tool": name, "ok": bool(ans.get("ok"))})

@@ -56,6 +56,7 @@ def pick(state, line, controller, index, insert):
     state["selection"] = (mention["start"], line.current_character)   # The @ word is replaced, as a typed selection is.
     insert(state, line, "@" + name + " ")
     composer_mentions.remember(controller, kind, name, uid)
+    state["focus_request"] = True
     return True
 
 
@@ -99,7 +100,7 @@ def draw(view, state, left, bottom, width):
     for index, (kind, name, _) in enumerate(rows):
         y = bottom + h - 4 - ROW * (index + 1)
         if index == mention["cursor"]:
-            view.shape(left + 4, y + 1, w - 8, ROW - 2, tk.RAISED, 6)
+            view.shape(left + 4, y + 1, w - 8, ROW - 2, tk.HIGHLIGHT, 6)
         kind_label = iface_(KIND_LABELS[kind])
         kind_w = view.measure(kind_label, 11)
         view.text(view.elide(name, w - kind_w - 36, 12.5), left + 12, y + 8, 12.5, tk.TEXT, shaped=False)

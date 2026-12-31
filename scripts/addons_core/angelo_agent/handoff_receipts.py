@@ -231,6 +231,85 @@ def commit_facts(reader, result, without=()):
     return output
 
 
+def _compact_view_rows(reader, values):
+    from .post_review_hooks import _PREVIEW_TILE_FIELDS, _PREVIEW_VIEW_FIELDS
+    pviews, _ = _receipt_rows(reader, values, _PREVIEW_VIEW_FIELDS)
+    for pv in pviews:
+        tiles = pv.get("tiles")
+        if type(tiles) is list:
+            kept_t = []
+            for row in reader.rows(tiles):
+                if type(row) is dict:
+                    kept_t.append({tk: reader.read(row, tk) for tk in _PREVIEW_TILE_FIELDS if reader.present(row, tk)})
+            pv["tiles"] = kept_t
+    return pviews
+
+
+def _compact_v320_fields(reader, receipt, result):
+    if reader.read(result, "dry_run"):
+        receipt["dry_run"] = True
+    if reader.read(result, "rolled_back"):
+        receipt["rolled_back"] = True
+    post = reader.read(result, "post")
+    if type(post) is dict:
+        completed = reader.read(post, "completed")
+        post_keep = {
+            "ok": bool(reader.read(post, "ok")),
+            "completed": [item for item in reader.rows(completed)] if type(completed) is list else [],
+        }
+        for key in ("save", "measure", "render", "log"):
+            val = reader.read(post, key)
+            if type(val) is dict:
+                post_keep[key] = val
+        prev = reader.read(post, "preview")
+        if type(prev) is dict:
+            prev_keep = {k: reader.read(prev, k) for k in ("attach", "attached", "attached_size", "path", "reference")
+                         if reader.present(prev, k)}
+            pviews_raw = reader.read(prev, "views")
+            if type(pviews_raw) is list:
+                pviews = _compact_view_rows(reader, pviews_raw)
+                if pviews:
+                    prev_keep["views"] = pviews
+            post_keep["preview"] = prev_keep
+        err = reader.read(post, "error")
+        if type(err) is str and err:
+            post_keep["error"] = err[:300]
+            if reader.read(post, "failed_step"):
+                post_keep["failed_step"] = reader.read(post, "failed_step")
+        receipt["post"] = post_keep
+    post_views = reader.read(result, "post_views")
+    if type(post_views) is list:
+        kept_pv = []
+        for idx, entry in enumerate(reader.rows(post_views)):
+            if idx >= 4:
+                break
+            if type(entry) is not dict:
+                continue
+            item = {k: reader.read(entry, k) for k in ("index", "success", "shading", "targets", "error_code")
+                    if reader.present(entry, k)}
+            err = reader.read(entry, "error")
+            if type(err) is str and err:
+                item["error"] = err[:300]
+            ev_raw = reader.read(entry, "views")
+            if type(ev_raw) is list:
+                pviews = _compact_view_rows(reader, ev_raw)
+                if pviews:
+                    item["views"] = pviews
+            if item:
+                kept_pv.append(item)
+        if kept_pv:
+            receipt["post_views"] = kept_pv
+    auto_qa = reader.read(result, "auto_qa")
+    if type(auto_qa) is dict:
+        qa_keep = {k: reader.read(auto_qa, k) for k in ("ok", "passed", "failed", "baseline_diff", "summary")
+                   if reader.present(auto_qa, k)}
+        if qa_keep:
+            receipt["auto_qa"] = qa_keep
+    file_rb = reader.read(result, "file_rollback")
+    if type(file_rb) is dict and any(reader.read(file_rb, k) for k in ("restored", "removed_created", "changed_outside", "failed")):
+        receipt["file_rollback"] = file_rb
+
+
 def compact_receipt(tool, result, *, budget):
     """Bounded counterpart of the existing historical compact receipt, not authority.
 
@@ -288,12 +367,13 @@ def compact_receipt(tool, result, *, budget):
             if reader.read(changes, "truncated"):
                 summary["truncated"] = True
             receipt["changes"] = summary
-        views, _ = _receipt_rows(reader, reader.read(result, "views"), ("id", "view_id", "name"))
+        views, _ = _receipt_rows(reader, reader.read(result, "views"), ("id", "view_id", "name", "reference_guide"))
         if views:
             receipt["views"] = views
         shared = _shared_edits(reader, result)
         if shared:
             receipt["shared_edits"] = shared
+        _compact_v320_fields(reader, receipt, result)
         receipt.update(commit_facts(reader, result))
         return compact(receipt, budget=budget)
     except Refused as error:
@@ -364,7 +444,7 @@ def terse_receipt(tool, result, *, budget, accepted=False, currency=None, identi
                     + " (one Undo step): " + changes(result, reader))
             where = "live"
         entry = {"verified": head + ". Checks passed %s (%d/%d): " % (where, count, count) + "; ".join(lines)}
-        for key in ("preview_id", "views"):
+        for key in ("preview_id", "views", "post_views", "post"):
             if key in receipt.value:  # This complete primitive copy has admitted string keys.
                 entry[key] = receipt.value[key]
         entry.update(commit_facts(reader, result))

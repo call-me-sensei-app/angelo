@@ -100,6 +100,7 @@ def _rounded_rect_verts(x, y, w, h, radius, steps=6):
 
 
 def _draw_rounded_box(shader, x, y, w, h, radius, fill_rgba, border_rgba=None):
+    gpu.state.blend_set("ALPHA")  # Text drawing (blf.draw) can reset blend state between badges.
     pts = _rounded_rect_verts(x, y, w, h, radius)
     cx, cy = x + w * 0.5, y + h * 0.5
     fan = [(cx, cy)] + pts + [pts[0]]

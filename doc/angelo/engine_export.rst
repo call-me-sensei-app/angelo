@@ -75,6 +75,7 @@ Surface                                                               What runs 
 ====================================================================  ========================================  =====================
 File > Export > Game Engine (.fbx, .glb)                              ``engine_export.export``, then the card   no (one file written)
 File > Export > Procedural Motion (.zip)                              active take and player source             no (one file written)
+File > Import > VRM Avatar (.vrm) / VRM Animation (.vrma)             ``vrm_sandbox`` / ``vrm_vrma_import``     yes (undoable; drag-and-drop)
 File > Export > VRM (.vrm) / VRM Animation (.vrma)                    ``vrm_export`` (VRM 1.0, 0.x, VRMA)       no (one file written)
 Chat bar :menuselection:`+ --> Inspect --> Export for a Game Engine`  the same operator                         no
 ``angelo_engine_export``                                              the same export into the chat's file      no, after a card

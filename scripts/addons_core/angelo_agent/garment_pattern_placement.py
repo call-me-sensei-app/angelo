@@ -112,6 +112,8 @@ def resolve_graph_seams(graph, panel_meshes, *, verts_3d=None):
         z_open = max(0.0, min(1.0, float(seam.get("zipper_open") or 0.0)))
         n_btn = max(1, min(16, int(seam.get("button_count") or 4)))
         el_ratio = max(0.5, min(1.3, float(seam.get("elastic_ratio") or 1.0)))
+        planned_ratio = max(0.25, min(4.0, float(seam.get("planned_ba_ratio") or 1.0)))
+        len_ratio = max(len_a, len_b) / max(min(len_a, len_b), 1e-5) if min(len_a, len_b) > 1e-5 else 1.0
 
         if abs(el_ratio - 1.0) > 1e-4:
             for pm, ch in ((pma, ch_a), (pmb, ch_b)):
@@ -121,8 +123,11 @@ def resolve_graph_seams(graph, panel_meshes, *, verts_3d=None):
                     seam_edge_elastic[(min(u_v, w_v), max(u_v, w_v))] = el_ratio
 
         if kind == "FOLD":
-            fold_rad = math.radians(max(-180.0, min(180.0, float(seam.get("fold_angle_deg") or 90.0))))
-            fold_w = max(0.5, min(40.0, float(seam.get("fold_stiffness_mult") or 10.0)))
+            raw_fa = seam.get("fold_angle_deg")
+            fold_deg = 90.0 if raw_fa is None else float(raw_fa)
+            fold_rad = math.radians(max(-180.0, min(180.0, fold_deg)))
+            raw_fw = seam.get("fold_stiffness_mult")
+            fold_w = max(0.5, min(40.0, 10.0 if raw_fw is None else float(raw_fw)))
             off_a = pma["vert_offset"]
             for k in range(len(ch_a) - 1):
                 u_v, w_v = off_a + ch_a[k], off_a + ch_a[k + 1]
@@ -133,17 +138,31 @@ def resolve_graph_seams(graph, panel_meshes, *, verts_3d=None):
                 "id": sid, "panel_a": pa_id, "panel_b": pb_id, "seam_kind": kind,
                 "length_a_mm": round(len_a * 1000.0, 1), "length_b_mm": round(len_b * 1000.0, 1),
                 "mismatch_mm": 0.0, "gap_mm": 0.0, "twist_suspect": False, "pair_count": 0,
+                "planned_ba_ratio": round(planned_ratio, 3), "is_gathered": False,
+                "fold_angle_deg": round(fold_deg, 2),
             })
             continue
 
         n_pairs = min(n_btn, max(len(ch_a), len(ch_b))) if kind == "BUTTONS" else max(len(ch_a), len(ch_b))
-        added = 0
+        raw_seam_pairs = []
+        seen_a, seen_b, many_to_one = set(), set(), False
         for k in range(n_pairs):
             frac = 0.5 if n_pairs == 1 else (k / float(n_pairs - 1))
             va = pma["vert_offset"] + _sample_chain_by_arc(ch_a, cum_a, frac)
             vb = pmb["vert_offset"] + _sample_chain_by_arc(ch_b, cum_b, frac)
             if va == vb:
                 continue
+            if va in seen_a or vb in seen_b:
+                many_to_one = True
+            seen_a.add(va)
+            seen_b.add(vb)
+            raw_seam_pairs.append((frac, va, vb))
+        # Require an explicit planned ratio or real length difference (> 18%) so 1-vert meshing deltas still weld.
+        is_gathered = (kind == "STITCH") and (abs(planned_ratio - 1.0) > 0.08 or len_ratio > 1.18)
+        if is_gathered and puck <= 1e-4 and abs(planned_ratio - 1.0) > 0.15:
+            puck = 0.22
+        added = 0
+        for frac, va, vb in raw_seam_pairs:
             rest_m = 0.002 if kind == "BUTTONS" else 0.0
             sc = 1.0
             if kind == "ZIPPER":
@@ -155,7 +174,7 @@ def resolve_graph_seams(graph, panel_meshes, *, verts_3d=None):
                 stitch_rest.append(rest_m)
                 stitch_scale.append(sc)
                 stitch_seam_ids.append(sid)
-                ck = "BUTTON" if kind == "BUTTONS" else kind
+                ck = "BUTTON" if kind == "BUTTONS" else ("GATHER" if is_gathered else kind)
                 stitch_kinds.append(ck)
                 if kind in ("BUTTONS", "ZIPPER"):
                     closure_pairs.append({
@@ -166,7 +185,7 @@ def resolve_graph_seams(graph, panel_meshes, *, verts_3d=None):
                         button_pairs.append((va, vb))
                     else:
                         zipper_pairs.append((va, vb))
-                else:
+                elif not is_gathered:
                     weldable_stitches.append((va, vb))
                     weldable_seam_ids.append(sid)
                 added += 1
@@ -174,11 +193,16 @@ def resolve_graph_seams(graph, panel_meshes, *, verts_3d=None):
                 vert_puckering[va] = max(vert_puckering.get(va, 0.0), puck)
                 vert_puckering[vb] = max(vert_puckering.get(vb, 0.0), puck)
 
+        from .studios.tailor.allowance import extract_pattern_tailor_seam
+        allow_mode, tailor_entry = extract_pattern_tailor_seam(sid, seam, raw_seam_pairs, fold_edge_angles, fold_edge_weights)
         seam_metrics.append({
             "id": sid, "panel_a": pa_id, "panel_b": pb_id, "seam_kind": kind,
             "length_a_mm": round(len_a * 1000.0, 1), "length_b_mm": round(len_b * 1000.0, 1),
             "mismatch_mm": round(abs(len_a - len_b) * 1000.0, 1),
             "gap_mm": gap_mm, "twist_suspect": twist_suspect, "pair_count": added,
+            "planned_ba_ratio": round(planned_ratio, 3), "is_gathered": bool(is_gathered),
+            "allowance_mode": allow_mode,
+            **({"tailor_seam": tailor_entry} if tailor_entry is not None else {}),
         })
     return {
         "stitches": np.asarray(stitches, dtype=np.int32).reshape(-1, 2) if stitches else np.zeros((0, 2), dtype=np.int32),

@@ -17,6 +17,7 @@ from .action_schema_types import boolean, enum, integer, nullable, number, obj, 
 from .action_selectors import AXES, EDGE_PRESETS, FACE_PRESETS
 from .anime_char_spec import ANIME_CHAR_ERGONOMIC_ENUMS, ANIME_CHAR_RGBA_FIELDS
 from .hair_sculpt_spec import HAIR_ERGONOMIC_ENUMS, HAIR_RGBA_FIELDS
+from .studios.parametric_character.catalog_aliases import PARAM_CHAR_ERGONOMIC_ENUMS, PARAM_CHAR_RGBA_FIELDS
 
 _FACE_PRESET_SET = frozenset(FACE_PRESETS)
 _EDGE_PRESET_SET = frozenset(EDGE_PRESETS)
@@ -63,7 +64,10 @@ _ERGONOMIC_ENUMS = {
         'axis': frozenset(AXES),
     },
     'anime_cel_shader': {
-        'style': frozenset(('EEVEE_CEL', 'CYCLES_TOON', 'NPR_LIGHT')),
+        'style': frozenset(('EEVEE_CEL', 'CYCLES_TOON', 'NPR_LIGHT', 'TOUMEIKAN')),
+    },
+    'anime_face_normals': {
+        'mode': frozenset(('DATA_TRANSFER', 'BONE_RADIAL')),
     },
     'anime_lineart': {
         'source_type': frozenset(('OBJECT', 'COLLECTION', 'SCENE')),
@@ -114,16 +118,18 @@ _ERGONOMIC_ENUMS = {
     },
     **ANIME_CHAR_ERGONOMIC_ENUMS,
     **HAIR_ERGONOMIC_ENUMS,
+    **PARAM_CHAR_ERGONOMIC_ENUMS,
 }
 
 _ANIME_RGBA_FIELDS = {
-    'anime_cel_shader': ('base_color', 'shadow_color', 'highlight_color', 'rim_color'),
+    'anime_cel_shader': ('base_color', 'shadow_color', 'highlight_color', 'rim_color', 'backlit_color'),
     'anime_outline': ('color',),
     'anime_lineart': ('color',),
     'material_pbr_preset': ('color', 'secondary_color'),
     'scene_studio_setup': ('backdrop_color',),
     **ANIME_CHAR_RGBA_FIELDS,
     **HAIR_RGBA_FIELDS,
+    **PARAM_CHAR_RGBA_FIELDS,
 }
 _ANIME_RGB_FIELDS = ('key_color', 'fill_color', 'rim_color')
 _VIEW_TRANSFORM_MAP = {'standard': 'Standard', 'agx': 'AgX'}
@@ -148,6 +154,29 @@ PATTERN_RADIAL_SCHEMA = obj({
     'angle': number(-2 * math.pi - 1e-3, 2 * math.pi + 1e-3, 2 * math.pi),
     'rotate_items': boolean(True),
 }, ['count'])
+
+
+_HEX_RGBA_RE = re.compile(r'^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$')
+
+
+def _parse_hex_rgba(value):
+    if type(value) is not str:
+        return None
+    m = _HEX_RGBA_RE.match(value.strip())
+    if not m:
+        return None
+    h = m.group(1)
+    r = int(h[0:2], 16) / 255.0
+    g = int(h[2:4], 16) / 255.0
+    b = int(h[4:6], 16) / 255.0
+    a = int(h[6:8], 16) / 255.0 if len(h) == 8 else 1.0
+    return [r, g, b, a]
+
+
+def _coerce_rgba(val):
+    if type(val) is list and len(val) == 3 and all(type(c) in (int, float) for c in val):
+        return val + [1.0]
+    return _parse_hex_rgba(val) if type(val) is str else None
 
 
 def canonical_create_primitive(result, _raw):
@@ -376,10 +405,35 @@ def canonicalize_operation(operation, operation_schema):
     rgba_fields = _ANIME_RGBA_FIELDS.get(kind)
     if rgba_fields:
         for field in rgba_fields:
-            val = updated.get(field)
-            if type(val) is list and len(val) == 3 and all(type(c) in (int, float) for c in val):
-                updated[field] = val + [1.0]
+            coerced = _coerce_rgba(updated.get(field))
+            if coerced is not None:
+                updated[field] = coerced
                 copied = True
+
+    if kind in ('garment_pattern_create', 'garment_procedural_shell') and type(updated.get('tier_colors')) is list:
+        tc_out, tc_chg = [], False
+        for item in updated['tier_colors']:
+            c_it = _coerce_rgba(item)
+            tc_out.append(c_it if c_it is not None else item)
+            tc_chg = tc_chg or (c_it is not None)
+        if tc_chg:
+            updated['tier_colors'], copied = tc_out, True
+
+    if kind == 'anime_eye_kit' and type(updated.get('face_curves_mm')) is list:
+        fc_out, fc_chg = [], False
+        for item in updated['face_curves_mm']:
+            if type(item) is dict:
+                ni, ic = dict(item), False
+                c_it = _coerce_rgba(ni.get('color'))
+                if c_it is not None: ni['color'], ic = c_it, True
+                if type(ni.get('role')) is str and ni['role'].strip().upper() != ni['role']:
+                    ni['role'], ic = ni['role'].strip().upper(), True
+                fc_out.append(ni if ic else item)
+                fc_chg = fc_chg or ic
+            else:
+                fc_out.append(item)
+        if fc_chg:
+            updated['face_curves_mm'], copied = fc_out, True
 
     if kind == 'shader_nodes' and type(updated.get('nodes')) is list:
         norm_nodes, nodes_changed = _canonicalize_color_ramp_nodes(updated['nodes'])

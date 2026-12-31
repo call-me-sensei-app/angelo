@@ -180,8 +180,41 @@ def set_ik_fk(obj, mode, ends=None, snap=True, frame=None, hide_inactive=False):
                 desired[parent.name] = visual[parent.name]
             rig_pose_write.write(obj, desired, frame, keyed=names)
         elif snap:
+            from . import ik_soft
+            eff_mat, soft_st = ik_soft.inverse_effector_matrix_armature(
+                obj, limb, visual[limb["end"]], pose_map=visual,
+            )
+            if soft_st == "CLAMPED_ASYMPTOTE":
+                # Straight FK pose exceeds Soft-IK asymptote: place effector at exact visual end and bypass Soft-IK cleanly.
+                eff_mat = visual[limb["end"]].copy()
+                eff_pb = obj.pose.bones[limb["effector"]]
+                orig_w = float(eff_pb.get(ik_soft.PROP_STRENGTH, 1.0))
+                if frame is not None:
+                    esc_e = bpy.utils.escape_identifier(limb["effector"])
+                    dp_w = f'pose.bones["{esc_e}"]["{ik_soft.PROP_STRENGTH}"]'  # i18n: Blender RNA data_path
+                    bag = anim_channels.channelbag(obj, ensure=False)
+                    fc_existing = bag.fcurves.find(dp_w, index=0) if bag is not None else None
+                    existing_xs = {round(kp.co.x, 3) for kp in fc_existing.keyframe_points} if fc_existing is not None else set()
+                    # Guard previous and next frames when unkeyed so CONSTANT 0.0 never retroactively zeroes earlier/later frames.
+                    for guard_fr in (int(frame) - 1, int(frame) + 1):
+                        if float(guard_fr) not in existing_xs:
+                            eff_pb[ik_soft.PROP_STRENGTH] = orig_w
+                            eff_pb.keyframe_insert(data_path=f'["{ik_soft.PROP_STRENGTH}"]', frame=guard_fr)
+                    eff_pb[ik_soft.PROP_STRENGTH] = 0.0
+                    eff_pb.keyframe_insert(data_path=f'["{ik_soft.PROP_STRENGTH}"]', frame=frame)
+                    bag = anim_channels.channelbag(obj, ensure=False)
+                    if bag is not None:
+                        fc = bag.fcurves.find(dp_w, index=0)
+                        if fc is not None:
+                            touched = {float(int(frame) - 1), float(frame), float(int(frame) + 1)}
+                            for kp in fc.keyframe_points:
+                                if any(abs(kp.co.x - tx) < 1e-4 for tx in touched):
+                                    kp.interpolation = 'CONSTANT'
+                            fc.update()
+                else:
+                    eff_pb[ik_soft.PROP_STRENGTH] = 0.0
             keyed = [limb["effector"]]
-            desired = {limb["effector"]: visual[limb["end"]]}
+            desired = {limb["effector"]: eff_mat}
             if limb.get("pole") and limb["pole"] in obj.pose.bones:
                 pole = pole_place(limb, visual, obj.pose.bones[limb["pole"]].matrix)
                 desired[limb["pole"]] = pole
@@ -265,6 +298,10 @@ def bake_ik_fk_range(
         needed_bones.update((limb["upper"], limb["lower"], limb["end"]))
         needed_bones.update(keyed)
         needed_bones.update(parents)
+        from . import ik_soft
+        s_info = ik_soft.resolve_soft_ik(obj, limb)
+        if s_info is not None:
+            needed_bones.update((s_info["root"], s_info["gauge"]))
         target_keyed_bones.update(keyed)
         limb_specs.append((limb, keyed, parents, con_list))
 
@@ -273,27 +310,50 @@ def bake_ik_fk_range(
     influence = 1.0 if mode == 'IK' else 0.0
     recorder = rig_pose_write.Keys(obj, scale=True)
     infl_points = {}
+    soft_strength_trace = {}
+    soft_clamped_keys = set()
+    soft_bypass_frames = []
     prev_bend = {}
+    soft_limbs_by_end = {}
+    for limb, _keyed, _parents, _con_list in limb_specs:
+        from . import ik_soft
+        if ik_soft.resolve_soft_ik(obj, limb) is not None:
+            esc_e = bpy.utils.escape_identifier(limb["effector"])
+            soft_limbs_by_end[limb["end"]] = (f'pose.bones["{esc_e}"]["{ik_soft.PROP_STRENGTH}"]', limb["effector"])  # i18n: Blender RNA data_path
+
+    # Always sample boundary guards if any limb has Soft-IK installed so bypass keys never leak outside [f0, f1].
+    has_any_soft = bool(soft_limbs_by_end) and mode == 'IK'
+    need_soft_left = has_any_soft and bool(guard_boundaries) and not need_left_guard
+    need_soft_right = has_any_soft and bool(guard_boundaries) and not need_right_guard
 
     sample_schedule = []
-    if need_left_guard:
-        sample_schedule.append((f0 - 1, True))
+    if need_left_guard or need_soft_left:
+        sample_schedule.append((f0 - 1, "GUARD" if need_left_guard else "SOFT_GUARD"))
     for fr in frames:
-        sample_schedule.append((fr, False))
-    if need_right_guard:
-        sample_schedule.append((f1 + 1, True))
+        sample_schedule.append((fr, "BAKE"))
+    if need_right_guard or need_soft_right:
+        sample_schedule.append((f1 + 1, "GUARD" if need_right_guard else "SOFT_GUARD"))
 
     try:
-        for fr, is_guard in sample_schedule:
+        for fr, kind_step in sample_schedule:
             scn.frame_set(fr)
             pb_map = obj.pose.bones
-            if is_guard:
-                # Preserve exact pre-bake local bone channels & switch influences outside [f0, f1].
-                for bname in target_keyed_bones:
-                    recorder.record(pb_map[bname], fr)
-                for _limb, _keyed, _parents, con_list in limb_specs:
-                    for con, dp, grp in con_list:
-                        infl_points.setdefault((dp, grp), []).append((fr, float(con.influence)))
+            if kind_step in ("GUARD", "SOFT_GUARD"):
+                if kind_step == "GUARD":
+                    # Preserve exact pre-bake local bone channels & switch influences outside [f0, f1].
+                    for bname in target_keyed_bones:
+                        recorder.record(pb_map[bname], fr)
+                    for _limb, _keyed, _parents, con_list in limb_specs:
+                        for con, dp, grp in con_list:
+                            infl_points.setdefault((dp, grp), []).append((fr, float(con.influence)))
+                if has_any_soft:
+                    from . import ik_soft
+                    for _end_n, (dp_w, eff_n) in soft_limbs_by_end.items():
+                        epb = pb_map.get(eff_n)
+                        if epb is not None:
+                            soft_strength_trace.setdefault((dp_w, eff_n), []).append(
+                                (fr, float(epb.get(ik_soft.PROP_STRENGTH, 0.0)))
+                            )
                 continue
 
             visual = {bn: pb_map[bn].matrix.copy() for bn in needed_bones if bn in pb_map}
@@ -306,7 +366,24 @@ def bake_ik_fk_range(
                     bend_now = _limb_bend_dir(limb, visual)
                     if bend_now is not None:
                         prev_bend[limb["end"]] = bend_now
-                    desired = {limb["effector"]: visual[limb["end"]]}
+                    from . import ik_soft
+                    eff_mat, soft_st = ik_soft.inverse_effector_matrix_armature(
+                        obj, limb, visual[limb["end"]], pose_map=visual,
+                    )
+                    soft_key = soft_limbs_by_end.get(limb["end"])
+                    if soft_st == "CLAMPED_ASYMPTOTE":
+                        eff_mat = visual[limb["end"]].copy()
+                        if soft_key is None:
+                            esc_e = bpy.utils.escape_identifier(limb["effector"])
+                            soft_key = (f'pose.bones["{esc_e}"]["{ik_soft.PROP_STRENGTH}"]', limb["effector"])  # i18n: Blender RNA data_path
+                        soft_strength_trace.setdefault(soft_key, []).append((fr, 0.0))
+                        soft_clamped_keys.add(soft_key)
+                        soft_bypass_frames.append(int(fr))
+                    elif soft_key is not None:
+                        epb = pb_map.get(limb["effector"])
+                        cur_w = float(epb.get(ik_soft.PROP_STRENGTH, 0.0)) if epb is not None else 0.0
+                        soft_strength_trace.setdefault(soft_key, []).append((fr, cur_w))
+                    desired = {limb["effector"]: eff_mat}
                     if limb.get("pole") and limb["pole"] in visual:
                         desired[limb["pole"]] = pole_place(
                             limb, visual, visual[limb["pole"]],
@@ -322,6 +399,9 @@ def bake_ik_fk_range(
             _clear_interior_bone_keys(obj, target_keyed_bones, f0, f1)
         recorder.flush()
         _write_constant_curves(obj, infl_points, clear_range=(f0, f1) if st > 1 else None)
+        soft_bypass_points = {k: pts for k, pts in soft_strength_trace.items() if k in soft_clamped_keys}
+        if soft_bypass_points:
+            _write_constant_curves(obj, soft_bypass_points, clear_range=None)
     finally:
         scn.frame_set(saved_frame, subframe=saved_subframe)
 
@@ -341,6 +421,7 @@ def bake_ik_fk_range(
         "step": st,
         "guarded_left": need_left_guard,
         "guarded_right": need_right_guard,
+        "soft_ik_bypass_frames": sorted(set(soft_bypass_frames)),
     }
 
 

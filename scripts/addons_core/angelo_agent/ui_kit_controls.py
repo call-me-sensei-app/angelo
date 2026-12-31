@@ -11,9 +11,9 @@ its action handler, these only draw and lay out):
                     enabled=True)            label (and an optional muted caption) at the start, the switch at the end
     toggle_row_height(view, width, scale, label, caption="") -> h      label and caption wrap (no cut)
     segmented_width(view, scale, segments) -> natural width (equal segments sized to the longest label)
-    segment_rects(rect, count) -> [rect]     equal segments filling the track, in reading order (mirrored with
-                                             the canvas)
-    segmented_hits(rect, segments, action) -> [(rect, action, value)]
+    segment_rects(rect, segments, view, scale) -> [rect]     segments filling the track, in reading order (mirrored
+                                             with the canvas): equal, or by label width where equal would cut one
+    segmented_hits(rect, segments, action, view, scale) -> [(rect, action, value)]
     draw_segmented(view, rect, scale, ui=None, segments=(), selected=None, action="segment", enabled=True)
         segments: [(value, label)] or [(value, label, swatch_rgba)] (a colour sample before the label)
 
@@ -92,11 +92,11 @@ def draw_toggle_row(view, rect, scale, ui=None, label="", caption="", on=False, 
     top = y + (h + len(labels) * label_h + len(captions) * caption_h) / 2   # The text block, centred in the row.
     for line in labels:
         ui_kit.text(view, line, x + 10 * scale, top - label_h / 2 - 0.36 * size, size,
-                    tk.TEXT if enabled else dim(tk.TEXT))
+                    tk.TEXT if enabled else tk.DISABLED_TEXT)
         top -= label_h
     for line in captions:
         ui_kit.text(view, line, x + 10 * scale, top - caption_h / 2 - 0.36 * small, small,
-                    tk.MUTED if enabled else dim(tk.MUTED))
+                    tk.MUTED if enabled else tk.DISABLED_TEXT)
         top -= caption_h
     track = (x + w - tw - 10 * scale, y + (h - th) / 2, tw, th)
     draw_toggle(view, track, scale, ui, on, action, value, enabled)   # The switch carries the focus ring.
@@ -107,6 +107,9 @@ def _draw_toggle_component(view, rect, scale, ui, row=True, **params):
 
 
 # -- segmented control -----------------------------------------------------------------------------------------
+SEGMENT_ROOM = 16   # The least room around a segment's label, both sides together.
+
+
 def _segment(spec):
     return (spec[0], spec[1], spec[2] if len(spec) > 2 else None)
 
@@ -119,14 +122,24 @@ def segmented_width(view, scale, segments):
     return len(segments) * (longest + 28 * scale)
 
 
-def segment_rects(rect, count):
+def segment_rects(rect, segments, view, scale):
+    """Equal segments; where one would cut its label and the labels together fit, each its label's width and an equal
+    share of the rest. The drawing and the hits both come from here."""
     x, y, w, h = rect
-    width = w / max(1, count)
-    return [(x + index * width, y, width, h) for index in range(count)]
+    equal = w / max(1, len(segments))
+    widths, room = [equal] * len(segments), SEGMENT_ROOM * scale
+    labels = [ui_kit.measure(view, label, tk.TYPE_SMALL * scale) + (16 * scale if swatch else 0)
+              for _, label, swatch in map(_segment, segments)]
+    if labels and max(labels) + room > equal:
+        share = (w - sum(labels)) / len(labels)
+        if share >= room:
+            widths = [label + share for label in labels]
+    lefts = [x + sum(widths[:index]) for index in range(len(widths))]
+    return [(left, y, width, h) for left, width in zip(lefts, widths)]
 
 
-def segmented_hits(rect, segments, action):
-    return [(r, action, _segment(spec)[0]) for r, spec in zip(segment_rects(rect, len(segments)), segments)]
+def segmented_hits(rect, segments, action, view, scale):
+    return [(r, action, _segment(spec)[0]) for r, spec in zip(segment_rects(rect, segments, view, scale), segments)]
 
 
 @ui_kit.blending
@@ -136,7 +149,7 @@ def draw_segmented(view, rect, scale, ui=None, segments=(), selected=None, actio
     view.shape(x, y, w, h, tk.INSET, radius)
     size = tk.TYPE_SMALL * scale
     focused = None
-    for r, spec in zip(segment_rects(rect, len(segments)), segments):
+    for r, spec in zip(segment_rects(rect, segments, view, scale), segments):
         value, label, swatch = _segment(spec)
         st = state_for(ui, action, value, enabled)
         chosen = value == selected
@@ -146,10 +159,8 @@ def draw_segmented(view, rect, scale, ui=None, segments=(), selected=None, actio
             view.shape(*r, tk.veil(0.07 if st.pressed else 0.035), radius)
         if st.focus:
             focused = r
-        color = tk.TEXT if chosen or st.hover else tk.MUTED
-        if not enabled:
-            color = dim(color)
-        room = r[2] - 16 * scale - (16 * scale if swatch else 0)
+        color = (tk.TEXT if chosen or st.hover else tk.MUTED) if enabled else tk.DISABLED_TEXT
+        room = r[2] - SEGMENT_ROOM * scale + 0.01 - (16 * scale if swatch else 0)
         if ui_kit.measure(view, label, size) > room:   # A narrow control: the label is cut with "…", never spills.
             from . import canvas_rtl
             label = canvas_rtl.elide(label, lambda part: ui_kit.measure(view, part, size), max(8 * scale, room))

@@ -54,44 +54,47 @@ def export_scene_file(bpy, fmt, out_path, *, selection_only=False, warnings_out=
         res = bpy.ops.wm.save_as_mainfile(
             filepath=str(out_path), check_existing=False, relative_remap=False, copy=True,
         )
-    elif fmt_u in {"GLB", "GLTF"}:
-        g_fmt = "GLTF_SEPARATE" if (fmt_u == "GLTF" and str(out_path).lower().endswith(".gltf")) else "GLB"
-        apply_mods, sk_objs, all_mods = worker_export._analyze_export_modifiers_and_shape_keys(
-            bpy, fmt_u, selection_only=sel,
-        )
-        res = bpy.ops.export_scene.gltf(
-            filepath=str(out_path), export_format=g_fmt, use_selection=sel, export_apply=apply_mods,
-        )
-        worker_export._append_shape_key_warning(apply_mods, sk_objs, all_mods, "export_apply", warnings_out)
-    elif fmt_u in {"USD", "USDC", "USDA", "USDZ"}:
-        res = bpy.ops.wm.usd_export(filepath=str(out_path), selected_objects_only=sel)
-    elif fmt_u == "ABC":
-        res = bpy.ops.wm.alembic_export(filepath=str(out_path), selected=sel)
-    elif fmt_u == "FBX":
-        if not hasattr(bpy.types, "EXPORT_SCENE_OT_fbx"):
-            import addon_utils
-            addon_utils.enable("io_scene_fbx", default_set=False, persistent=False)
-        apply_mods, sk_objs, all_mods = worker_export._analyze_export_modifiers_and_shape_keys(
-            bpy, fmt_u, selection_only=sel,
-        )
-        res = bpy.ops.export_scene.fbx(
-            filepath=str(out_path), check_existing=False, use_selection=sel, use_mesh_modifiers=apply_mods,
-        )
-        worker_export._append_shape_key_warning(apply_mods, sk_objs, all_mods, "use_mesh_modifiers", warnings_out)
-    elif fmt_u == "OBJ":
-        res = bpy.ops.wm.obj_export(filepath=str(out_path), export_selected_objects=sel, apply_modifiers=True)
-    elif fmt_u == "STL":
-        res = bpy.ops.wm.stl_export(filepath=str(out_path), export_selected_objects=sel, apply_modifiers=True)
-    elif fmt_u == "PLY":
-        res = bpy.ops.wm.ply_export(filepath=str(out_path), export_selected_objects=sel, apply_modifiers=True)
-    elif fmt_u in {"3MF", "DAE", "DXF", "X3D", "PMX"}:
-        from . import worker_export
-        worker_export._run_extra_export(first_live_window(bpy), fmt_u, out_path, selection_only=sel)
-    elif fmt_u in {"STEP", "IGES", "3DM"}:
-        from . import worker_export
-        worker_export._run_cad_export(bpy, first_live_window(bpy), fmt_u, out_path, selection_only=sel)
     else:
-        raise ValueError(f"Unsupported export format: {fmt_u!r}")
+        from .engine_export_state import suppress_camera_flatten
+        with suppress_camera_flatten():
+            if fmt_u in {"GLB", "GLTF"}:
+                g_fmt = "GLTF_SEPARATE" if (fmt_u == "GLTF" and str(out_path).lower().endswith(".gltf")) else "GLB"
+                apply_mods, sk_objs, all_mods = worker_export._analyze_export_modifiers_and_shape_keys(
+                    bpy, fmt_u, selection_only=sel,
+                )
+                res = bpy.ops.export_scene.gltf(
+                    filepath=str(out_path), export_format=g_fmt, use_selection=sel, export_apply=apply_mods,
+                )
+                worker_export._append_shape_key_warning(apply_mods, sk_objs, all_mods, "export_apply", warnings_out)
+            elif fmt_u in {"USD", "USDC", "USDA", "USDZ"}:
+                res = bpy.ops.wm.usd_export(filepath=str(out_path), selected_objects_only=sel)
+            elif fmt_u == "ABC":
+                res = bpy.ops.wm.alembic_export(filepath=str(out_path), selected=sel)
+            elif fmt_u == "FBX":
+                if not hasattr(bpy.types, "EXPORT_SCENE_OT_fbx"):
+                    import addon_utils
+                    addon_utils.enable("io_scene_fbx", default_set=False, persistent=False)
+                apply_mods, sk_objs, all_mods = worker_export._analyze_export_modifiers_and_shape_keys(
+                    bpy, fmt_u, selection_only=sel,
+                )
+                res = bpy.ops.export_scene.fbx(
+                    filepath=str(out_path), check_existing=False, use_selection=sel, use_mesh_modifiers=apply_mods,
+                )
+                worker_export._append_shape_key_warning(apply_mods, sk_objs, all_mods, "use_mesh_modifiers", warnings_out)
+            elif fmt_u == "OBJ":
+                res = bpy.ops.wm.obj_export(filepath=str(out_path), export_selected_objects=sel, apply_modifiers=True)
+            elif fmt_u == "STL":
+                res = bpy.ops.wm.stl_export(filepath=str(out_path), export_selected_objects=sel, apply_modifiers=True)
+            elif fmt_u == "PLY":
+                res = bpy.ops.wm.ply_export(filepath=str(out_path), export_selected_objects=sel, apply_modifiers=True)
+            elif fmt_u in {"3MF", "DAE", "DXF", "X3D", "PMX", "VRM", "VRM0", "VRMA"}:
+                from . import worker_export
+                worker_export._run_extra_export(first_live_window(bpy), fmt_u, out_path, selection_only=sel)
+            elif fmt_u in {"STEP", "IGES", "3DM"}:
+                from . import worker_export
+                worker_export._run_cad_export(bpy, first_live_window(bpy), fmt_u, out_path, selection_only=sel)
+            else:
+                raise ValueError(f"Unsupported export format: {fmt_u!r}")
     if isinstance(res, set) and "FINISHED" not in res:
         raise RuntimeError(f"Blender {fmt_u} export did not finish cleanly: {sorted(res)}")
     out_p = Path(out_path)

@@ -3,6 +3,7 @@
 """Non-modal passive 2D GPU viewport overlay & file-picker operators for Motion Video Reference Deck."""
 
 from dataclasses import dataclass, field
+import math
 from pathlib import Path
 import time
 
@@ -32,10 +33,23 @@ class DeckRuntimeState:
     pan_cell_idx: int = 0
     pan_orig_xy: list = field(default_factory=lambda: [0.0, 0.0])
     pan_preview_xy: list = None
+    plumb_preview_x: float = None
+    scrub_target_frames: dict = field(default_factory=dict)
+    scrub_scene_frames: dict = field(default_factory=dict)
+    scrub_orig_entry: tuple = None
     draw_cell_idx: int = 0
     draw_frame: int = 0
     live_stroke_pts: list = field(default_factory=list)
     last_clip_frames: dict = field(default_factory=dict)
+    last_clip_dims: dict = field(default_factory=dict)
+    play_origin_frames: dict = field(default_factory=dict)
+    play_origin_times: dict = field(default_factory=dict)
+    text_edit_active: bool = False
+    text_edit_buf: str = ""
+    text_edit_annot_id: str = ""
+    text_edit_cell_idx: int = 0
+    text_edit_frame: int = 0
+    text_edit_uv: list = None
     hover_footer_idx: int = -1
     draw_handle: object = None
     timer_running: bool = False
@@ -58,16 +72,41 @@ def is_playing():
 
 
 def set_playing(flag):
-    """Toggle independent playback preserving paused elapsed time without snapping to frame 0."""
+    """Toggle independent playback preserving scrubbed/paused clip origins without snapping back."""
     nxt = bool(flag)
     if nxt == _STATE.playing:
         return
     now = time.monotonic()
     if nxt:
         _STATE.started_at = now - max(0.0, float(_STATE.paused_elapsed))
+        # Rebase any scrubbed clip so independent playback resumes smoothly from its scrubbed frame.
+        for cid, target_f in list(_STATE.scrub_target_frames.items()):
+            _STATE.play_origin_frames[cid] = int(target_f)
+            _STATE.play_origin_times[cid] = now
+        _STATE.scrub_target_frames.clear()
+        _STATE.scrub_scene_frames.clear()
+        _STATE.step_delta = 0
     else:
         _STATE.paused_elapsed = max(0.0, now - float(_STATE.started_at))
+        for cid, cur_f in list(_STATE.last_clip_frames.items()):
+            _STATE.play_origin_frames[cid] = int(cur_f)
+            _STATE.play_origin_times[cid] = now
     _STATE.playing = nxt
+
+
+def visible_clip_frame(clip, scene):
+    """Public frame resolver shared with ``ops.py`` so agent/UI annotations match visible scrubbed frames."""
+    return _resolve_clip_frame(clip, scene)
+
+
+def selected_clip_id(doc):
+    """Return the selected clip ID on the active board, or '' when an empty grid cell is selected."""
+    board = dd.get_board(doc)
+    clips = dd.filter_clips_by_tag(board)
+    idx = int(_STATE.selected_cell)
+    if 0 <= idx < len(clips):
+        return str(clips[idx].get("id") or "")
+    return ""
 
 
 def _blend_dir():
@@ -166,29 +205,56 @@ def _region_under_mouse(context, event):
 
 
 def _resolve_clip_frame(clip, scene):
-    if str(clip.get("sync_mode", "TIMELINE")).upper() == "INDEPENDENT":
-        elapsed = (time.monotonic() - _STATE.started_at) if _STATE.playing else _STATE.paused_elapsed
-        base_f = timing.map_elapsed_seconds_to_clip_frame(
-            elapsed,
-            clip_fps=clip.get("fps", 24.0), clip_frame_count=clip.get("frame_count", 1),
-            in_frame=clip.get("in_frame", 0), out_frame=clip.get("out_frame"),
-            speed=clip.get("speed", 1.0), loop_mode=clip.get("loop_mode", "LOOP"),
-        )
+    cid = str(clip.get("id") or "")
+    sync_mode = str(clip.get("sync_mode", "TIMELINE")).upper()
+    in_f = max(0, int(clip.get("in_frame", 0) or 0))
+    total = max(1, int(clip.get("frame_count", 1) or 1))
+    out_f = (total - 1) if clip.get("out_frame") is None else max(in_f, min(total - 1, int(clip["out_frame"])))
+
+    if cid in _STATE.scrub_target_frames:
+        cur_scene_f = int(scene.frame_current) if scene is not None else 1
+        saved_scene_f = _STATE.scrub_scene_frames.get(cid)
+        # In TIMELINE mode, release transient scrub override once Blender's playhead moves (unless actively dragging).
+        if sync_mode == "TIMELINE" and _STATE.drag_mode != "SCRUB" and saved_scene_f is not None and cur_scene_f != saved_scene_f:
+            _STATE.scrub_target_frames.pop(cid, None)
+            _STATE.scrub_scene_frames.pop(cid, None)
+        else:
+            scrub_f = max(0, min(total - 1, int(_STATE.scrub_target_frames[cid])))
+            if _STATE.step_delta:
+                scrub_f = timing.wrap_clip_offset(
+                    in_f, out_f, (scrub_f - in_f) + _STATE.step_delta, loop_mode=clip.get("loop_mode", "LOOP"),
+                )
+            return scrub_f
+
+    if sync_mode == "INDEPENDENT":
+        if cid in _STATE.play_origin_frames:
+            orig_f = max(in_f, min(out_f, int(_STATE.play_origin_frames[cid])))
+            if _STATE.playing:
+                dt = max(0.0, time.monotonic() - float(_STATE.play_origin_times.get(cid, _STATE.started_at)))
+                df = int(math.floor(dt * float(clip.get("fps", 24.0) or 24.0) * float(clip.get("speed", 1.0) or 1.0)))
+                base_f = timing.wrap_clip_offset(in_f, out_f, (orig_f - in_f) + df, loop_mode=clip.get("loop_mode", "LOOP"))
+            else:
+                base_f = orig_f
+        else:
+            elapsed = (time.monotonic() - _STATE.started_at) if _STATE.playing else _STATE.paused_elapsed
+            base_f = timing.map_elapsed_seconds_to_clip_frame(
+                elapsed,
+                clip_fps=clip.get("fps", 24.0), clip_frame_count=total,
+                in_frame=in_f, out_frame=out_f,
+                speed=clip.get("speed", 1.0), loop_mode=clip.get("loop_mode", "LOOP"),
+            )
     else:
         fps = float(scene.render.fps) if scene is not None else 24.0
         fps_base = float(scene.render.fps_base) if scene is not None else 1.0
         base_f = timing.map_scene_frame_to_clip_frame(
             int(scene.frame_current) if scene is not None else 1,
             scene_fps=fps, scene_fps_base=fps_base,
-            clip_fps=clip.get("fps", 24.0), clip_frame_count=clip.get("frame_count", 1),
-            in_frame=clip.get("in_frame", 0), out_frame=clip.get("out_frame"),
+            clip_fps=clip.get("fps", 24.0), clip_frame_count=total,
+            in_frame=in_f, out_frame=out_f,
             sync_frame=clip.get("sync_frame", 1), speed=clip.get("speed", 1.0),
             timing_mode=clip.get("timing_mode", "REAL_TIME"), loop_mode=clip.get("loop_mode", "LOOP"),
         )
     if _STATE.step_delta:
-        in_f = int(clip.get("in_frame", 0))
-        total = max(1, int(clip.get("frame_count", 1)))
-        out_f = total - 1 if clip.get("out_frame") is None else min(total - 1, int(clip["out_frame"]))
         return timing.wrap_clip_offset(in_f, out_f, (base_f - in_f) + _STATE.step_delta, loop_mode=clip.get("loop_mode", "LOOP"))
     return base_f
 
@@ -214,11 +280,16 @@ def close_deck(*_args):
     _STATE.drag_mode = ""
     _STATE.drag_preview_rect = None
     _STATE.pan_preview_xy = None
+    _STATE.plumb_preview_x = None
+    _STATE.scrub_target_frames.clear()
+    _STATE.scrub_scene_frames.clear()
+    _STATE.scrub_orig_entry = None
     _STATE.live_stroke_pts = []
     _STATE.hover_footer_idx = -1
     _STATE.cached_doc = None
     _STATE.cached_raw_key = (0, None)
     _STATE.area_ptr = 0
+    ov_draw.reset_shader_cache()
     try:
         if bpy.app.timers.is_registered(_tick):
             bpy.app.timers.unregister(_tick)

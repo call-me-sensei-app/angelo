@@ -28,9 +28,18 @@ Argument           What the model gets
 ``shading``        ``ATTRIBUTE``: Workbench solid colours from each mesh's active colour
                    attribute. ``UV_CHECKER``: the viewport UV checker (Color Grid) on each
                    mesh's active UV map (``uv_checker.rst``). ``WEIGHT``: the targets' vertex
-                   weights of ``group``.
+                   weights of ``group``. ``SILHOUETTE``: pure B&W target mask (white on
+                   black, zero scene writes) with area/bbox/centroid telemetry.
 ``group``          The vertex group ``WEIGHT`` draws (each target's active one otherwise).
 ``frames``         2 to 8 frame numbers: one strip image of a viewport look over them.
+``sheet``          Pack 2 to 12 views (incl. eye-level 45° ``FRONT_LEFT``, ``FRONT_RIGHT``,
+                   ``BACK_LEFT``, ``BACK_RIGHT`` with uniform turnaround scale) into one PNG (1 slot).
+``isolate``        Temporarily hide non-target drawable objects (lights/probes/cameras kept)
+                   and restore & verify visibility, selection, and active object.
+``against``        Prior ``angelo_view`` ``view_id`` (or ``{view_id, mode}``: ``STRIP``,
+                   ``HEATMAP``, ``PAIR``) using lossless cached baselines for diffs & hotspots.
+``crop``           Smart crop: 4×4 cell (``A1``–``D4``), ``{target}``, or ``HOTSPOT`` /
+                   ``HOTSPOT:1``–``HOTSPOT:3`` auto-magnifying top diff/outline deviations.
 =================  ======================================================================
 
 The ``image`` forms keep the existing rules of ``image``: ``shading`` is
@@ -62,6 +71,9 @@ Module                    Responsibility
 ``view_passes.py``        Pass choice and display: colour passes through Blender's own view
                           transform, data passes as stated values.
 ``view_weights.py``       ``WEIGHT``: the targets' weights drawn on the GPU.
+``view_diag_math.py``     Pure-NumPy contact-sheet sizing, hotspot clustering/NMS, validators & routing.
+``view_diag_render.py``   Scalable headers, inline Turbo legends, letterboxing, heatmaps, silhouette diffs & crops.
+``view_isolate.py``       ``SILHOUETTE`` capture, verified ``isolate`` hide/restore, lossless ``against`` baselines.
 ``view_motion.py``        ``frames``: the strip, its held camera, the frame put back.
 ``view_policy.py``        The add-on Python a view's temporary writes run, by approval mode.
 ``view_save.py``          Pictures Blender saves for a view without writing the scene.
@@ -401,6 +413,36 @@ in the scene (``uncertainty``: ``simulation_frames``). The strip is refused duri
 interaction or a running render or job. One that takes longer than
 ``STRIP_SECONDS`` (20) stops drawing, leaves the remaining tiles dark and
 lists them (``missing_frames``, ``strip_truncated``). Strips are never cached.
+
+Visual diagnostics (``sheet``, ``SILHOUETTE``, ``isolate``, ``against``, ``HOTSPOT``)
+-------------------------------------------------------------------------------------
+
+Pure-NumPy + native GPU visual QA built into ``angelo_view`` across macOS, Windows, and Linux (zero OpenCV):
+
+* ``sheet=true`` packs 2–12 views (including full 8-angle eye-level 360° turnarounds ``FRONT``, ``FRONT_RIGHT``,
+  ``RIGHT``, ``BACK_RIGHT``, ``BACK``, ``BACK_LEFT``, ``LEFT``, ``FRONT_LEFT`` with equalized orthographic scale and
+  aspect-preserving letterboxing) into one labeled contact sheet with dedicated header strips; it counts as one kept
+  image in ``VIEW_IMAGE_LIMIT`` and refreshes atomically after edits.
+* ``shading="SILHOUETTE"`` draws a pure black-and-white geometric target mask on the host (zero scene writes, isolated
+  to ``targets`` when given, collection instances included, nearest-neighbor mask packing) and reports ``silhouette``
+  facts (``area_px``, ``foreground_share``, ``bbox_px``, ``centroid_px``, ``touches_border``); comparing two
+  ``SILHOUETTE`` captures with ``against`` adds ``silhouette_diff`` (``iou``, ``added_px``, ``removed_px``,
+  ``centroid_shift_px``) and directional cyan/red overlap visuals.
+* ``isolate=true`` (requires ``targets``) temporarily hides non-target drawable objects in the active view layer
+  while preserving lights, light probes, and cameras (indirect occlusion/emission from hidden meshes omitted), then
+  restores and verifies visibility, selection, and active object in ``finally`` (refused if any hidden candidate is
+  in Edit or Sculpt mode; Armatures in Pose Mode stay unaffected; governed by ``view_policy`` with
+  ``force_dirties=True`` and ``("Object", "hide_viewport")`` + ``("LayerObjects", "active")``).
+* ``against="<prior view_id>"`` or ``{"view_id": "<id>", "mode": "STRIP"|"HEATMAP"|"PAIR"}`` compares live
+  views (or contact sheets tile-by-identity, supporting subsets and reordered views) against lossless cached raw
+  baselines in ``view_cache.baselines`` (surviving worker/headless PNG delivery and multi-turn chaining), reporting
+  ``against.camera_matched``, ``diff`` statistics, inline Turbo legends, and deterministic non-overlapping ``#1``–``#3``
+  ``hotspots``; ``compare="HEATMAP"`` diffs a free or ``axis`` camera against an attached reference (alpha-masked for
+  transparent references).
+* ``crop="HOTSPOT"`` (or ``"HOTSPOT:1"``–``"HOTSPOT:3"`` / ``{"hotspot": 1..3, "pad": ...}``) crops and upscales
+  the chosen hotspot from ``against``, ``compare="HEATMAP"``, ``compare="PAIR"``, or ``compare="OUTLINE"`` gaps with
+  crisp post-upscale corner brackets (emitting a zoomed ``BEFORE | AFTER | DIFF`` or ``REF | VIEW`` strip on single
+  views and square magnified tiles on sheets).
 
 Budgets and receipts
 --------------------

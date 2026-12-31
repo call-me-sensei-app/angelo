@@ -107,6 +107,21 @@ class WebExportExtension:
         """Angelo's web and engine-link exports write an object with its current baked material (``export_baked``)."""
         export_baked.substitute(materials, blender_object, export_settings)
 
+    def gather_node_hook(self, gltf2_node, blender_object, export_settings):
+        """Stamp namespace-filtered ``angelo_ld_marker`` extras across UE5/Unity/Godot/Three.js even when export_extras=False."""
+        if blender_object is None or gltf2_node is None:
+            return
+        raw = blender_object.get("angelo_ld_marker") if hasattr(blender_object, "get") else None
+        if not raw:
+            return
+        import json
+        try:
+            payload = json.loads(raw) if isinstance(raw, str) else raw
+        except (ValueError, TypeError):
+            payload = {"raw": str(raw)}
+        if isinstance(payload, dict):
+            gltf2_node.extras = dict(gltf2_node.extras or {}, angelo_ld_marker=payload)
+
     def gather_scene_hook(self, gltf2_scene, blender_scene, export_settings):
         if export_settings.get("gltf_export_id") == LINK_EXPORT_ID:   # Each node's key and role in a live frame.
             from . import web_link_live
@@ -146,9 +161,9 @@ def run_exporter(window, settings):
     owned_paths.require_writable(settings.get("filepath"))
     from . import edit_tool_hold
     edit_tool_hold.refuse_under("An export")   # Last line: every route to it waits first.
-    from .engine_export_state import preserve_window
+    from .engine_export_state import preserve_window, suppress_camera_flatten
     override = {} if window is None else {"window": window}
-    with bpy.context.temp_override(**override):
+    with bpy.context.temp_override(**override), suppress_camera_flatten():
         editing = [obj for obj in bpy.context.objects_in_mode or () if obj.mode == "EDIT"]
         if not editing:
             with bpy.context.temp_override(active_object=None, object=None), preserve_window(bpy.context.window):

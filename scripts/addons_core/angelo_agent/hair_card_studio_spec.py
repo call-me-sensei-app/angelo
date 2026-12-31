@@ -6,33 +6,16 @@ import copy
 import difflib
 import json
 
-from .action_schema_types import (
-    ALIAS,
-    NULLABLE_POINTER,
-    array,
-    boolean,
-    enum,
-    integer,
-    nullable,
-    number,
-    obj,
-    text,
-)
+from .action_schema_types import ALIAS, NULLABLE_POINTER, array, boolean, enum, integer, nullable, number, obj, text
 
 HAIR_CARD_STUDIO_PROP = "angelo_hair_card_studio_v1"
 HAIR_CARD_LAYER_PROP = "angelo_hair_card_layer_id"
 HAIR_CARD_ATLAS_PROP = "angelo_hair_card_atlas_hash"
 HAIR_CARD_MODE_PROP = "angelo_hair_card_display_mode"
 
-STYLE_PRESETS = (
-    "WAVY_PONYTAIL",
-    "CURLY_FADE",
-    "LAYERED_BOB",
-    "LONG_WAVES",
-    "SHORT_CROP",
-    "SIDE_PART",
-)
+STYLE_PRESETS = ("WAVY_PONYTAIL", "CURLY_FADE", "LAYERED_BOB", "LONG_WAVES", "SHORT_CROP", "SIDE_PART")
 SOURCE_MODES = ("PRESET", "FROM_MESH", "FROM_CURVES")
+CARD_STYLES = ("STANDARD", "ANIME_BLADES", "REALISTIC_LAYERS")
 FLOW_TYPES = ("cap", "fall", "part", "sweep", "gather", "tail", "radial", "guides")
 CARD_PROFILES = ("FLAT", "ARCH", "ARCH5", "CROSS")
 ATLAS_SLOTS = (
@@ -378,6 +361,7 @@ CREATE_HAIR_CARDS_SCHEMA = obj({
     "head_object": NULLABLE_POINTER,
     "source_object": NULLABLE_POINTER,
     "source_mode": enum(SOURCE_MODES, "PRESET"),
+    "card_style": enum(CARD_STYLES, "STANDARD"),
     "preset": enum(STYLE_PRESETS, "LAYERED_BOB"),
     "recipe_json": nullable(text(65536)),
     "color_preset": nullable(enum(COLOR_PRESETS)),
@@ -442,7 +426,7 @@ HAIR_CARD_STUDIO_GEOMETRY_KEEPS = frozenset({"create_hair_cards", "edit_hair_car
 HAIR_CARD_STUDIO_NOTES = {
     "create_hair_cards": (
         "create_hair_cards: builds AAA multi-tier game hair cards directly on a head mesh (from presets or "
-        "custom layer recipes) or converts an existing hair mesh/curves, with a baked multi-strip strand atlas, "
+        "custom layer recipes) or converts an existing hair mesh/curves/Guide Cage, with a baked multi-strip strand atlas, "
         "dome-transferred split normals, optical-depth vertex AO, and verified glTF 2.0 MASK + Clearcoat export."
     ),
     "edit_hair_cards": (
@@ -462,24 +446,29 @@ HAIR_CARD_STUDIO_NOTES = {
 
 def hair_card_studio_references(operation):
     kind, p = operation.get("kind"), operation.get("parameters", {})
-    if kind == "create_hair_cards":
-        return [p[k] for k in ("head_object", "source_object") if isinstance(p.get(k), str) and p[k].strip()]
-    if kind == "inspect_hair_cards":
-        return [p[k] for k in ("hair_object", "head_object") if isinstance(p.get(k), str) and p[k].strip()]
-    return []
+    keys = ("head_object", "source_object") if kind == "create_hair_cards" else (("hair_object", "head_object") if kind == "inspect_hair_cards" else ())
+    return [p[k] for k in keys if isinstance(p.get(k), str) and p[k].strip()]
+
+
+def hair_card_studio_written_extra(operation):
+    p = (operation.get("parameters") or {}) if operation.get("kind") == "create_hair_cards" else {}
+    src = p.get("source_object")
+    return [src] if (isinstance(src, str) and src.strip() and bool(p.get("hide_source", True))) else []
 
 
 from .feature_guide_types import Guide as _Guide, H as _H  # noqa: E402
 
 HAIR_CARD_STUDIO_GUIDE = _Guide(
     "hair_card_studio", "Hair Card Studio (real-time game hair cards, strand atlas & glTF 2.0 export)",
-    "Generates game-ready layered hair cards directly on any head mesh (or converts an existing hair mesh/curves) "
+    "Generates game-ready layered hair cards directly on any head mesh (or converts an existing hair mesh/curves/Guide Cage) "
     "with a baked 12-entry multi-density procedural strand atlas, dome-transferred split normals, optical-depth AO, "
     "dual-lobe specular shading (verified glTF 2.0 MASK + Clearcoat), live Curves | Solid | Textured switching, "
     "and synchronized diagnostic triptych renders.",
     "Chat bar §1, View > Angelo > Model > Hair Card Studio, or F3 > Hair Card Studio.",
     "angelo_scene_program operations create_hair_cards, edit_hair_cards, view_hair_cards, and read-only "
-    "inspect_hair_cards; or bpy.ops.angelo.hair_card_studio_card / hair_card_create / hair_card_view_mode.",
+    "inspect_hair_cards with the scene handle as target. For a Guide Cage use FROM_CURVES, its root as source_object and its mesh as head_object. "
+    "Include source_object in write_set to hide it (default), or set hide_source=false for read-only access. "
+    "Operators include bpy.ops.angelo.hair_card_studio_card / hair_card_create / hair_card_view_mode.",
     paths=(('Model', 'Hair Card Studio'),),
     examples=(
         {"operation": {"kind": "create_hair_cards", "target": None, "parameters": {"preset": "WAVY_PONYTAIL", "color_preset": "CHESTNUT", "tri_budget": 24000, "alias": "hair_1"}}},

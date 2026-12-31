@@ -14,7 +14,8 @@ ANGELO_EXACT = {
     # Stylized Hair Toolkit
     "stylized_hair_panel": (
         "hair_panel", ("plus", "model", "stylized_hair"), "OBJECT",
-        ("preset", "side", "clearance_mm", "width", "length", "arch"), "hair_card",
+        ("operation", "preset", "side", "island", "clearance_mm", "width", "length", "arch",
+         "panel_object", "points_uv", "delta", "subassembly_preset", "proxy_shape"), "hair_card",
     ),
     "stylized_hair_wall": (
         "hair_wall", ("plus", "model", "stylized_hair"), "OBJECT",

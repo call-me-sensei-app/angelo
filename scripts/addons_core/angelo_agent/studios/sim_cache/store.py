@@ -13,7 +13,7 @@ from ...v300_path_guard import safe_filename
 from .spec import CACHE_DOMAINS, compute_params_hash
 
 MANIFEST_NAME = "angelo_cache_manifest.json"
-CACHE_EXTS = frozenset({".vdb", ".abc", ".bphys", ".blob", ".npz", ".bin", ".json", ".ply"})
+CACHE_EXTS = frozenset({".vdb", ".abc", ".usdc", ".usd", ".bphys", ".blob", ".npz", ".bin", ".json", ".ply"})
 
 
 def _sanitize_sim_name(sim_name):
@@ -70,8 +70,8 @@ class SimCacheStore:
         return target
 
     def write_manifest(self, domain, sim_name, *, params, frame_files=(), frame_start=1, fps=24.0, backend="CPU",
-                       extra=None, params_hash=None):
-        """Record a cache manifest with parameter hash, relative frame paths, and disk size."""
+                       extra=None, params_hash=None, sample_count=None):
+        """Record a cache manifest with parameter hash, relative frame paths, sample count, and disk size."""
         folder = self.domain_dir(domain, sim_name)
         folder.mkdir(parents=True, exist_ok=True)
         folder_res = folder.resolve()
@@ -86,13 +86,18 @@ class SimCacheStore:
                 except ValueError:
                     rel = fp.name
                 files_rel.append(rel)
+        s_cnt = int(sample_count) if sample_count is not None else (
+            int(extra.get("sample_count")) if isinstance(extra, dict) and extra.get("sample_count") is not None else len(files_rel)
+        )
         manifest = {
             "version": 1,
             "domain": str(domain).upper(),
             "sim_name": str(sim_name),
             "params_hash": str(params_hash) if params_hash else compute_params_hash(domain, params),
             "frame_start": int(frame_start),
-            "frame_count": len(files_rel),
+            "frame_count": max(0, s_cnt),
+            "sample_count": max(0, s_cnt),
+            "file_count": len(files_rel),
             "fps": float(fps),
             "backend": str(backend),
             "total_bytes": int(total_bytes),
@@ -134,11 +139,18 @@ class SimCacheStore:
                     continue
                 mpath = sub / MANIFEST_NAME
                 manifest = {}
-                if mpath.is_file():
+                manifest_error = ""
+                if not mpath.is_file():
+                    manifest_error = "MISSING_MANIFEST"
+                else:
                     try:
-                        manifest = json.loads(mpath.read_text(encoding="utf-8"))
+                        parsed = json.loads(mpath.read_text(encoding="utf-8"))
+                        if isinstance(parsed, dict) and parsed.get("params_hash"):
+                            manifest = parsed
+                        else:
+                            manifest_error = "INVALID_MANIFEST"
                     except Exception:
-                        manifest = {}
+                        manifest_error = "CORRUPT_MANIFEST"
                 disk_bytes = 0
                 file_count = 0
                 for p in sub.rglob("*"):
@@ -151,18 +163,22 @@ class SimCacheStore:
                     fn for fn in (manifest.get("files") or ())
                     if not (sub / fn).is_file()
                 ]
-                is_stale = bool(missing_files) or (bool(exp_hash) and stored_hash != exp_hash)
+                is_stale = bool(manifest_error) or bool(missing_files) or (bool(exp_hash) and stored_hash != exp_hash)
                 total_bytes += disk_bytes
                 total_files += file_count
+                sample_cnt = int(manifest.get("sample_count") or manifest.get("frame_count") or file_count)
                 entries.append({
                     "domain": dom,
                     "sim_name": sub.name,
                     "path": str(sub),
                     "bytes": disk_bytes,
                     "human_size": format_bytes(disk_bytes),
-                    "frame_count": int(manifest.get("frame_count") or file_count),
+                    "frame_count": sample_cnt,
+                    "sample_count": sample_cnt,
                     "file_count": file_count,
                     "params_hash": stored_hash,
+                    "manifest_valid": not bool(manifest_error),
+                    "manifest_error": manifest_error,
                     "stale": is_stale,
                     "missing_files": len(missing_files),
                     "backend": str(manifest.get("backend") or ""),
@@ -221,14 +237,34 @@ class SimCacheStore:
             rt = t.resolve()
             if not _is_strictly_within(rt, self.root):
                 raise ValueError(f"Refusing to delete path outside cache root: {rt}")
-            if not (rt / MANIFEST_NAME).is_file():
+            mpath = rt / MANIFEST_NAME
+            if not mpath.is_file():
                 skipped_unmanaged.append(str(rt))
                 continue
-            for p in rt.rglob("*"):
-                if p.is_file():
-                    removed_bytes += int(p.stat().st_size)
-            shutil.rmtree(rt)
-            removed_dirs.append(str(rt))
+            # Delete ONLY manifest-tracked cache files + manifest itself (never wipe foreign user files!).
+            tracked_files = []
+            try:
+                mdata = json.loads(mpath.read_text(encoding="utf-8"))
+                if isinstance(mdata, dict):
+                    tracked_files = list(mdata.get("files") or ())
+            except Exception:
+                tracked_files = []
+            for rel in tracked_files:
+                fp = (rt / rel).resolve()
+                if _is_strictly_within(fp, rt) and fp.is_file() and not fp.is_symlink():
+                    removed_bytes += int(fp.stat().st_size)
+                    fp.unlink()
+            removed_bytes += int(mpath.stat().st_size)
+            mpath.unlink()
+            # Prune empty subdirs inside rt, then rt itself only if completely empty.
+            for sub_p in sorted(rt.rglob("*"), reverse=True):
+                if sub_p.is_dir() and not any(sub_p.iterdir()):
+                    sub_p.rmdir()
+            if rt.is_dir() and not any(rt.iterdir()):
+                rt.rmdir()
+                removed_dirs.append(str(rt))
+            else:
+                removed_dirs.append(str(rt))
 
         # Remove now-empty domain folders cleanly
         for d in CACHE_DOMAINS:

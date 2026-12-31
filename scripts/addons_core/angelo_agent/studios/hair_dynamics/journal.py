@@ -97,6 +97,36 @@ def journal_hair_dynamics_state(context, groom_obj, surface_obj=None, collider_o
         prev_surf_uv_attr = _snapshot_curve_attr(cd, "surface_uv_coordinate")
         prev_surf_nrm_attr = _snapshot_curve_attr(cd, "surface_normal")
 
+    # Snapshot legacy CURVE spline geometry (POLY/NURBS/BEZIER + handles), Particle Hair keys,
+    # and Cosserat cache/rest properties for complete transactional rollback.
+    prev_curve_splines = None
+    if groom_obj.type == "CURVE" and groom_obj.data is not None:
+        prev_curve_splines = []
+        for sp in groom_obj.data.splines:
+            if sp.type in ("POLY", "NURBS"):
+                prev_curve_splines.append((sp.type, [(float(p.co.x), float(p.co.y), float(p.co.z), float(p.co.w)) for p in sp.points]))
+            elif sp.type == "BEZIER":
+                prev_curve_splines.append((
+                    "BEZIER",
+                    [
+                        (
+                            (float(p.co.x), float(p.co.y), float(p.co.z)),
+                            (float(p.handle_left.x), float(p.handle_left.y), float(p.handle_left.z)),
+                            (float(p.handle_right.x), float(p.handle_right.y), float(p.handle_right.z)),
+                        )
+                        for p in sp.bezier_points
+                    ],
+                ))
+    prev_particle_keys = None
+    if groom_obj.type == "MESH":
+        ps_hair = next((p for p in groom_obj.particle_systems if p.settings.type == "HAIR"), None)
+        if ps_hair is not None:
+            prev_particle_keys = [[tuple(hk.co) for hk in pt.hair_keys] for pt in ps_hair.particles]
+    prev_cosserat_props = {}
+    if groom_obj.data is not None:
+        for k in ("_angelo_cosserat_rest_v1", "_angelo_cosserat_frames_v1"):
+            prev_cosserat_props[k] = (k in groom_obj.data, groom_obj.data.get(k))
+
     surf_snap = None
     if surface_obj is not None and surface_obj.type == "MESH":
         surf_snap = {
@@ -153,6 +183,35 @@ def journal_hair_dynamics_state(context, groom_obj, surface_obj=None, collider_o
                     ra.data.foreach_set("value", prev_rad)
                 _restore_curve_attr(gcd, prev_surf_uv_attr, "surface_uv_coordinate")
                 _restore_curve_attr(gcd, prev_surf_nrm_attr, "surface_normal")
+                gcd.update_tag()
+            elif g.type == "CURVE" and g.data is not None and prev_curve_splines is not None:
+                if g.data.shape_keys is not None:
+                    for kb in [k for k in list(g.data.shape_keys.key_blocks) if k.name.startswith("AngeloCosserat_F")]:
+                        g.shape_key_remove(kb)
+                for sp, (stype, pts) in zip(g.data.splines, prev_curve_splines):
+                    if stype in ("POLY", "NURBS") and len(sp.points) == len(pts):
+                        for pt, co in zip(sp.points, pts):
+                            pt.co = co
+                    elif stype == "BEZIER" and len(sp.bezier_points) == len(pts):
+                        for pt, (co, hl, hr) in zip(sp.bezier_points, pts):
+                            pt.co = co
+                            pt.handle_left = hl
+                            pt.handle_right = hr
+                g.data.update_tag()
+            elif g.type == "MESH" and prev_particle_keys is not None:
+                ps_h = next((p for p in g.particle_systems if p.settings.type == "HAIR"), None)
+                if ps_h is not None and len(ps_h.particles) == len(prev_particle_keys):
+                    for pt, keys in zip(ps_h.particles, prev_particle_keys):
+                        if len(pt.hair_keys) == len(keys):
+                            for hk, co in zip(pt.hair_keys, keys):
+                                hk.co = co
+                    g.data.update_tag()
+            if g.data is not None:
+                for k, (existed, val) in prev_cosserat_props.items():
+                    if existed:
+                        g.data[k] = val
+                    elif k in g.data:
+                        del g.data[k]
 
         if surf_snap is not None:
             so = bpy.data.objects.get(surf_snap["name"])

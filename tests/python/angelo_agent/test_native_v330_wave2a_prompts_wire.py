@@ -172,7 +172,8 @@ class CompactMcpTests(unittest.TestCase):
         }
         self.assertTrue(required_new <= names)
         self.assertTrue(required_new <= set(tier0_surface.MCP_COMPACT_EXTRA))
-        self.assertEqual(len(tools), 22)
+        self.assertEqual(len(tools), 23)
+        self.assertIn("angelo_call_tool", names)
         tools_bytes = len(json.dumps(tools, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         self.assertLessEqual(tools_bytes, 20 * 1024, f"Compact MCP tools JSON {tools_bytes} B > 20 KB")
         line1 = compact["instructions"].splitlines()[0]

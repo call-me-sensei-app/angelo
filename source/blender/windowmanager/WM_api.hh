@@ -471,6 +471,33 @@ bool WM_angelo_background_document_saved(bContext *C);
  * taken).
  */
 bool WM_angelo_saved_file(std::string *r_path, FileIdentity *r_identity);
+/**
+ * Angelo: record the open document's 32-hex identity (or empty/null to clear), whether the open
+ * file already carries a saved stamp, and its descriptor-backed OS identity so Auto Save and
+ * `quit.blend` write a private recovery receipt in Angelo's state folder. Main thread only.
+ */
+void WM_angelo_document_id_set(const char *id,
+                               bool stamped = false,
+                               const FileIdentity *original_identity = nullptr);
+/**
+ * Angelo: while a recovered file's (Recover Auto Save / Recover Last Session / crash relaunch)
+ * `load_post` handlers run, return the verified document identity, original document path (empty
+ * for an unsaved scene), stamped flag, and original file identity captured at recovery write time
+ * from the private receipt; false otherwise. Main thread only.
+ */
+bool WM_angelo_recovered_document(std::string *r_id,
+                                  std::string *r_original_path,
+                                  bool *r_stamped = nullptr,
+                                  FileIdentity *r_original_identity = nullptr,
+                                  bool *r_original_identity_valid = nullptr);
+/**
+ * Angelo: whether `filepath` lies inside `BKE_tempdir_base()` and names a Blender recovery file
+ * (`quit.blend` or `*_autosave.blend`). Used to route crash-dialog relaunches through
+ * #G_FILE_RECOVER_READ and to confine recovery receipts strictly to temp recovery files.
+ */
+bool WM_angelo_is_temp_recovery_file(const char *filepath);
+/** True when #filepath is a temp recovery file with an existing private Angelo recovery receipt. */
+bool WM_angelo_has_recovery_receipt(const char *filepath);
 bool WM_window_is_main_top_level(const wmWindow *win);
 bool WM_window_is_fullscreen(const wmWindow *win);
 bool WM_window_is_maximized(const wmWindow *win);

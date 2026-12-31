@@ -11,6 +11,7 @@ from . import (
     studio_card_controls as ctrl,
     studio_command_palette as pal,
 )
+from .studios.anyhair import card_section as ah_sec
 from .studios.hair_dynamics import card_section as hd_sec
 from .ui_kit_field import FieldState
 from .ui_text import iface_, is_rtl, join, language, n_
@@ -117,6 +118,7 @@ class Snapshot:
     hair_dyn_baked_frames: int = 0
     hair_dyn_stale: bool = False
     hair_dyn_has_extra_sel: bool = False
+    hair_cosserat_device: str = ""
 
 
 class V27CharCard(kit.BaseCard):
@@ -124,7 +126,7 @@ class V27CharCard(kit.BaseCard):
     drag_action = "move"
     scene_actions = frozenset({
         "creature_rig", "groom_hair", "mesh_to_hair", "export_groom_abc", "neural_train", "flesh_sim", "time_editor",
-    }) | hd_sec.HAIR_DYN_ACTIONS
+    }) | hd_sec.HAIR_DYN_ACTIONS | ah_sec.ANYHAIR_CARD_ACTIONS
 
     def __init__(self, source):
         self.source = source
@@ -147,7 +149,9 @@ class V27CharCard(kit.BaseCard):
         self.export_onnx = True
         self.hair_cards_mode = False
         self.facial_hair_mode = False
+        self.rig_flesh_open = False
         hd_sec.init_hair_dyn_state(self)
+        ah_sec.init_anyhair_state(self)
         self.output_field = FieldState()
         self.clip_a_field = FieldState()
         self.clip_b_field = FieldState()
@@ -210,10 +214,10 @@ class V27CharCard(kit.BaseCard):
             self.tab, self.creature_type, self.groom_type, self.tissue_preset, self.time_op,
             self.strand_count, self.child_mult, self.hair_length, self.inertia_scale,
             self.blend_frames, self.face_offset, self.camera_offset, self.speed_scale,
-            self.sync_layer_speeds, self.face_mesh, self.camera_obj, self.hair_cards_mode, self.facial_hair_mode, self.export_onnx,
+            self.sync_layer_speeds, self.face_mesh, self.camera_obj, self.hair_cards_mode, self.facial_hair_mode, self.export_onnx, self.rig_flesh_open,
             tuple((fs.text, fs.editing) for fs in self._fields.values()),
             self.open_choice, self.status, self.error, self.fold.folded, SESSION["anchor"], self._version, language(),
-            hd_sec.hair_dyn_version_key(self, snap),
+            hd_sec.hair_dyn_version_key(self, snap), ah_sec.anyhair_version_key(self),
         )
 
     def layout(self, view, region_w, region_h, scale, ui):
@@ -279,51 +283,44 @@ class V27CharCard(kit.BaseCard):
         return b
 
     def _build_char(self, b, has_mesh):
-        b.paragraph(iface_(CREATURE_LABEL), 11.5, kit.MUTED, leading=1.2)
-        b.gap(2)
-        b.choice("creature_type", [(k, iface_(l)) for k, l in CREATURE_CHOICES], self.creature_type, "choice_open",
-                 open=lambda: not self.fold.folded and self.tab == "CHAR" and self.open_choice == "creature_type", close_action="choice_close")
-        b.gap(3)
-        b.paragraph(iface_(GROOM_TYPE_LABEL), 11.5, kit.MUTED, leading=1.2)
-        b.gap(2)
+        b.paragraph(iface_(GROOM_TYPE_LABEL), 11.0, kit.MUTED, leading=1.15)
+        b.gap(1)
         b.choice("groom_type", [(k, iface_(l)) for k, l in GROOM_CHOICES], self.groom_type, "choice_open",
                  open=lambda: not self.fold.folded and self.tab == "CHAR" and self.open_choice == "groom_type", close_action="choice_close")
-        b.gap(3)
-        b.paragraph(iface_(TISSUE_LABEL), 11.5, kit.MUTED, leading=1.2)
         b.gap(2)
-        b.choice("tissue_preset", [(k, iface_(l)) for k, l in TISSUE_CHOICES], self.tissue_preset, "choice_open",
-                 open=lambda: not self.fold.folded and self.tab == "CHAR" and self.open_choice == "tissue_preset", close_action="choice_close")
-        b.gap(3)
         b.slider("slider", "strand_count", iface_("Guide Strands"), self.strand_count, 16, 512, unit="")
-        b.gap(2)
+        b.gap(1)
         b.slider("slider", "child_mult", iface_("GPU Child Multiplier"), self.child_mult, 1, 32, unit="x")
-        b.gap(2)
+        b.gap(1)
         b.slider("slider", "hair_length", iface_("Hair / Fur Length"), self.hair_length, 0.05, 1.5, unit="m")
+        if self.vol_groom_mode != "FACIAL_HAIR":
+            b.gap(2)
+            b.toggle("toggle_hair_cards", None, iface_("Mesh-to-Hair as Game Cards"), self.hair_cards_mode)
+            b.gap(1)
+            b.toggle("toggle_facial_hair", None, iface_("Facial Hair + Watertight Dermis"), self.facial_hair_mode)
         b.gap(2)
-        b.slider("slider", "inertia_scale", iface_("Flesh Inertia Scale"), self.inertia_scale, 0.1, 3.0, unit="x")
+        ah_sec.build_anyhair_disclosure(self, b, has_mesh)
         b.gap(2)
-        b.text_field("field", "output", self.output_field, placeholder=iface_(OUT_PH), label=iface_(OUT_LABEL))
+        b.disclosure("toggle_rig_flesh", iface_("Creature Rig, Flesh & Neural Options"), self.rig_flesh_open)
+        if self.rig_flesh_open:
+            b.gap(2)
+            b.paragraph(iface_(CREATURE_LABEL), 11.0, kit.MUTED, leading=1.15)
+            b.choice("creature_type", [(k, iface_(l)) for k, l in CREATURE_CHOICES], self.creature_type, "choice_open",
+                     open=lambda: not self.fold.folded and self.tab == "CHAR" and self.open_choice == "creature_type", close_action="choice_close")
+            b.gap(2)
+            b.paragraph(iface_(TISSUE_LABEL), 11.0, kit.MUTED, leading=1.15)
+            b.choice("tissue_preset", [(k, iface_(l)) for k, l in TISSUE_CHOICES], self.tissue_preset, "choice_open",
+                     open=lambda: not self.fold.folded and self.tab == "CHAR" and self.open_choice == "tissue_preset", close_action="choice_close")
+            b.gap(2)
+            b.slider("slider", "inertia_scale", iface_("Flesh Inertia Scale"), self.inertia_scale, 0.1, 3.0, unit="x")
+            b.text_field("field", "output", self.output_field, placeholder=iface_(OUT_PH), label=iface_(OUT_LABEL))
+            b.toggle("toggle_onnx", None, iface_("Export ONNX & Live Hook"), self.export_onnx)
+        b.gap(3)
+        b.buttons([("mesh_to_hair", None, iface_(MESH_HAIR_BTN), "primary", has_mesh), ("export_groom_abc", None, iface_("Export UE5 .abc"), "secondary", True)], align="left", height=26)
         b.gap(2)
-        b.toggle("toggle_hair_cards", None, iface_("Mesh-to-Hair as Game Cards"), self.hair_cards_mode)
+        b.buttons([("groom_hair", None, iface_(GROOM_BTN), "secondary", has_mesh), ("creature_rig", None, iface_(CREATURE_BTN), "secondary", True)], align="left", height=26)
         b.gap(2)
-        b.toggle("toggle_facial_hair", None, iface_("Facial Hair + Watertight Dermis"), self.facial_hair_mode)
-        b.gap(2)
-        b.toggle("toggle_onnx", None, iface_("Export ONNX & Live Hook"), self.export_onnx)
-        b.gap(5)
-        b.buttons([
-            ("mesh_to_hair", None, iface_(MESH_HAIR_BTN), "primary", has_mesh),
-            ("export_groom_abc", None, iface_("Export UE5 .abc"), "secondary", True),
-        ], align="left", height=28)
-        b.gap(4)
-        b.buttons([
-            ("groom_hair", None, iface_(GROOM_BTN), "secondary", has_mesh),
-            ("creature_rig", None, iface_(CREATURE_BTN), "secondary", True),
-        ], align="left", height=28)
-        b.gap(4)
-        b.buttons([
-            ("neural_train", None, iface_(NEURAL_BTN), "secondary", has_mesh),
-            ("flesh_sim", None, iface_(FLESH_BTN), "secondary", has_mesh),
-        ], align="left", height=28)
+        b.buttons([("neural_train", None, iface_(NEURAL_BTN), "secondary", has_mesh), ("flesh_sim", None, iface_(FLESH_BTN), "secondary", has_mesh)], align="left", height=26)
 
     def _can_run_time_editor(self, snap):
         if not (snap.armature_name or snap.mesh_name):
@@ -461,7 +458,11 @@ class V27CharCard(kit.BaseCard):
             self.hair_cards_mode = not self.hair_cards_mode
         elif action == "toggle_facial_hair":
             self.facial_hair_mode = not self.facial_hair_mode
+        elif action == "toggle_rig_flesh":
+            self.rig_flesh_open = not self.rig_flesh_open
         elif hd_sec.handle_hair_dyn_ui_action(self, action, value):
+            pass
+        elif ah_sec.handle_anyhair_ui_action(self, action, value):
             pass
         elif ctrl.step_slider(self, action, value, SLIDER_SPECS):
             pass
@@ -485,6 +486,7 @@ class V27CharCard(kit.BaseCard):
                 "output_action": self.out_action_field.text.strip() or "Angelo_StitchedAction",
                 "blend_frames": int(self.blend_frames), "speed_scale": spd,
                 **hd_sec.hair_dyn_params(self),
+                **ah_sec.anyhair_params(self),
             }
             ok, kind, title, body = self.source.apply(action, self.creature_type, host, params=params)
             if ok:

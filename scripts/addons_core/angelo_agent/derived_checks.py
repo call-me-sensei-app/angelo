@@ -78,7 +78,7 @@ MODIFIER_KEEPS = _ALL_KINDS - {"modifier_configure", "modifier_remove", "modifie
 STACK_EDITS = frozenset({"modifier_add", "modifier_remove", "modifier_move", "modifier_apply", "geometry_nodes",
                          "armature_bind", "deformable_physics_sim", "garment_procedural_shell", "garment_sew_drape",
                          "garment_stylized_folds", "garment_trim_shade", "parametric_array_build", "volume_sdf_build",
-                         "wrinkle_tension_maps", "rig_transfer"})
+                         "wrinkle_tension_maps", "flex_folds_ops", "rig_transfer"})
 # A stack check survives later kinds that keep membership and order; removals,
 # applies and moves keep removed names absent, so an absent-only check merges.
 STACK_KEEPS = _ALL_KINDS - STACK_EDITS - {"operator_run"}
@@ -120,13 +120,13 @@ PROPERTY_KEEPS = _ALL_KINDS - {"operator_run", "scene_take_manage", "light_mixer
 CONSTRAINT_KEEPS = _ALL_KINDS - {"constraint_configure", "operator_run", "anim_space_switch"}
 # A bone's rest, pose and settings: bone_set (bone_spec.keeps decides), hand_grab_prop and
 # armature, pose or transform operators write them.
-BONE_KEEPS = _ALL_KINDS - {"operator_run", "hand_grab_prop", "anim_space_switch", "anim_leg_antipop", "anim_sliders", "anim_motion_tools", "tactile_hand_feel", "puppet_body_pose", "rig_transfer"}
+BONE_KEEPS = _ALL_KINDS - {"operator_run", "hand_grab_prop", "anim_space_switch", "anim_leg_antipop", "anim_sliders", "anim_motion_tools", "tactile_hand_feel", "puppet_body_pose", "rig_transfer", "flex_folds_ops", "vrm_studio_ops"}
 # A node tree: kinds that replace slot materials, remove modifiers or rebuild the World drop it;
 # a node_edit of another root tree keeps it (node_edit_spec.keeps).
 NODE_GRAPH_KEEPS = _ALL_KINDS - {"node_edit", "material_principled", "shader_nodes", "material_assign",
                                  "material_pbr_preset", "modifier_remove", "modifier_apply", "operator_run",
                                  "world_configure", "garment_trim_shade", "garment_procedural_shell",
-                                 "wrinkle_tension_maps", "light_gobo_ies", "scene_take_manage"}
+                                 "wrinkle_tension_maps", "flex_folds_ops", "vrm_studio_ops", "light_gobo_ies", "scene_take_manage"}
 
 
 def identity(check):

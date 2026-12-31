@@ -43,7 +43,9 @@ UNKNOWN_FACTOR = 0.5
 TEXTURE_MEAN = 0.5
 LUMINANCE = (0.2126, 0.7152, 0.0722)   # Rec. 709, scene linear: a colour read as a value.
 TEXTURES = frozenset({"TEX_NOISE", "TEX_VORONOI", "TEX_WAVE", "TEX_MAGIC", "TEX_GRADIENT", "TEX_WHITE_NOISE",
-                      "TEX_GABOR", "TEX_MUSGRAVE", "TEX_CHECKER", "TEX_BRICK"})
+                      "TEX_GABOR", "TEX_MUSGRAVE", "TEX_CHECKER", "TEX_BRICK",
+                      "TEX_ANGELO_SOLID", "TEX_ANGELO_EARTH", "TEX_ANGELO_SNOW", "TEX_ANGELO_CLOTH",
+                      "TEX_ANGELO_SCRATCHES"})
 IMAGES = frozenset({"TEX_IMAGE", "TEX_ENVIRONMENT"})
 # What each evaluator answers itself; the other one reads it through them (a colour as a value: its luminance).
 SCALAR_NODES = frozenset({"VALUE", "MATH", "MAP_RANGE", "CLAMP", "RGBTOBW", "SEPARATE_COLOR"})

@@ -158,7 +158,7 @@ def draw_joint_badges_2d(op, region, rv3d):
                     bx = max(8.0 * scale, float(p2d.x) - tw - 10.0 * scale)
                 by = float(p2d.y) + 4.0 * scale
                 if 0 <= bx <= region.width - 10 and 0 <= by <= region.height - 10:
-                    accent = tk.FOCUS if name in (op._active, op._hover) else tk.AMBER
+                    accent = tk.DARK["FOCUS"] if name in (op._active, op._hover) else tk.DARK["AMBER"]
                     viewport_hud._draw_rounded_box(
                         sh, bx - pad, by - pad, tw + 2.0 * pad, th + 2.0 * pad, 3.0 * scale, tk.OVERLAY_FILL, accent,
                     )

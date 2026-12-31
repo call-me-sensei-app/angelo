@@ -374,7 +374,7 @@ angelo_writers::PathAccess writers_path_access(const char *path,
     if (roots_cover(own, path)) {
       const std::string plain = angelo_guard::write_plain(path);
       if (!angelo_guard::confined_now() && !plain.empty() &&
-          !angelo_guard::write_link_at(plain) && angelo_guard::may_write(plain))
+          !angelo_guard::write_link_at(plain) && angelo_guard::may_write_for(plain, nullptr, true))
       {
         return PathAccess::Allowed;
       }

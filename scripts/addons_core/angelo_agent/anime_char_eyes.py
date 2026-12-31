@@ -99,8 +99,9 @@ def _add_ribbon(bm, bvh, head_c, head_ry, pts_xz, widths, depth_t, offset_m, uv_
             lp[uv_layer].uv = (0.5, 0.5)
 
 
-def _add_eye_pair(bm, bvh, lm, params, uv_layer, vgroups):
+def _add_eye_pair(bm, bvh, lm, params, uv_layer, vgroups, *, skip_roles=()):
     """Build symmetric left/right curved sclera dishes, parallax iris discs, lashes, crease & brows."""
+    skip = set(skip_roles or ())
     head_c = Vector(lm['head_center'])
     head_ry = float(lm.get('head_radii', [0.1, 0.11, 0.12])[1])
     scale = float(params['eye_scale'])
@@ -178,18 +179,19 @@ def _add_eye_pair(bm, bvh, lm, params, uv_layer, vgroups):
                     lp[uv_layer].uv = (max(0.0, min(1.0, uu)), max(0.0, min(1.0, vv)))
 
         # 3. Sculpted 3D Upper Eyelash Ribbon + Tapered Curved Outer Wing (mat_idx = 2, flush seated)
-        lash_pts, lash_ws = [], []
-        for k in range(15):
-            u_n = -1.00 + 2.18 * (k / 14.0)
-            zu, _zl = _eye_contour(max(-0.99, min(0.99, u_n)), shape)
-            wing_t = max(0.0, (u_n - 0.72) / 0.46)
-            wing_lift = (0.28 if shape in ('CAT', 'ALMOND') else 0.14) * (wing_t ** 1.4)
-            lash_pts.append((ec.x + side * (0.5 * eye_w * u_n), ec.z + 0.5 * eye_h * (zu + wing_lift) + 0.03 * eye_h))
-            t_k = k / 14.0
-            outer_boost = math.exp(-((t_k - 0.66) / 0.34) ** 2)
-            tip_fade = math.sin(math.pi * max(0.04, min(0.96, t_k))) ** 0.75
-            lash_ws.append(eye_h * (0.04 + 0.18 * tip_fade * (0.55 + 0.75 * outer_boost)))
-        _add_ribbon(bm, bvh, head_c, head_ry, lash_pts, lash_ws, 0.0024, 0.0018, uv_layer, 2, vgroups[f'lashes_{s_key}'])
+        if 'UPPER_LASH' not in skip:
+            lash_pts, lash_ws = [], []
+            for k in range(15):
+                u_n = -1.00 + 2.18 * (k / 14.0)
+                zu, _zl = _eye_contour(max(-0.99, min(0.99, u_n)), shape)
+                wing_t = max(0.0, (u_n - 0.72) / 0.46)
+                wing_lift = (0.28 if shape in ('CAT', 'ALMOND') else 0.14) * (wing_t ** 1.4)
+                lash_pts.append((ec.x + side * (0.5 * eye_w * u_n), ec.z + 0.5 * eye_h * (zu + wing_lift) + 0.03 * eye_h))
+                t_k = k / 14.0
+                outer_boost = math.exp(-((t_k - 0.66) / 0.34) ** 2)
+                tip_fade = math.sin(math.pi * max(0.04, min(0.96, t_k))) ** 0.75
+                lash_ws.append(eye_h * (0.04 + 0.18 * tip_fade * (0.55 + 0.75 * outer_boost)))
+            _add_ribbon(bm, bvh, head_c, head_ry, lash_pts, lash_ws, 0.0024, 0.0018, uv_layer, 2, vgroups[f'lashes_{s_key}'])
 
         # 4. Delicate Partial Lower Lash Accent (mat_idx = 2) + Soft Warm Eyelid Crease (mat_idx = 8)
         low_pts, low_ws, cr_pts, cr_ws = [], [], [], []
@@ -202,24 +204,28 @@ def _add_eye_pair(bm, bvh, lm, params, uv_layer, vgroups):
             zu_c, _ = _eye_contour(max(-0.98, min(0.98, u_c)), shape)
             cr_pts.append((ec.x + side * (0.5 * eye_w * u_c), ec.z + 0.5 * eye_h * zu_c + 0.21 * eye_h))
             cr_ws.append(eye_h * (0.011 + 0.012 * math.sin(math.pi * (k / 8.0))))
-        _add_ribbon(bm, bvh, head_c, head_ry, low_pts, low_ws, 0.0016, 0.0011, uv_layer, 2, vgroups[f'lashes_{s_key}'])
-        _add_ribbon(bm, bvh, head_c, head_ry, cr_pts, cr_ws, 0.0012, 0.0007, uv_layer, 8, vgroups[f'lashes_{s_key}'])
+        if 'LOWER_LASH' not in skip:
+            _add_ribbon(bm, bvh, head_c, head_ry, low_pts, low_ws, 0.0016, 0.0011, uv_layer, 2, vgroups[f'lashes_{s_key}'])
+        if 'CREASE' not in skip:
+            _add_ribbon(bm, bvh, head_c, head_ry, cr_pts, cr_ws, 0.0012, 0.0007, uv_layer, 8, vgroups[f'lashes_{s_key}'])
 
         # 5. Flush-Seated Stylized Eyebrow Ribbon (mat_idx = 3 — zero profile air gap!)
-        br_pts, br_ws = [], []
-        brow_len = eye_w * 1.12
-        for k in range(11):
-            s = -0.5 + (k / 10.0)
-            dx_l = s * brow_len
-            dz_l = 0.14 * eye_h * math.cos(math.pi * s) + dx_l * math.tan(brow_rad)
-            br_pts.append((bc.x + side * dx_l, bc.z + dz_l))
-            taper = math.sin(math.pi * max(0.06, min(0.94, k / 10.0))) * (1.15 - 0.45 * (k / 10.0))
-            br_ws.append(eye_h * (0.04 + 0.10 * taper))
-        _add_ribbon(bm, bvh, head_c, head_ry, br_pts, br_ws, 0.0015, 0.0008, uv_layer, 3, vgroups[f'brows_{s_key}'])
+        if 'BROW' not in skip:
+            br_pts, br_ws = [], []
+            brow_len = eye_w * 1.12
+            for k in range(11):
+                s = -0.5 + (k / 10.0)
+                dx_l = s * brow_len
+                dz_l = 0.14 * eye_h * math.cos(math.pi * s) + dx_l * math.tan(brow_rad)
+                br_pts.append((bc.x + side * dx_l, bc.z + dz_l))
+                taper = math.sin(math.pi * max(0.06, min(0.94, k / 10.0))) * (1.15 - 0.45 * (k / 10.0))
+                br_ws.append(eye_h * (0.04 + 0.10 * taper))
+            _add_ribbon(bm, bvh, head_c, head_ry, br_pts, br_ws, 0.0015, 0.0008, uv_layer, 3, vgroups[f'brows_{s_key}'])
 
 
-def _add_mouth_assembly(bm, bvh, lm, uv_layer, vgroups, include_interior):
+def _add_mouth_assembly(bm, bvh, lm, uv_layer, vgroups, include_interior, *, skip_roles=()):
     """Build stylized closed anime mouth line + recessed upper/lower teeth & tongue interior."""
+    skip = set(skip_roles or ())
     head_c = Vector(lm['head_center'])
     radii = lm.get('head_radii', [0.1, 0.11, 0.12])
     head_rx, head_ry = float(radii[0]), float(radii[1])
@@ -231,7 +237,8 @@ def _add_mouth_assembly(bm, bvh, lm, uv_layer, vgroups, include_interior):
         u = -1.0 + 2.0 * (k / 10.0)
         m_pts.append((mc.x + 0.5 * mouth_w * u, mc.z + 0.0022 * (u * u) - 0.0004 * math.cos(math.pi * u)))
         m_ws.append(0.00055 + 0.00055 * (math.cos(0.5 * math.pi * u) ** 0.8))
-    _add_ribbon(bm, bvh, head_c, head_ry, m_pts, m_ws, 0.0012, 0.0007, uv_layer, 6, vgroups['mouth_interior'])
+    if 'MOUTH' not in skip:
+        _add_ribbon(bm, bvh, head_c, head_ry, m_pts, m_ws, 0.0012, 0.0007, uv_layer, 6, vgroups['mouth_interior'])
 
     for k in range(7):
         u = -1.0 + 2.0 * (k / 6.0)
@@ -294,11 +301,40 @@ def create_anime_eye_kit(context, target_obj, params):
         'lashes_l': set(), 'lashes_r': set(), 'brows_l': set(), 'brows_r': set(),
         'mouth_interior': set(),
     }
+    has_param_curves = (
+        str(params.get('face_curve_preset') or 'NONE').upper() != 'NONE'
+        or bool(params.get('face_curves_mm'))
+        or str(params.get('pupil_shape') or 'CIRCLE').upper() != 'CIRCLE'
+    )
+    skip_roles = ()
+    extra_curve_mats = []
+    extra_color_cache = {}
+    if has_param_curves:
+        from .studios.parametric_character.face_curves import add_art_traced_face_curves_to_bmesh, overridden_face_roles
+        skip_roles = overridden_face_roles(params)
+
+    def _custom_color_slot(role, rgba):
+        key = tuple(round(float(c), 4) for c in rgba[:4])
+        if key not in extra_color_cache:
+            extra_color_cache[key] = 10 + len(extra_curve_mats)
+            extra_curve_mats.append((f'{prefix}_Curve_{role}_{len(extra_curve_mats)}', list(key)))
+        return extra_color_cache[key]
+
     bm = bmesh.new()
+    curve_info = {'face_curves_built': 0, 'pupil_shape': str(params.get('pupil_shape') or 'CIRCLE'), 'pupil_accents': 0}
     try:
         uv_layer = bm.loops.layers.uv.new('UVMap')
-        _add_eye_pair(bm, bvh, lm, params, uv_layer, vgroups)
-        _add_mouth_assembly(bm, bvh, lm, uv_layer, vgroups, bool(params['include_mouth_interior']))
+        _add_eye_pair(bm, bvh, lm, params, uv_layer, vgroups, skip_roles=skip_roles)
+        _add_mouth_assembly(bm, bvh, lm, uv_layer, vgroups, bool(params['include_mouth_interior']), skip_roles=skip_roles)
+        if has_param_curves:
+            curve_info = add_art_traced_face_curves_to_bmesh(
+                bm, bvh, lm, params, uv_layer, vgroups,
+                {
+                    'UPPER_LASH': 2, 'LOWER_LASH': 2, 'CREASE': 8, 'BROW': 3,
+                    'MOUTH': 6, 'NOSE_LINE': 8, 'BLUSH_ARC': 7, 'IRIS_RING': 1, 'PUPIL_STAR': 9, 'DEFAULT': 2,
+                },
+                custom_color_slot_fn=_custom_color_slot,
+            )
         bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
         bm.verts.index_update()
         vg_indices = {name: sorted(v.index for v in verts if v.is_valid) for name, verts in vgroups.items()}
@@ -317,7 +353,10 @@ def create_anime_eye_kit(context, target_obj, params):
         build_flat_emissive_material(context, f'{prefix}_MouthLine', [0.54, 0.24, 0.26, 1.0]),
         build_flat_emissive_material(context, f'{prefix}_LipTint', [0.92, 0.66, 0.64, 1.0]),
         build_flat_emissive_material(context, f'{prefix}_Crease', [0.64, 0.44, 0.44, 1.0]),
+        build_flat_emissive_material(context, f'{prefix}_PupilAccent', [1.0, 0.94, 0.72, 1.0]),
     ]
+    for cname, crgba in extra_curve_mats:
+        mats.append(build_flat_emissive_material(context, cname, crgba))
     for m in mats:
         mesh.materials.append(m)
 
@@ -331,4 +370,14 @@ def create_anime_eye_kit(context, target_obj, params):
         if idxs:
             vg = kit_obj.vertex_groups.new(name=vg_name)
             vg.add(idxs, 1.0, 'REPLACE')
+    if curve_info['face_curves_built'] > 0 or curve_info['pupil_accents'] > 0:
+        from .studios.parametric_character.anchors import resolve_live_name
+        from .studios.parametric_character.face_curves import anchor_eye_kit_to_head
+        anchor_eye_kit_to_head(
+            kit_obj, target_obj, host_name=resolve_live_name(context, target_obj),
+            subset_indices=vg_indices.get('angelo_face_curves') or None,
+        )
+    kit_obj['angelo_face_curves_count'] = int(curve_info['face_curves_built'])
+    kit_obj['angelo_pupil_shape'] = str(curve_info['pupil_shape'])
+    kit_obj['angelo_pupil_accents'] = int(curve_info['pupil_accents'])
     return kit_obj, mats

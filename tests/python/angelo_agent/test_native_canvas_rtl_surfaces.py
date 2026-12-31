@@ -102,10 +102,15 @@ SURFACES = {
     ("animator_trails_ghost.py", "_draw_trail_edit_hud"): (M, "animator_trails_ghost.py", None),
     ("animator_trails_ghost.py", "_draw_overlay_2d"): (M, "animator_trails_ghost.py", None),
     ("animator_sliders.py", "self._draw_hud"): (M, "animator_sliders.py", None),
+    ("animator_limb_hud.py", "_draw_pixel_callback"): (
+        A, None, "limb reach percentage badges anchored at projected 3D knee/elbow joints"),
+    ("animator_pivot_bank_modal.py", "self._draw_pixel_labels"): (
+        A, None, "numbered pivot labels and angle readouts anchored at projected 3D pivot markers"),
     ("motion_combo_ops.py", "_draw_drag_strip_hud"): (M, "motion_combo_ops.py", None),
     ("garment_pattern_editor_modal.py", "draw_pattern_editor_overlay"): (
         A, None, "split-pane 2D Pattern CAD canvas and controls anchored in viewport coordinates; labels shaped through "
                  "chat_view and ordered via is_rtl() in garment_pattern_editor_draw.py"),
+    ("garment_tailor_seam_modal.py", "self._draw_2d_hud"): (M, "garment_tailor_seam_modal.py", None),
 }
 
 

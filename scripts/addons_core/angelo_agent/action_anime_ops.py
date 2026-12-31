@@ -13,21 +13,19 @@ from mathutils import Matrix, Vector
 
 from . import material_display_sync
 from .action_anime_helpers import (
-    build_hair_curve,
-    build_hair_mesh,
-    ellipsoid_normal,
-    fit_ellipsoid,
-    hair_spine_and_scale,
-    populate_proxy_mesh,
-    proxy_matches_ellipsoid,
-    unique_object_name,
-    vertex_group_weights,
+    build_hair_curve, build_hair_mesh, ellipsoid_normal, fit_ellipsoid, hair_spine_and_scale,
+    populate_proxy_mesh, proxy_matches_ellipsoid, unique_object_name, vertex_group_weights,
 )
 from .action_anime_shaders import STYLE_ENGINES, build_cel_shader, build_ink_outline_material
 from .action_budget import _modifier_bound
 from .action_camera_light_spec import look_at_euler
 from .action_context import _mesh, _readback, _set_initial_transform
 from .action_object_management import MASTER_COLLECTION
+from .anime_bone_normals import (
+    BONE_NORMALS_ATTR_NAME, BONE_NORMALS_MOD_NAME, configure_bone_radial_modifier,
+    create_or_update_bone_normal_origin, find_owned_bone_normal_origin, resolve_bone_radial_ellipsoid,
+)
+from .studios.puppet_25d.camera_flatten_nodes import socket_id_map
 from .program_names import NAMED, committed_name, current_name, name_created
 from .refusal_codes import RefusalError
 
@@ -99,18 +97,13 @@ def apply_anime_cel_shader(context, obj, operation):
             f"style {style!r} uses EEVEE-only shader nodes and will not render accurately in CYCLES; "
             f"use style='CYCLES_TOON' or switch render.engine to BLENDER_EEVEE"
         )
+    rs_val, bl_val = params.get('ridge_safe_rim'), params.get('backlit_strength')
     return _readback(
-        obj, operation,
-        material=material.name,
-        slot=slot,
-        style=style,
-        bands=params['bands'],
-        nodes=nodes_count,
-        links=links_count,
-        has_rim=float(params['rim_strength']) > 1e-6,
-        has_hair_specular=bool(params['hair_specular']),
-        has_texture=params['base_texture'] is not None,
-        **extra,
+        obj, operation, material=material.name, slot=slot, style=style, bands=params['bands'],
+        nodes=nodes_count, links=links_count, has_rim=float(params['rim_strength']) > 1e-6,
+        ridge_safe_rim=bool(style == 'TOUMEIKAN') if rs_val is None else bool(rs_val),
+        backlit_strength=float(0.45 if style == 'TOUMEIKAN' else 0.0) if bl_val is None else float(bl_val),
+        has_hair_specular=bool(params['hair_specular']), has_texture=params['base_texture'] is not None, **extra,
     )
 
 
@@ -188,9 +181,59 @@ def apply_anime_face_normals(context, obj, operation):
                                code='VALIDATION')
         weights = vertex_group_weights(mesh, vg.index)
 
-    center, radii = fit_ellipsoid(mesh, weights, params['center'], params['radii'])
+    mode = str(params.get('mode') or 'DATA_TRANSFER').upper()
+    if mode == 'BONE_RADIAL' and params['apply']:
+        raise RefusalError(
+            "anime_face_normals mode='BONE_RADIAL' creates a live deformation-immune Geometry Nodes modifier "
+            "and cannot be statically baked with apply=True; pass apply=False for live bone-radial normals, "
+            "or mode='DATA_TRANSFER' with apply=True for static baked custom split normals.", code='VALIDATION',
+        )
+    explicit_arm = None
+    if params.get('armature') is not None:
+        explicit_arm = context.resolve(params['armature'])
+        if explicit_arm.type != 'ARMATURE':
+            raise RefusalError('anime_face_normals armature must resolve to an ARMATURE object', code='VALIDATION')
+    if mode == 'BONE_RADIAL':
+        center, radii = resolve_bone_radial_ellipsoid(
+            obj, mesh, weights, params['center'], params['radii'],
+            armature=explicit_arm, bone_name=params.get('bone_name') or '', scene=context.scene,
+        )
+    else:
+        center, radii = fit_ellipsoid(mesh, weights, params['center'], params['radii'])
     mix_factor = float(params['mix_factor'])
     mesh.shade_smooth()
+
+    if mode == 'BONE_RADIAL':
+        mod_name = params['modifier_name'] or BONE_NORMALS_MOD_NAME
+        existing_mod = obj.modifiers.get(mod_name)
+        if existing_mod is not None and existing_mod.type != 'NODES':
+            raise RefusalError(f'anime_face_normals modifier {mod_name!r} already exists with type {existing_mod.type}', code='VALIDATION')
+        if existing_mod is None and len(obj.modifiers) >= 16:
+            raise RefusalError('anime_face_normals exceeds maximum of 16 modifiers', code='VALIDATION')
+        existing_origin = find_owned_bone_normal_origin(obj, mod_name=mod_name)
+        origin_obj, arm_name, bone_name = create_or_update_bone_normal_origin(
+            context, obj, center, armature=explicit_arm, bone_name=params.get('bone_name') or '',
+            origin_offset=params.get('origin_offset') or (0.0, 0.0, 0.0),
+            existing_origin=existing_origin, strict_bone=bool(params.get('bone_name')),
+        )
+        if existing_origin is not None and origin_obj == existing_origin:
+            committed_origin = committed_name(context.extras, origin_obj) if origin_obj in context.owned_ids else origin_obj.name
+        else:
+            committed_origin = name_created(context, origin_obj, origin_obj.name, None, bpy.data.objects.get)
+        mod = configure_bone_radial_modifier(
+            obj, origin_obj=origin_obj, radii=radii, mix_factor=mix_factor, mask_vg=vg_name or '',
+            store_smooth_rim=bool(params.get('store_smooth_rim', True)), mod_name=mod_name, context=context,
+        )
+        sids = list(socket_id_map(mod.node_group).values())
+        context.extras.setdefault('v330_gn_inputs', {}).setdefault(operation['target'], {})[mod.name] = {'sids': sids, 'toggles': {}}
+        _modifier_bound(context, obj, prospective=True)
+        return _readback(
+            obj, operation, applied=False, mode='BONE_RADIAL', modifier=mod.name, origin_object=committed_origin,
+            armature=arm_name, bone_name=bone_name,
+            smooth_rim_attribute=BONE_NORMALS_ATTR_NAME if params.get('store_smooth_rim', True) else None,
+            center=center, radii=radii, mix_factor=mix_factor, vertex_group=vg_name,
+        )
+
     mod_name = params['modifier_name'] or 'AnimeFaceNormals'
     existing_mod = obj.modifiers.get(mod_name)
 
@@ -371,14 +414,8 @@ def apply_anime_lineart(context, operation):
     return _readback(
         gp_obj, operation,
         created=True,
-        alias=alias,
-        object=committed,
-        name=committed,
-        modifier=la.name,
-        material=gp_mat.name,
-        source_type=source_type,
-        thickness=float(params['thickness']),
-        radius=radius,
+        alias=alias, object=committed, name=committed, modifier=la.name, material=gp_mat.name,
+        source_type=source_type, thickness=float(params['thickness']), radius=radius,
         crease_threshold_deg=float(params['crease_threshold']),
     )
 
@@ -387,28 +424,19 @@ def apply_anime_hair_strand(context, operation):
     """Generate a stylized tapered anime hair lock as an all-quad UV-mapped mesh or editable curve."""
     params = operation['parameters']
     spine, scales = hair_spine_and_scale(params)
-    segs = len(spine) - 1
     data = (build_hair_mesh(context, params, spine, scales) if params['convert_to_mesh']
             else build_hair_curve(context, params, spine, scales))
-
     obj = context.track_id(bpy.data.objects.new(params['name'], data))
     _set_initial_transform(obj, params)
     context.add_object(obj, params['alias'])
     alias = ('$' + params['alias']) if params['alias'] else None
     committed = name_created(context, obj, params['name'], alias, bpy.data.objects.get)
     if committed != params['name']:
-        raise RefusalError('anime_hair_strand NAME_TAKEN: another object is named ' + repr(params['name'][:64]),
-                           code='VALIDATION')
+        raise RefusalError('anime_hair_strand NAME_TAKEN: another object is named ' + repr(params['name'][:64]), code='VALIDATION')
     return _readback(
-        obj, operation,
-        created=True,
-        alias=alias,
-        object=committed,
-        name=committed,
-        profile=params['profile'],
-        segments=segs,
-        convert_to_mesh=bool(params['convert_to_mesh']),
-        uv_map='UVMap' if params['convert_to_mesh'] else None,
+        obj, operation, created=True, alias=alias, object=committed, name=committed,
+        profile=params['profile'], segments=len(spine) - 1,
+        convert_to_mesh=bool(params['convert_to_mesh']), uv_map='UVMap' if params['convert_to_mesh'] else None,
     )
 
 
@@ -426,46 +454,32 @@ def apply_anime_lighting(context, operation):
     params = operation['parameters']
     prefix = params['prefix']
     specs = (
-        (f'{prefix}_KeyLight', (4.0, -4.0, 6.0), params['key_energy'], params['key_color'],
-         math.radians(float(params['key_angle_deg'])), True),
-        (f'{prefix}_FillLight', (-4.5, -3.0, 2.5), params['fill_energy'], params['fill_color'],
-         math.radians(30.0), False),
-        (f'{prefix}_RimLight', (-3.0, 4.5, 3.5), params['rim_energy'], params['rim_color'],
-         math.radians(5.0), False),
+        (f'{prefix}_KeyLight', (4.0, -4.0, 6.0), params['key_energy'], params['key_color'], math.radians(float(params['key_angle_deg'])), True),
+        (f'{prefix}_FillLight', (-4.5, -3.0, 2.5), params['fill_energy'], params['fill_color'], math.radians(30.0), False),
+        (f'{prefix}_RimLight', (-3.0, 4.5, 3.5), params['rim_energy'], params['rim_color'], math.radians(5.0), False),
     )
     created_names = []
     for base_name, loc, energy, color, angle, use_shadow in specs:
         existing = _find_staged_light(context, base_name)
         if existing is not None and existing.data in context.owned_ids:
-            light_data = existing.data
+            light_data, light_obj = existing.data, existing
             light_data.type = 'SUN'
-            light_data.energy = float(energy)
-            light_data.color = tuple(float(c) for c in color)
-            light_data.angle = float(angle)
-            light_data.use_shadow = bool(use_shadow)
-            existing.location = loc
-            existing.rotation_mode = 'XYZ'
-            existing.rotation_euler = look_at_euler(loc, (0.0, 0.0, 1.0))
-            created_names.append(base_name)
-            continue
-
-        light_data = context.track_id(bpy.data.lights.new(base_name, 'SUN'))
-        light_data.energy = float(energy)
-        light_data.color = tuple(float(c) for c in color)
-        light_data.angle = float(angle)
-        light_data.use_shadow = bool(use_shadow)
-        light_obj = context.track_id(bpy.data.objects.new(base_name, light_data))
-        light_obj.location = loc
-        light_obj.rotation_mode = 'XYZ'
+            committed = base_name
+        else:
+            light_data = context.track_id(bpy.data.lights.new(base_name, 'SUN'))
+            light_obj = context.track_id(bpy.data.objects.new(base_name, light_data))
+        light_data.energy, light_data.color = float(energy), tuple(float(c) for c in color)
+        light_data.angle, light_data.use_shadow = float(angle), bool(use_shadow)
+        light_obj.location, light_obj.rotation_mode = loc, 'XYZ'
         light_obj.rotation_euler = look_at_euler(loc, (0.0, 0.0, 1.0))
-        context.add_object(light_obj)
-        committed = name_created(context, light_obj, base_name, None, bpy.data.objects.get)
-        if committed != base_name:
-            raise RefusalError(
-                f'anime_lighting NAME_TAKEN: light {base_name!r} already exists; delete existing {prefix!r} lights '
-                f'first or choose a different prefix',
-                code='VALIDATION',
-            )
+        if existing is None or existing.data not in context.owned_ids:
+            context.add_object(light_obj)
+            committed = name_created(context, light_obj, base_name, None, bpy.data.objects.get)
+            if committed != base_name:
+                raise RefusalError(
+                    f'anime_lighting NAME_TAKEN: light {base_name!r} already exists; delete existing {prefix!r} lights first or choose a different prefix',
+                    code='VALIDATION',
+                )
         created_names.append(committed)
 
     wanted_vt = params['view_transform']
@@ -473,18 +487,12 @@ def apply_anime_lighting(context, operation):
         try:
             context.scene.view_settings.view_transform = wanted_vt
         except (TypeError, ValueError) as error:
-            raise RefusalError(
-                f'anime_lighting view_transform {wanted_vt!r} is unavailable in this OCIO configuration: {error}',
-                code='UNSUPPORTED',
-            ) from None
+            raise RefusalError(f'anime_lighting view_transform {wanted_vt!r} is unavailable in this OCIO configuration: {error}', code='UNSUPPORTED') from None
         if context.scene.view_settings.view_transform != wanted_vt:
             raise RefusalError(f'anime_lighting could not retain view_transform {wanted_vt!r}', code='UNSUPPORTED')
 
     return {
-        'kind': 'anime_lighting',
-        'target': operation['target'],
-        'lights': created_names,
+        'kind': 'anime_lighting', 'target': operation['target'], 'lights': created_names,
         'key_angle_deg': float(params['key_angle_deg']),
-        'view_transform': context.scene.view_settings.view_transform,
-        'look': context.scene.view_settings.look,
+        'view_transform': context.scene.view_settings.view_transform, 'look': context.scene.view_settings.look,
     }

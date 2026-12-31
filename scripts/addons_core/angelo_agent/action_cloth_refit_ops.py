@@ -119,6 +119,16 @@ def apply_cloth_refit_avatar(context, obj, operation):
             transfer_weights=params["transfer_weights"],
             weight_transfer_mode=params["weight_transfer_mode"],
             weight_smooth_iters=params["weight_smooth_iters"],
+            inpaint_mode=params.get("inpaint_mode", "POINT"),
+            anatomy_guard=params.get("anatomy_guard", "AUTO"),
+            transfer_mask=params.get("transfer_mask") or "",
+            inpaint_mask=params.get("inpaint_mask") or "",
+            invert_transfer_mask=bool(params.get("invert_transfer_mask", False)),
+            invert_inpaint_mask=bool(params.get("invert_inpaint_mask", False)),
+            inpaint_threshold=params.get("inpaint_threshold", 0.5),
+            max_distance=params.get("max_distance"),
+            max_normal_angle=params.get("max_normal_angle", 60.0),
+            smooth_strength=params.get("smooth_strength", 0.25),
             preserve_rigid_islands=params["preserve_rigid_islands"],
             max_bone_influences=params["max_bone_influences"],
             tag_spring_chains=params["tag_spring_chains"],
@@ -131,7 +141,7 @@ def apply_cloth_refit_avatar(context, obj, operation):
         )
     except OverflowError as err:
         raise RefusalError("cloth_refit_avatar: %s" % err, code="LIMIT_EXCEEDED") from err
-    except ValueError as err:
+    except (ValueError, RuntimeError) as err:
         raise RefusalError("cloth_refit_avatar: %s" % err, code="VALIDATION") from err
 
     _update_stage(context)

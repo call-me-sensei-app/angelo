@@ -191,12 +191,14 @@ def v300_written_extra(operation):
     if kind == "fluid_liquid_sim":
         return [h for k in ("coupled_rigid_objects", "coupled_cloth_objects") for h in p.get(k, ()) if isinstance(h, str) and h]
     if kind == "multiphysics_coupled_sim":
+        if str(p.get("operation", "SIMULATE")).upper() != "SIMULATE":
+            return []
         return [h for k in ("cloth_objects", "strand_objects", "rigid_objects", "soft_body_objects") for h in p.get(k, ()) if isinstance(h, str) and h]
     if kind == "time_editor_clips":
         return [p[k] for k in ("armature", "face_mesh", "camera_object") if isinstance(p.get(k), str) and p.get(k)]
     if kind in {"anim_polish_ops", "heavy_scene_perf"} and p.get("target_object"):
         return [p["target_object"]]
-    if kind == "garment_pattern_graph" and p.get("operation") != "INSPECT" and p.get("garment_object"):
+    if kind == "garment_pattern_graph" and p.get("operation") not in ("INSPECT", "SUGGEST_SEAMS") and p.get("garment_object"):
         return [p["garment_object"]]
     if kind == "jewelry_ring_build" and p.get("operation") == "RESIZE" and p.get("target_ring"):
         return [p["target_ring"]] + [h for h in p.get("crown_objects", ()) if isinstance(h, str) and h]
@@ -216,7 +218,15 @@ def v300_written_extra(operation):
 
 
 def v300_read_only_target(operation):
-    if operation.get("kind") in _v400.V400_SCHEMAS:
+    kind = operation.get("kind")
+    op_mode = str((operation.get("parameters") or {}).get("operation", "")).upper()
+    if kind == "fluid_liquid_sim":
+        return (op_mode or "SIMULATE") == "INSPECT_APIC"
+    if kind == "multiphysics_coupled_sim":
+        return op_mode in ("DOMAIN_PREVIEW", "INSPECT_FLOW", "INSPECT_RECIPE")
+    if kind == "garment_pattern_graph":
+        return op_mode in ("INSPECT", "SUGGEST_SEAMS")
+    if kind in _v400.V400_SCHEMAS:
         return _v400.v400_read_only_target(operation)
     return False
 
@@ -236,19 +246,28 @@ def v300_work_counts(kind, params, base_counts):
         pts = max(3, int(params.get("points_per_strand", 8)))
         return v + sc * pts, e + sc * (pts - 1), f
     if kind == "mesh_to_hair_groom":
-        sc = max(16, int(params.get("strand_count", 384)))
-        pts = max(4, int(params.get("segments_per_strand", 12)))
-        if params.get("output_mode") == "HAIR_CARDS":
-            cards = min(sc, 320)
-            return v + cards * pts * 2, e + cards * (pts * 3 - 2), f + cards * (pts - 1)
-        return v + sc * pts, e + sc * (pts - 1), f
+        from .studios.anyhair.presets import estimate_mesh_to_hair_counts
+        est = estimate_mesh_to_hair_counts(params, native_available=True)
+        if est["output_mode"] == "HAIR_CARDS":
+            tb = est["triangle_budget"]
+            return v + tb, e + tb * 2, f + tb
+        tp = min(est["total_points"], 4_000_000)
+        ep = min(est["curves"] * max(1, est["points_per_curve"] - 1), 4_000_000)
+        return v + tp, e + ep, f
     if kind == "crowd_navmesh_sim":
         ag = max(1, int(params.get("agent_count", 8)))
         return v + ag * 24, e + ag * 36, f + ag * 12
     if kind == "fluid_smoke_fire_sim":
         g = max(8, int(params.get("grid_res", 16)))
         return max(v, min(g * g * g, 200000)), e, f
-    if kind in {"fluid_liquid_sim", "field_particle_sim"}:
+    if kind == "fluid_liquid_sim":
+        if str(params.get("operation", "SIMULATE")).upper() == "INSPECT_APIC":
+            return v, e, f
+        pc = max(16, int(params.get("particle_count", 256)))
+        if str(params.get("solver_mode", "AUTO")).upper() != "PBF":
+            pc = min(pc, 65536)
+        return max(v, pc * 4), max(e, pc * 6), max(f, pc * 2)
+    if kind == "field_particle_sim":
         pc = max(16, int(params.get("particle_count", 256)))
         return max(v, pc * 4), max(e, pc * 6), max(f, pc * 2)
     if kind == "garment_pattern_graph":

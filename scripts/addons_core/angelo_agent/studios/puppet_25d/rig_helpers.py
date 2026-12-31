@@ -12,7 +12,10 @@ PUPPET_LAYER_PROP = "angelo_puppet_layer_v1"
 VIEW_CHEAT_META_PROP = "angelo_2d_view_cheat_v1"
 STRENGTH_PROP = "angelo_2d_cheat_strength"
 FLATTEN_PROP = "angelo_2d_depth_flatten"
-HEAD_BONE_CANDIDATES = ("Head", "head", "mixamorig:Head", "J_Bip_C_Head", "DEF-spine.006", "spine.006", "Bip01_Head")
+HEAD_BONE_CANDIDATES = (
+    "Head", "head", "mixamorig:Head", "J_Bip_C_Head", "DEF-spine.006", "spine.006",
+    "Bip01_Head", "head_01", "Head_01", "頭", "頭部",
+)
 
 
 def _update_vl(context):

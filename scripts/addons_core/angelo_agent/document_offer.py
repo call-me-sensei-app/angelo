@@ -53,15 +53,18 @@ def standing(chat):
     """Whether ``chat``'s offer stands: it waits, and the open document is still the one its offer named."""
     record, offered = getattr(chat, "awaited_file", None), getattr(chat, "offered_file", None)
     return (record is not None and offered is not None and list(offered) == list(identity._open[1:])
-            and identity.elsewhere(record, *identity._open[1:]))
+            and identity.elsewhere(record, *identity._open[1:], **identity._open_context(chat=chat)))
 
 
 offered = standing   # chat_notices' name for it.
 
 
+_BIDI = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+
+
 def _clean(text):
-    """Control characters (never a name's own text) as U+FFFD."""
-    return "".join("\ufffd" if unicodedata.category(char) == "Cc" else char for char in text)
+    """Control and BiDi override characters (never a name's own text) as U+FFFD."""
+    return "".join("\ufffd" if (unicodedata.category(char) == "Cc" or char in _BIDI) else char for char in text)
 
 
 def _window(text, other, size):
@@ -140,19 +143,22 @@ def names(chat):
 
 
 def post(chat, ui):
-    """A load (or ``restore``) left ``chat`` waiting: offer the open document when it carries the chat's id, once per
-    load; otherwise withdraw an earlier offer."""
+    """A load, save, or ``restore`` left ``chat`` waiting: offer the open document once per document generation."""
     record, document = getattr(chat, "awaited_file", None), list(identity.open_document(ui))
-    if record is None or not identity.elsewhere(record, *document):
+    if record is None or not identity.elsewhere(record, *document, **identity._open_context(ui, chat)):
         chat.offered_file = None
         chat.version += 1
         return
     chat.offered_file = document
-    if getattr(chat, "_offer_posted", None) == ui._document_serial:
+    offer_key = (ui._document_serial, document[0], document[1], tuple(document[2]) if document[2] else None)
+    if getattr(chat, "_offer_posted", None) == offer_key:
         return
     from .ui_text import notice
-    chat._offer_posted = ui._document_serial
-    template, fields = card(chat)
+    found = card(chat)
+    if found is None:
+        return
+    template, fields = found
+    chat._offer_posted = offer_key
     chat.emit("message", {"role": "error", **notice(template, **fields)})
 
 

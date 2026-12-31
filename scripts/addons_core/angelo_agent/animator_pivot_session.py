@@ -97,7 +97,8 @@ def _base_curve_fingerprint(target_obj, bone_name=""):
     ad = getattr(target_obj, "animation_data", None)
     act = getattr(ad, "action", None) if ad is not None else None
     slot = getattr(ad, "action_slot", None) if ad is not None else None
-    prefix = f'pose.bones["{bone_name}"].' if bone_name else ""
+    esc = bpy.utils.escape_identifier(bone_name) if bone_name else ""
+    prefix = f'pose.bones["{esc}"].' if bone_name else ""
     wanted = {
         prefix + "location",
         prefix + "rotation_euler",
@@ -154,6 +155,7 @@ def _sample_target_m0(scene, target_obj, bone_name, frames, view_layer):
     cons = _session_constraints(ent)
     saved_mute = [(c, bool(c.mute)) for c in cons]
     orig_frame = int(scene.frame_current)
+    orig_sub = float(getattr(scene, "frame_subframe", 0.0))
     m0 = {}
     try:
         for c, _ in saved_mute:
@@ -165,7 +167,7 @@ def _sample_target_m0(scene, target_obj, bone_name, frames, view_layer):
     finally:
         for c, was in saved_mute:
             c.mute = was
-        scene.frame_set(orig_frame)
+        scene.frame_set(orig_frame, subframe=orig_sub)
         view_layer.update()
     return m0
 
@@ -584,6 +586,8 @@ def bake_pivot_session(
     frame_end=None,
     falloff_frames=0,
     output_mode="BASE",
+    key_mode="DENSE",
+    max_slip_mm=pmath.DEFAULT_SPARSE_SLIP_MM,
     layer_name="Multi-Pivot",
     cleanup=True,
     view_layer=None,
@@ -676,6 +680,34 @@ def bake_pivot_session(
         finally:
             scene.frame_set(orig_frame, subframe=orig_sub)
             vl.update()
+
+        # Collect pivot keyframes as SPARSE_FIT knot seeds AND contact anchors inside the restoration guard.
+        from . import animator_pivot_bank as pbank
+        knot_fs = []
+        session_contact_specs = []
+        for p_obj in _session_pivots(session_base):
+            p_fs = []
+            ad_p = getattr(p_obj, "animation_data", None)
+            act_p = getattr(ad_p, "action", None) if ad_p is not None else None
+            if act_p is not None:
+                slot_p = getattr(ad_p, "action_slot", None)
+                for lyr in getattr(act_p, "layers", ()):
+                    bag_p = anim_channels.layer_bag(lyr, slot_p) if slot_p is not None else None
+                    if bag_p is not None:
+                        for fc in bag_p.fcurves:
+                            for kp in fc.keyframe_points:
+                                p_fs.append(float(kp.co.x))
+            knot_fs.extend(p_fs)
+            t0_c = min(p_fs) if p_fs else float(fs)
+            t1_c = max(p_fs) if p_fs else float(fe)
+            sample_f = int(max(fs, min(fe, round(t0_c))))
+            scene.frame_set(sample_f)
+            vl.update()
+            p_world = tuple(float(c) for c in p_obj.matrix_world.translation)
+            p_local = pbank.world_to_local_pivot(goal_whole[sample_f], p_world)
+            session_contact_specs.append((t0_c, t1_c, p_local))
+        scene.frame_set(orig_frame, subframe=orig_sub)
+        vl.update()
     except Exception:
         if pre_mute_token is not None and act_now is not None:
             aol.restore_layer_state(act_now, pre_mute_token)
@@ -686,9 +718,16 @@ def bake_pivot_session(
         output_mode=omode, layer_name=target_layer,
         mute_constraints=(CON_LOC_NAME, CON_ROT_NAME), view_layer=vl,
         already_muted_token=pre_mute_token,
+        key_mode=key_mode,
+        knot_frames=knot_fs,
+        max_slip_mm=max_slip_mm,
+        contact_specs=session_contact_specs,
     )
-    if cleanup:
+    res.pop("_eval_w_by_time", None)
+    # Preserve editable live session helpers unless verification fully succeeded (SOLVED).
+    did_cleanup = bool(cleanup and res.get("verdict") == "SOLVED")
+    if did_cleanup:
         _cleanup_session_objects(scene, session_base, vl)
-    res["cleaned_up"] = bool(cleanup)
+    res["cleaned_up"] = did_cleanup
     res["pivot_count"] = len(meta.get("pivot_keys", ()))
     return res

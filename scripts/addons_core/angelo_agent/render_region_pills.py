@@ -49,29 +49,31 @@ def _draw():
     if _view["view"] is None:
         from .card_view import View
         _view["view"] = View()
+    from . import ui_tokens
     view, scale = _view["view"], context.preferences.system.ui_scale
     size, pad, height, gap = 12.5 * scale, 12 * scale, 28 * scale, 6 * scale
     x, y = 12 * scale, region.height - height - 12 * scale
     rects = []
-    for action, label in pills(context.scene):
-        text = iface_(label)
-        glyph = 14 * scale if action == "render" else 0
-        width = view.measure(text, size, view._font) + 2 * pad + (glyph + 6 * scale if glyph else 0)
-        key = (pointer, action)
-        fill = kit.TEAL_SOFT if key in _pressed else kit.PANEL_HOVER if key in _hover else kit.PANEL
-        view.shape(x, y, width, height, fill, height / 2)
-        ui_kit.outline((x, y, width, height), height / 2, max(1.0, scale), kit.LINE)
-        tx = x + pad
-        if glyph:   # A frame with one teal corner: a region of the frame.
-            gx, gy = tx, y + (height - glyph) / 2
-            for x1, y1, x2, y2 in ((gx, gy, gx + glyph, gy), (gx + glyph, gy, gx + glyph, gy + glyph),
-                                   (gx + glyph, gy + glyph, gx, gy + glyph), (gx, gy + glyph, gx, gy)):
-                view.stroke(x1, y1, x2, y2, kit.MUTED, 1.2 * scale)
-            view.shape(gx + glyph / 2, gy, glyph / 2, glyph / 2, kit.TEAL, 1.5 * scale)
-            tx += glyph + 6 * scale
-        view.text(text, tx, y + (height - size) / 2 + 2 * scale, size, kit.TEXT)
-        rects.append((action, (region.x + x, region.y + y, width, height)))
-        x += width + gap
+    with ui_tokens.themed():
+        for action, label in pills(context.scene):
+            text = iface_(label)
+            glyph = 14 * scale if action == "render" else 0
+            width = view.measure(text, size, view._font) + 2 * pad + (glyph + 6 * scale if glyph else 0)
+            key = (pointer, action)
+            fill = kit.TEAL_SOFT if key in _pressed else kit.PANEL_HOVER if key in _hover else kit.PANEL
+            view.shape(x, y, width, height, fill, height / 2)
+            ui_kit.outline((x, y, width, height), height / 2, max(1.0, scale), kit.LINE)
+            tx = x + pad
+            if glyph:   # A frame with one teal corner: a region of the frame.
+                gx, gy = tx, y + (height - glyph) / 2
+                for x1, y1, x2, y2 in ((gx, gy, gx + glyph, gy), (gx + glyph, gy, gx + glyph, gy + glyph),
+                                       (gx + glyph, gy + glyph, gx, gy + glyph), (gx, gy + glyph, gx, gy)):
+                    view.stroke(x1, y1, x2, y2, kit.MUTED, 1.2 * scale)
+                view.shape(gx + glyph / 2, gy, glyph / 2, glyph / 2, kit.TEAL, 1.5 * scale)
+                tx += glyph + 6 * scale
+            view.text(text, tx, y + (height - size) / 2 + 2 * scale, size, kit.TEXT)
+            rects.append((action, (region.x + x, region.y + y, width, height)))
+            x += width + gap
     places[pointer] = (window.session_uid, rects)
     _ensure_input(window)
 

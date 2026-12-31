@@ -39,12 +39,47 @@ Capabilities
     ``Angelo2D_PitchUp``, ``Angelo2D_PitchDown``, ``Angelo2D_DepthFlatten``, ``Angelo2D_SilhouettePop``) driven by a
     pose-aware ``HeadPivot`` + ``XYZ`` ``TRACK_TO`` camera reference and pure C Simple Expressions (runs with Auto-Run
     Python Scripts disabled; tracks the bound scene camera cleanly while keeping 3D cast shadows and reflections intact).
-* **Layered ``.psd`` Export & Cross-Engine Runtime Scripts (``EXPORT_PSD``, ``EXPORT_ENGINE_SCRIPTS``):**
+* **Dynamic 360° Camera-Axis Perspective Flattening (``SETUP_CAMERA_FLATTEN``, ``TOGGLE_CAMERA_FLATTEN`` — v4.1.0):**
+  * Implements the *Guilty Gear* / wide-angle anime facial-distortion correction technique across macOS, Windows, and
+    Linux using a compiled Blender 5.3 Geometry Nodes modifier (``Angelo_CameraFlatten_GN``, zero Python handlers).
+  * Compresses vertex depth dynamically along the active camera's live viewing axis (``CAMERA_Z`` sensor-parallel exact
+    telephoto focal equivalence, or ``TO_CAMERA`` radial sightline) around a pose-aware ``HeadPivot`` Empty so wide-angle
+    close-up lenses (e.g. ``16–28 mm``) project facial features with natural portrait/telephoto proportions
+    (``target_focal_mm``, e.g. ``85–135 mm``) from every angle across a full 360° orbit while keeping the scene, jacket
+    collar, and torso in dramatic wide-angle 3D.
+  * Supports ``AUTO_FOV`` (unified long-edge 35 mm focal equivalence across landscape & portrait frames, optional
+    ``distance_falloff_m``, auto-disabling on telephoto, orthographic, panoramic, or missing cameras/pivots) and
+    ``MANUAL`` (``0.0–0.95``, strictly depth-order preserving for bangs, eyes, lashes, and inverted-hull ink outlines),
+    auto-links sibling hair (including Angelo Stylized Hair root Empties), eye, brow, lash, and accessory meshes in
+    lockstep, sums ``Head`` + all recursive descendant bone weights (VRoid eyes, Rigify jaw/teeth, hair chains) in a
+    unified metric world frame (immune to FBX ``+90° X`` / ``0.01`` scale and already-posed rigs), writes editable
+    Weight-Paint ``Angelo_CamFlatten_Mask`` vertex groups (with 1-click **Paint Mask** in the card, ``HEAD`` / ``WHOLE``
+    / ``CUSTOM_VGROUP``), pins the modifier strictly last (``use_pin_to_last``), automatically suppresses flattening
+    during mesh/engine exports (GLB/FBX/OBJ/STL/USD/Link) so characters never double-flatten, captures and restores
+    pre-flatten ``CORNER`` split normals via ``GeometryNodeSetMeshNormal(mode='FREE', domain='CORNER')`` with ``0.0``
+    drift for cel/toon lighting, bumps Cycles ``shadow_terminator_geometry_offset`` (restored on ``REMOVE``), and
+    provides an instant keyframeable **Before / After** toggle. Note: extreme flattening (``>= 0.80``) under hard side
+    lights can narrow cast shadows and subtly shift tangent-space normal maps whose tangents recompute from deformed
+    positions; cel/toon shading and custom split normals remain exact.
+* **Through-Bangs Eye, Lash & Brow Transparency (``SETUP_THROUGH_BANGS``, ``TOGGLE_THROUGH_BANGS`` — v4.1.0):**
+  * Clean-room native Blender 5.3 Geometry Nodes overlay (``Angelo_ThroughBangs_GN``, zero Python handlers, EEVEE Next
+    and Cycles parity) that projects occluded lashes, eyebrows, and optional eyes over front hair/bangs strictly along
+    the active camera ray (``0.0 px`` screen-space perspective shift) using a lightweight camera-ray-only shadowless
+    subset mesh (``LASHES_BROWS``, ``LASHES_ONLY``, or ``EYES_AND_BROWS``).
+  * Evaluates live hair occlusion via ``GeometryNodeRaycast`` across both Perspective and Orthographic cameras (auto-gating panoramic cameras and multi-lock ``Hair Collection`` or single-mesh VRoid hair proxies), smoothly fades out at side-profile head angles
+    (``profile_fade_start_deg=45°`` to ``profile_fade_end_deg=78°``) using a ``Head``-bone-parented pivot Empty,
+    deletes unoccluded overlay points cleanly, preserves source Shape Keys (via pure-C ``AVERAGE`` RNA drivers), source Base Color & alpha-cutout lash textures, coexists in strict stack order with ``Angelo_CameraFlatten_GN`` (automatically suppressed during mesh/engine exports),
+    supports instant **Before / After** toggling, and exports clean-room **MIT** stencil/depth shaders for Unity URP,
+    Unreal Engine 5, Godot 4, and Three.js (``EXPORT_ENGINE_SCRIPTS(include_through_bangs_shaders=True)``).
+* **Layered ``.psd`` Export & Cross-Engine Runtime Scripts / MIT Shaders (``EXPORT_PSD``, ``EXPORT_ENGINE_SCRIPTS``):**
   * Pure-Python PackBits-compressed 8-bit RGBA ``.psd`` export (preserving Unicode layer names, opacity, and visibility)
     compatible with Photoshop, Clip Studio Paint, Live2D Cubism, Spine, and Inochi2D.
-  * Verified engine-matched runtime scripts for Unity (``Angelo2DViewCheat.cs``, left-handed ``-X`` yaw), Godot 4
-    (``angelo_2d_view_cheat.gd``), Three.js (``angelo2DViewCheat.js``, zero per-frame allocations), and Unreal Engine
-    (``angelo_2d_view_cheat_spec.json``, left-handed ``+X`` forward / ``-Y`` left).
+  * Verified engine-matched 2D-Look blendshape scripts for Unity (``Angelo2DViewCheat.cs``, left-handed ``-X`` yaw),
+    Godot 4 (``angelo_2d_view_cheat.gd``), Three.js (``angelo2DViewCheat.js``, zero per-frame allocations), and Unreal
+    Engine (``angelo_2d_view_cheat_spec.json``), plus clean-room **MIT** Camera-Axis Perspective Flatten vertex shaders
+    (``AngeloCameraFlatten.hlsl``, ``AngeloCameraFlatten_UE5.hlsl``, ``angelo_camera_flatten.gdshader``,
+    ``angeloCameraFlatten.js``) and **MIT** Through-Bangs Transparency shaders (``AngeloThroughBangs_UnityURP.shader``,
+    ``AngeloThroughBangs_UE5.hlsl``, ``angelo_through_bangs.gdshader``, ``angeloThroughBangs.js``).
 * **Turn Preview & Secondary Spring Hair Bake (``BAKE_TURN_PREVIEW``):**
   * Bakes yaw/pitch sweep, 360° orbit, or idle sway plus damped secondary spring hair bone motion onto Blender 5.3
     layered Action ``ChannelBag`` F-Curves using a dedicated non-destructive preview camera when orbiting 3D heads.
@@ -52,7 +87,12 @@ Capabilities
 Verification
 ------------
 
-* Host unit, PSD codec round-trip, math symmetry, and fail-closed PREVIEW security suite:
-  ``tests/python/angelo_agent/test_native_v400_puppet_25d.py``.
-* Live headless Blender 5.3.1 end-to-end suite (including depsgraph zero-cycle audit and real rendered verification):
-  ``tests/python/angelo_agent/test_blender_v400_puppet_25d_e2e.py``.
+* Host unit, PSD codec round-trip, math symmetry, optical telephoto proof, and fail-closed PREVIEW security suites:
+  ``tests/python/angelo_agent/test_native_v400_puppet_25d.py``,
+  ``tests/python/angelo_agent/test_native_v410_camera_flatten.py``, and
+  ``tests/python/angelo_agent/test_native_v410_toumeikan_anime.py``.
+* Live headless Blender 5.3.1 end-to-end suites (including depsgraph zero-cycle audit, 360° orbit flattening, ``0.0``
+  normal-drift proof, Through-Bangs camera-ray alignment, and real EEVEE Next & Cycles rendered verification):
+  ``tests/python/angelo_agent/test_blender_v400_puppet_25d_e2e.py``,
+  ``tests/python/angelo_agent/test_blender_v410_camera_flatten.py``, and
+  ``tests/python/angelo_agent/test_blender_v410_toumeikan_anime.py``.

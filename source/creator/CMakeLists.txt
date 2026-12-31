@@ -680,6 +680,35 @@ if(WITH_PYTHON)
     unset(ANGELO_GPUSIM_INSTALL_DIR)
   endif()
 
+  # Angelo's native cross-platform Jolt 5.6.0 multi-threaded rigid-body & bonded-destruction library.
+  if(TARGET bf_intern_angelo_jolt)
+    if(WITH_INSTALL_PORTABLE OR WITH_PYTHON_MODULE)
+      set(ANGELO_JOLT_INSTALL_DIR "${TARGETDIR_LIB}")
+      set(ANGELO_JOLT_RPATH "${GLTF_BRIDGE_RPATH}")
+    else()
+      set(ANGELO_JOLT_INSTALL_DIR "${TARGETDIR_VER_LIBS}/scripts/addons_core/angelo_agent")
+      if(APPLE)
+        set(ANGELO_JOLT_RPATH "@loader_path;@loader_path/../../../../lib")
+      elseif(UNIX)
+        set(ANGELO_JOLT_RPATH "$ORIGIN:$ORIGIN/../../../../lib")
+      else()
+        set(ANGELO_JOLT_RPATH "")
+      endif()
+    endif()
+    if(ANGELO_JOLT_RPATH)
+      set_target_properties(bf_intern_angelo_jolt PROPERTIES
+        BUILD_WITH_INSTALL_RPATH TRUE
+        INSTALL_RPATH "${ANGELO_JOLT_RPATH}"
+      )
+    endif()
+    install(
+      PROGRAMS $<TARGET_FILE:bf_intern_angelo_jolt>
+      DESTINATION ${ANGELO_JOLT_INSTALL_DIR}
+    )
+    unset(ANGELO_JOLT_INSTALL_DIR)
+    unset(ANGELO_JOLT_RPATH)
+  endif()
+
   # Angelo's native cross-platform TreeGen procedural botany, rock, turf, soil & water PBR bridge library.
   if(TARGET bf_intern_angelo_treegen)
     if(WITH_INSTALL_PORTABLE OR WITH_PYTHON_MODULE)
@@ -698,6 +727,35 @@ if(WITH_PYTHON)
       DESTINATION ${ANGELO_TG_INSTALL_DIR}
     )
     unset(ANGELO_TG_INSTALL_DIR)
+  endif()
+
+  # Angelo's native cross-platform C++20 volumetric Mesh-to-Hair, Facial Hair & Hair Cards v2 library (Apache-2.0).
+  if(TARGET bf_intern_angelo_anyhair)
+    if(WITH_INSTALL_PORTABLE OR WITH_PYTHON_MODULE)
+      set(ANGELO_AH_INSTALL_DIR "${TARGETDIR_LIB}")
+      set(ANGELO_AH_RPATH "${GLTF_BRIDGE_RPATH}")
+    else()
+      set(ANGELO_AH_INSTALL_DIR "${TARGETDIR_VER_LIBS}/scripts/addons_core/angelo_agent")
+      if(APPLE)
+        set(ANGELO_AH_RPATH "@loader_path;@loader_path/../../../../lib")
+      elseif(UNIX)
+        set(ANGELO_AH_RPATH "$ORIGIN:$ORIGIN/../../../../lib")
+      else()
+        set(ANGELO_AH_RPATH "")
+      endif()
+    endif()
+    if(ANGELO_AH_RPATH)
+      set_target_properties(bf_intern_angelo_anyhair PROPERTIES
+        BUILD_WITH_INSTALL_RPATH TRUE
+        INSTALL_RPATH "${ANGELO_AH_RPATH}"
+      )
+    endif()
+    install(
+      PROGRAMS $<TARGET_FILE:bf_intern_angelo_anyhair>
+      DESTINATION ${ANGELO_AH_INSTALL_DIR}
+    )
+    unset(ANGELO_AH_INSTALL_DIR)
+    unset(ANGELO_AH_RPATH)
   endif()
 
   unset(GLTF_BRIDGE_INSTALL_DIR)

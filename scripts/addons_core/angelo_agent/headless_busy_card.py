@@ -43,13 +43,18 @@ class BusyCard(kit.BaseCard):
     cancel_action = default_action = "quit"
     retry_when_lost = True
 
-    def __init__(self, app, busy, actions, platform=None, backdrop=(0.157, 0.157, 0.157, 1.0)):
+    def __init__(self, app, busy, actions, platform=None, backdrop=None):
         """``actions`` provides ``quit()`` and ``end()``; ``backdrop`` paints the 3D view under the card."""
-        self.app, self.busy, self.actions, self.backdrop = app, busy, actions, tuple(backdrop)
+        self.app, self.busy, self.actions = app, busy, actions
+        self._backdrop = tuple(backdrop) if backdrop is not None else None
         self.platform = platform or sys.platform
         self.phase = ASK
         self._version = 0
         self.laid_out = False   # Once card_host's draw laid it out (headless_window_busy falls back while it isn't).
+
+    @property
+    def backdrop(self):
+        return self._backdrop if self._backdrop is not None else kit.CANVAS
 
     @property
     def animated(self):

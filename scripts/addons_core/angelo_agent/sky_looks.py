@@ -25,9 +25,11 @@ LOOKS = {
     "FOG": {"clouds": "BROKEN", "cloud_altitude": 1500.0, "haze": "FOG"},
     "STORM": {"clouds": "OVERCAST", "cloud_altitude": 800.0, "visibility": 3.0, "haze_height": 800.0,
               "aerosols": 2.0},
+    "WHITEOUT": {"clouds": "OVERCAST", "cloud_altitude": 250.0, "visibility": 0.12, "haze_height": 180.0,
+                 "aerosols": 6.0},
 }
 LOOK_ORDER = ("CLEAR", "CRISP", "FAIR", "PARTLY_CLOUDY", "OVERCAST", "SUMMER_HAZE", "DUST", "MORNING_MIST", "FOG",
-              "STORM")
+              "STORM", "WHITEOUT")
 # A request field stated replaces the look's whole group.
 GROUPS = (("clouds", "cloud_altitude"), ("haze", "visibility", "haze_height"), ("aerosols",))
 

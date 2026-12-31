@@ -202,7 +202,8 @@ ccl_device void light_tree_importance(const float3 N_or_D,
     cos_min_outgoing_angle = 1.0f;
   }
   else if ((bcone.theta_o + bcone.theta_e > M_PI_F) ||
-           (cos_theta_minus_theta_u > cosf(bcone.theta_o + bcone.theta_e)))
+           (cos_theta_minus_theta_u >
+            ((bcone.theta_e == M_PI_2_F) ? -sin_theta_o : cosf(bcone.theta_o + bcone.theta_e))))
   {
     /* theta' = theta - theta_o - theta_u < theta_e */
     kernel_assert(
@@ -233,7 +234,8 @@ ccl_device void light_tree_importance(const float3 N_or_D,
   float cos_max_outgoing_angle;
   const float cos_theta_plus_theta_u = cos_theta * cos_theta_u - sin_theta * sin_theta_u;
   if (bcone.theta_e - bcone.theta_o < 0 || cos_theta < 0 || cos_theta_u < 0 ||
-      cos_theta_plus_theta_u < fast_cosf(bcone.theta_e - bcone.theta_o))
+      cos_theta_plus_theta_u <
+          ((bcone.theta_e == M_PI_2_F) ? sin_theta_o : fast_cosf(bcone.theta_e - bcone.theta_o)))
   {
     min_importance = 0.0f;
   }
@@ -838,6 +840,20 @@ ccl_device bool light_tree_sample(KernelGlobals kg,
     const int left_index = knode->inner.left_child;
     const int right_index = knode->inner.right_child;
 
+    const ccl_global KernelLightTreeNode *left = &kernel_data_fetch(light_tree_nodes, left_index);
+    const ccl_global KernelLightTreeNode *right = &kernel_data_fetch(light_tree_nodes,
+                                                                     right_index);
+    if (left->num_emitters == 0) {
+      node_index = right_index;
+      visited_inner = false;
+      continue;
+    }
+    if (right->num_emitters == 0) {
+      node_index = left_index;
+      visited_inner = false;
+      continue;
+    }
+
     float left_prob;
     if (!get_left_probability<in_volume_segment>(
             kg, local_P, N_or_D, t, has_transmission, left_index, right_index, left_prob))
@@ -967,16 +983,36 @@ ccl_device float light_tree_pdf(KernelGlobals kg,
     const int left_index = knode->inner.left_child;
     const int right_index = knode->inner.right_child;
 
+    bit_trail >>= knode->bit_skip;
+    const bool go_left = (bit_trail & 1) == 0;
+    bit_trail >>= 1;
+
+    const ccl_global KernelLightTreeNode *left = &kernel_data_fetch(light_tree_nodes, left_index);
+    const ccl_global KernelLightTreeNode *right = &kernel_data_fetch(light_tree_nodes,
+                                                                     right_index);
+    if (left->num_emitters == 0) {
+      if (go_left) {
+        return 0.0f;
+      }
+      node_index = right_index;
+      visited_inner = false;
+      continue;
+    }
+    if (right->num_emitters == 0) {
+      if (!go_left) {
+        return 0.0f;
+      }
+      node_index = left_index;
+      visited_inner = false;
+      continue;
+    }
+
     float left_prob;
     if (!get_left_probability<in_volume_segment>(
             kg, P, N, dt, has_transmission, left_index, right_index, left_prob))
     {
       return 0.0f;
     }
-
-    bit_trail >>= kernel_data_fetch(light_tree_nodes, node_index).bit_skip;
-    const bool go_left = (bit_trail & 1) == 0;
-    bit_trail >>= 1;
 
     node_index = go_left ? left_index : right_index;
     pdf *= go_left ? left_prob : (1.0f - left_prob);

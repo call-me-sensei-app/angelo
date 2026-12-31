@@ -122,23 +122,32 @@ def _selection_guard(scene, view_layer, selected_objs=None):
 
 def _invoke_exporter(fmt, safe_path, use_sel, params, warnings_out=None):
     from . import headless_worker_helpers
+    from .engine_export_state import suppress_camera_flatten
     apply_mods = headless_worker_helpers.resolve_asset_export_modifiers(bpy, fmt, use_sel, params, warnings_out)
     export_mats, draco, p = str(params.get("export_materials", "EXPORT")), bool(params.get("draco", False)), str(safe_path)
-    if fmt == "GLTF":
-        gltf_fmt = "GLTF_SEPARATE" if safe_path.suffix.lower() == ".gltf" else "GLB"
-        return _call_op(bpy.ops.export_scene.gltf, filepath=p, check_existing=False, export_format=gltf_fmt,
-                        use_selection=use_sel, use_active_scene=True, export_apply=apply_mods,
-                        export_materials=export_mats, export_draco_mesh_compression_enable=draco, will_save_settings=False)
-    if fmt == "FBX":
-        if not hasattr(bpy.types, "EXPORT_SCENE_OT_fbx"):
-            import addon_utils
-            addon_utils.enable("io_scene_fbx", default_set=False, persistent=False)
-        return _call_op(bpy.ops.export_scene.fbx, filepath=p, check_existing=False, use_selection=use_sel, use_mesh_modifiers=apply_mods)
-    if fmt == "OBJ":
-        return _call_op(bpy.ops.wm.obj_export, filepath=p, check_existing=False, export_selected_objects=use_sel,
-                        apply_modifiers=apply_mods, export_materials=(export_mats != "NONE"))
-    if fmt == "STL":
-        return _call_op(bpy.ops.wm.stl_export, filepath=p, check_existing=False, export_selected_objects=use_sel, apply_modifiers=apply_mods)
+    with suppress_camera_flatten():
+        if fmt == "GLTF":
+            gltf_fmt = "GLTF_SEPARATE" if safe_path.suffix.lower() == ".gltf" else "GLB"
+            return _call_op(bpy.ops.export_scene.gltf, filepath=p, check_existing=False, export_format=gltf_fmt,
+                            use_selection=use_sel, use_active_scene=True, export_apply=apply_mods,
+                            export_materials=export_mats, export_draco_mesh_compression_enable=draco, will_save_settings=False)
+        if fmt == "FBX":
+            if not hasattr(bpy.types, "EXPORT_SCENE_OT_fbx"):
+                import addon_utils
+                addon_utils.enable("io_scene_fbx", default_set=False, persistent=False)
+            return _call_op(bpy.ops.export_scene.fbx, filepath=p, check_existing=False, use_selection=use_sel, use_mesh_modifiers=apply_mods)
+        if fmt == "OBJ":
+            return _call_op(bpy.ops.wm.obj_export, filepath=p, check_existing=False, export_selected_objects=use_sel,
+                            apply_modifiers=apply_mods, export_materials=(export_mats != "NONE"))
+        if fmt == "STL":
+            return _call_op(bpy.ops.wm.stl_export, filepath=p, check_existing=False, export_selected_objects=use_sel, apply_modifiers=apply_mods)
+        if fmt in ("VRM", "VRM0", "VRMA"):
+            from . import vrm_export
+            wm = getattr(bpy.context, "window_manager", None)
+            win = getattr(bpy.context, "window", None) or (wm.windows[0] if (wm and wm.windows) else None)
+            rep = vrm_export.export_vrma(win, p) if fmt == "VRMA" else vrm_export.export_vrm(win, p, spec_version=("1.0" if fmt == "VRM" else "0.0"), selection_only=use_sel)
+            if rep.get("verified") is not True: raise RefusalError(f"{fmt} export verification failed ({rep.get('verdict')})", code="EXPORT_FAILED")
+            return {"FINISHED"}
     raise RefusalError(f"Unsupported export format: {fmt}", code="VALIDATION")
 
 
@@ -177,25 +186,22 @@ def commit_temp_export_dir(tmp_dir, dst_fp, overwrite, disk_journal):
 
 def run_export_now(scene, view_layer, objs, params, *, disk_journal=None, use_selection=None, exporter_fn=None):
     """Execute an atomic temp-dir confined asset export against ``scene`` and bound ``view_layer``."""
-    fmt, safe_path = infer_asset_format(params["path"], params.get("format")), require_write_path(params["path"], forbid_symlinks=True)
+    from .v330_asset_io_spec import ASSET_EXPORT_FORMATS
+    fmt = infer_asset_format(params["path"], params.get("format"), allowed_formats=ASSET_EXPORT_FORMATS)
+    safe_path = require_write_path(params["path"], forbid_symlinks=True)
     overwrite = bool(params.get("overwrite", True))
-    if safe_path.exists() and not overwrite:
-        raise RefusalError(f"Refusing to overwrite existing file '{safe_path}' with overwrite=False", code="VALIDATION")
-    vl = view_layer if view_layer is not None else scene.view_layers[0]
-    use_sel = bool(params.get("selection_only", True)) if use_selection is None else bool(use_selection)
+    if safe_path.exists() and not overwrite: raise RefusalError(f"Refusing to overwrite existing file '{safe_path}' with overwrite=False", code="VALIDATION")
+    vl, use_sel = (view_layer if view_layer is not None else scene.view_layers[0]), (bool(params.get("selection_only", True)) if use_selection is None else bool(use_selection))
     if use_sel:
         export_objs = list(objs or ())
-        if not export_objs:
-            raise RefusalError("Selection export resolved zero live objects", code="STALE_DEPENDENCY")
+        if not export_objs: raise RefusalError("Selection export resolved zero live objects", code="STALE_DEPENDENCY")
         for o in export_objs:
-            if o is None:
-                raise RefusalError("Export target unresolved at commit", code="STALE_DEPENDENCY")
+            if o is None: raise RefusalError("Export target unresolved at commit", code="STALE_DEPENDENCY")
             _require_exportable(o, scene, vl)
         exported_list = export_objs
     else:
         export_objs, exported_list = None, list(scene.objects)
-        if not exported_list:
-            raise RefusalError("Scene contains no objects to export", code="STALE_DEPENDENCY")
+        if not exported_list: raise RefusalError("Scene contains no objects to export", code="STALE_DEPENDENCY")
     ensure_parent_dirs(safe_path.parent, disk_journal)
     tmp_dir, invoke = tempfile.mkdtemp(prefix=".angelo_exp_", dir=str(safe_path.parent)), (exporter_fn or _invoke_exporter)
     export_warnings = []
@@ -235,12 +241,10 @@ def run_export_now(scene, view_layer, objs, params, *, disk_journal=None, use_se
 
 def _resolve_new_object(stage, live_scene, spec):
     if (num := spec.get("identity")) is not None:
-        if (found := stage_new_objects.holder(stage, num)) is not None:
-            return found
+        if (found := stage_new_objects.holder(stage, num)) is not None: return found
         uids = {v: uid for uid, v in stage_new_objects.numbered(getattr(stage, "extras", {}) or {}).items()}
         if (uid := uids.get(num)) is not None and live_scene is not None:
-            if (found := next((o for o in live_scene.objects if int(o.session_uid) == uid), None)) is not None:
-                return found
+            if (found := next((o for o in live_scene.objects if int(o.session_uid) == uid), None)) is not None: return found
     if isinstance((alias := spec.get("alias")), str) and alias:
         aliases = getattr(getattr(stage, "context", None), "aliases", None) or {}
         return aliases.get(alias) or aliases.get(alias.lstrip("$"))

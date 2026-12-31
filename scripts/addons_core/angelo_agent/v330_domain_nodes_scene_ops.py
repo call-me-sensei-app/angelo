@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 import bpy
 
-from . import node_generic, rna_rules
+from . import node_generic, node_graph_auto_layout as _al, node_graph_layout, rna_rules
 from .action_context import _check_counts, _mesh, _readback
 from .action_selectors_v2 import select_elements_v2
 from .refusal_codes import RefusalError
@@ -119,34 +119,32 @@ def apply_modifier_input_set(context, obj, operation):
 
 
 def apply_node_graph_patch(context, obj, operation):
-    p = operation["parameters"]
-    tree, edited_in_place = resolve_patch_tree(context, obj, p)
-    if p["domain"] == "GEOMETRY" and hasattr(tree, "interface") and not list(tree.interface.items_tree):
-        tree.interface.new_socket(name="Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
-        tree.interface.new_socket(name="Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    p = operation["parameters"]; layout_only = bool(p["steps"]) and all(s["op"] == "layout" for s in p["steps"])
+    tree, edited_in_place = resolve_patch_tree(context, obj, p, layout_only=layout_only); scale = node_graph_layout.current_ui_scale()
+    before_snap, explicit_locs, created_groups, explicit_rep, edits_since_layout = _al.snapshot_tree(tree, ui_scale=scale), set(), [], None, 0
+    if not layout_only and p["domain"] == "GEOMETRY" and hasattr(tree, "interface") and not list(tree.interface.items_tree):
+        tree.interface.new_socket(name="Geometry", in_out="INPUT", socket_type="NodeSocketGeometry"); tree.interface.new_socket(name="Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
     for step in p["steps"]:
         op = step["op"]
         if op == "add":
-            if is_denied_node_type(step["type"]):
-                raise RefusalError(f"node_graph_patch denies node type '{step['type']}'", code="UNSUPPORTED")
-            node = tree.nodes.new(step["type"])
+            if is_denied_node_type(step["type"]): raise RefusalError(f"node_graph_patch denies node type '{step['type']}'", code="UNSUPPORTED")
+            node = tree.nodes.new(step["type"]); edits_since_layout += 1
             if (nid := step.get("id") or step.get("node")): node.name = nid
-            if step.get("location"): node.location = step["location"]
+            if step.get("location"): node.location = step["location"]; explicit_locs.add(node.name)
         elif op == "remove":
-            node = tree.nodes.get(step.get("node") or step.get("id") or "")
-            if node is not None: tree.nodes.remove(node)
+            if (node := tree.nodes.get(step.get("node") or step.get("id") or "")) is not None: tree.nodes.remove(node); edits_since_layout += 1
         elif op == "link":
             src, dst = tree.nodes.get(step["from_node"]), tree.nodes.get(step["to_node"])
             if src is None or dst is None: raise RefusalError(f"link missing node: {step['from_node']} -> {step['to_node']}", code="VALIDATION")
             so, si = node_generic.find_socket(src.outputs, step["from_socket"]), node_generic.find_socket(dst.inputs, step["to_socket"])
             if so is None or si is None: raise RefusalError(f"link missing socket: {step['from_socket']} -> {step['to_socket']}", code="VALIDATION")
-            tree.links.new(so, si)
+            tree.links.new(so, si); edits_since_layout += 1
         elif op == "unlink":
             for lk in list(tree.links):
                 if (lk.from_node.name == step["from_node"] and lk.to_node.name == step["to_node"]
                         and step["from_socket"] in (lk.from_socket.name, lk.from_socket.identifier)
                         and step["to_socket"] in (lk.to_socket.name, lk.to_socket.identifier)):
-                    tree.links.remove(lk)
+                    tree.links.remove(lk); edits_since_layout += 1
         elif op == "set":
             node = tree.nodes.get(step.get("node") or step.get("id") or "")
             if node is None: raise RefusalError(f"set missing node: {step.get('node')}", code="VALIDATION")
@@ -157,37 +155,37 @@ def apply_node_graph_patch(context, obj, operation):
             elif step.get("property"):
                 rna_rules.screen_path(step["property"], struct="NODE"); setattr(node, step["property"], step["value"])
         elif op == "zone_add":
-            in_t, out_t = _ZONE_BL[step["zone_type"]]
-            ni, no = tree.nodes.new(in_t), tree.nodes.new(out_t)
+            in_t, out_t = _ZONE_BL[step["zone_type"]]; ni, no = tree.nodes.new(in_t), tree.nodes.new(out_t); edits_since_layout += 1
             bid = step.get("id") or step.get("node") or step["zone_type"].title(); ni.name, no.name = f"{bid}_In", f"{bid}_Out"; ni.pair_with_output(no)
+            if step.get("location"): ni.location = step["location"]; explicit_locs.add(ni.name)
         elif op == "group_create":
             sub = context.track_id(bpy.data.node_groups.new(name=step.get("group_name") or "AngeloGroup", type=tree.bl_idname))
             gn = tree.nodes.new({"GeometryNodeTree": "GeometryNodeGroup", "ShaderNodeTree": "ShaderNodeGroup"}.get(tree.bl_idname, "CompositorNodeGroup"))
-            gn.node_tree = sub
+            gn.node_tree = sub; created_groups.append(sub); edits_since_layout += 1
             if (nid := step.get("id") or step.get("node")): gn.name = nid
+            if step.get("location"): gn.location = step["location"]; explicit_locs.add(gn.name)
+        elif op == "layout": explicit_rep, edits_since_layout = _al.apply_patch_layout_step(tree, step, ui_scale=scale), 0
         elif op in ("socket_item_add", "socket_item_remove"):
             node = tree.nodes.get(step.get("node") or step.get("id") or "")
             if p["domain"] == "GEOMETRY" and (step.get("item_collection") == "interface" or (node is not None and node.bl_idname in ("NodeGroupInput", "NodeGroupOutput"))):
                 if op == "socket_item_add":
-                    sr = str(step.get("socket_type") or "FLOAT")
-                    st = sr if sr.startswith("NodeSocket") else _IFACE_SOCK.get(sr.upper(), "NodeSocketFloat")
+                    sr = str(step.get("socket_type") or "FLOAT"); st = sr if sr.startswith("NodeSocket") else _IFACE_SOCK.get(sr.upper(), "NodeSocketFloat")
                     it = tree.interface.new_socket(name=step.get("item_name") or "Input", in_out="OUTPUT" if (node and node.bl_idname == "NodeGroupOutput") else "INPUT", socket_type=st)
                     if step.get("value") is not None and hasattr(it, "default_value"): it.default_value = coerce_socket_value(st, step["value"])
                 else:
-                    items = [i for i in tree.interface.items_tree if getattr(i, "item_type", "") == "SOCKET"]
-                    idx = int(step.get("item_index") or 0)
+                    items = [i for i in tree.interface.items_tree if getattr(i, "item_type", "") == "SOCKET"]; idx = int(step.get("item_index") or 0)
                     if 0 <= idx < len(items): tree.interface.remove(items[idx])
             else:
                 coll = getattr(node, step.get("item_collection") or "repeat_items", None) if node else None
                 if coll is None: raise RefusalError("Dynamic socket item collection not found on node", code="VALIDATION")
                 if op == "socket_item_add": coll.new(step.get("socket_type") or "FLOAT", step.get("item_name") or "Item")
                 elif 0 <= int(step.get("item_index") or 0) < len(coll): coll.remove(coll[int(step.get("item_index") or 0)])
-    if p["domain"] == "GEOMETRY":
+    lrep = _al.finish_patch_layout(tree, before_snap, p, explicit_locs, created_groups, explicit_rep, edits_since_layout=edits_since_layout, ui_scale=scale)
+    if not layout_only and p["domain"] == "GEOMETRY":
         stamp_verified_tree(tree, source_kind="node_graph_patch")
         if obj is not None and hasattr(context, "owned_ids") and not getattr(context, "is_live_card", False):
-            from .action_budget import assert_evaluation_budget
-            assert_evaluation_budget(context, obj)
-    meta = {"domain": p["domain"], "tree": tree.name, "steps_applied": len(p["steps"]), "node_count": len(tree.nodes)}
+            from .action_budget import assert_evaluation_budget; assert_evaluation_budget(context, obj)
+    meta = {"domain": p["domain"], "tree": tree.name, "steps_applied": len(p["steps"]), "node_count": len(tree.nodes), "auto_laid_out": lrep["laid_out"], "layout": lrep}
     if p["domain"] == "COMPOSITOR": meta["target_read_only"] = True
     if edited_in_place: meta["edited_in_place"] = True
     return _readback(obj, operation, **meta) if obj is not None else {"kind": operation["kind"], **meta}
@@ -225,11 +223,12 @@ def apply_material_pbr_setup(context, obj, operation):
         tex.name, dp.name, tex.image = "PBR_Disp_Tex", "PBR_Displacement", load_or_find_image(context, p["displacement"], "Non-Color")
         dp.inputs["Scale"].default_value = float(p["displacement_scale"])
         for a, b in ((mp.outputs["Vector"], tex.inputs["Vector"]), (tex.outputs["Color"], dp.inputs["Height"]), (dp.outputs["Displacement"], out.inputs["Displacement"])): nt.links.new(a, b)
+    lrep = _al.finalize_generated_tree(nt)
     if hasattr(obj.data, "materials"):
         idx = p.get("slot_index")
         if idx is not None and 0 <= idx < len(obj.data.materials): obj.data.materials[idx] = mat
         else: obj.data.materials.append(mat)
-    return _readback(obj, operation, material=mat.name, nodes=sorted(n.name for n in nt.nodes))
+    return _readback(obj, operation, material=mat.name, nodes=sorted(n.name for n in nt.nodes), auto_laid_out=lrep["laid_out"], layout=lrep)
 
 
 def apply_image_manage(context, operation):
@@ -425,7 +424,7 @@ def apply_scene_hygiene_ops(context, operation):
         else:
             img = load_or_find_image(context, p["hdri_path"], "Linear Rec.709")
             env = nt.nodes.new("ShaderNodeTexEnvironment"); env.image = None; nt.links.new(env.outputs["Color"], bg.inputs["Color"]); context.extras["world_image"] = int(img.session_uid)
-        return {"kind": operation["kind"], "operation": op, "world": w.name, "mode": p["world_mode"]}
+        lrep = _al.finalize_generated_tree(nt); return {"kind": operation["kind"], "operation": op, "world": w.name, "mode": p["world_mode"], "auto_laid_out": lrep["laid_out"], "layout": lrep}
     safe = require_read_path(p["filepath"], forbid_symlinks=True)
     if not safe.is_file(): raise RefusalError(f"Blend file not found: {safe}", code="VALIDATION")
     db_attr = str(p["datablock_type"]).lower()

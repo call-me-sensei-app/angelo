@@ -275,15 +275,16 @@ def register():
          _mod_pair("studio_assets_host"), _mod_pair("model_catalog_sync")),
         (_mod_pair("rigging_ops"), _mod_pair("hand_grab_ops"), _mod_pair("hand_grab_ui"), _mod_pair("ik_controls"),
          _mod_pair("face_rig_ui"), _mod_pair("shape_key_ops"), _mod_pair("shape_key_ui"), _mod_pair("cloth_refit_ops"),
+         _mod_pair("weight_inpaint_ops"),
          _mod_pair("cloth_multilayer_ops"), _mod_pair("cloth_refit_ui"), _mod_pair("garment_draw_panel"),
          _mod_pair("garment_fold_draw"), _mod_pair("wrinkle_maps_ops"), _mod_pair("garment_studio_ops"),
-         _mod_pair("garment_studio_ui"), _mod_pair("poly_flow_extrude"), _mod_pair("retopo_surface_draw"),
+         _mod_pair("garment_studio_ui"), _mod_pair("garment_tailor_seam_modal"), _mod_pair("studios.sim_pipeline.node_tree"), _mod_pair("poly_flow_extrude"), _mod_pair("retopo_surface_draw"),
          _mod_pair("ref_board_overlay"), _mod_pair("ref_camera_solve"), _mod_pair("char_precision_ui"),
          _mod_pair("char_conform_ops"), _mod_pair("char_conform_ui"), _mod_pair("rig_transfer_joints_modal"),
          _mod_pair("body_jiggle_region_modal"), _mod_pair("rig_transfer_ui"), _mod_pair("volume_array_ui"),
          _mod_pair("shelves_migrator_ui"), _mod_pair("uv_layout_ui"), _mod_pair("loops_menu"),
          _mod_pair("shape_cut_tool"), _mod_pair("bevel_edit_tool"), _mod_pair("detail_insert_tool"),
-         _mod_pair("decal_ui"), _mod_pair("collision_fit"), _mod_pair("splat_mesh"), _mod_pair("skeleton_check_ui"),
+         _mod_pair("decal_ui"), _mod_pair("collision_fit"), _mod_pair("jolt_physics_ui_ops"), _mod_pair("splat_mesh"), _mod_pair("skeleton_check_ui"),
          _mod_pair("scatter_ui"), _mod_pair("scatter_paint_ui"), _mod_pair("detail_ui"), _mod_pair("helpers_ui"),
          _mod_pair("pixel_art_ui"), _mod_pair("flesh"), _mod_pair("anim_layers_ui"), _mod_pair("animator_pack_ui"),
          _mod_pair("studios.motion_ref_deck.overlay"),
@@ -311,6 +312,7 @@ def register():
         (_mod_pair("engine_link_ui"), _mod_pair("engine_suggest_ui"), _mod_pair("director_select_through"),
          _mod_pair("feedback_ui"), _mod_pair("learn_ui"), _mod_pair("planning_ui"), _mod_pair("context_folder_ui"),
          _mod_pair("rules_ui"), _mod_pair("component_packs_ui"), _mod_pair("view3d_angelo_menu"),
+         _mod_pair("node_editor_layout_ui"),
          _mod_pair("script_confinement_blender", "late_order_for_qa", None)),
     )
     if _bg_ui_skipped:
@@ -432,7 +434,8 @@ def unregister():
                               ("shader_node_previews", "set_shader_node_previews"),
                               ("studios.hard_surface.ops", "unregister_preview_handlers"),
                               ("studios.audio_spectrum.ops", "unregister_audio_handlers"),
-                              ("studios.dcc_parity.ops", "unregister_soft_selection_handler")):
+                              ("studios.dcc_parity.ops", "unregister_soft_selection_handler"),
+                              ("studios.airflow.flow_view", "disable_flow_view_overlay")):
         mod = sys.modules.get(__name__ + "." + mod_name)
         if mod is not None and callable(getattr(mod, fn_name, None)):
             getattr(mod, fn_name)(False) if fn_name == "set_shader_node_previews" else getattr(mod, fn_name)()

@@ -38,6 +38,28 @@ void device_metal_exit()
   MetalDeviceKernels::static_deinitialize();
 }
 
+void *device_metal_create_oidn_queue(const int device_num)
+{
+  @autoreleasepool {
+    auto usable_devices = MetalInfo::get_usable_devices();
+    if (device_num < 0 || device_num >= int(usable_devices.size())) {
+      return nullptr;
+    }
+    id<MTLDevice> mtl_device = usable_devices[device_num];
+    id<MTLCommandQueue> queue = [mtl_device newCommandQueue];
+    return (void *)queue;
+  }
+}
+
+void device_metal_release_oidn_queue(void *queue)
+{
+  if (queue != nullptr) {
+    @autoreleasepool {
+      [(id<MTLCommandQueue>)queue release];
+    }
+  }
+}
+
 void device_metal_info(vector<DeviceInfo> &devices)
 {
   auto usable_devices = MetalInfo::get_usable_devices();

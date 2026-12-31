@@ -74,7 +74,7 @@ class SpringJoint:
     )
 
     def __init__(self, bone_name, head, tail, *, stiffness=1.0, drag_force=0.4,
-                 gravity_power=0.25, gravity_dir=(0.0, 0.0, -1.0), hit_radius=0.02, collider_groups=()):
+                 gravity_power=0.25, gravity_dir=(0.0, 0.0, -1.0), hit_radius=0.02, collider_groups=None):
         self.bone_name = str(bone_name)
         h = np.asarray(head, dtype=np.float64)
         t = np.asarray(tail, dtype=np.float64)
@@ -87,7 +87,7 @@ class SpringJoint:
         g_dir, _ = _v_norm(np.asarray(gravity_dir, dtype=np.float64))
         self.gravity_dir = g_dir
         self.hit_radius = float(max(0.0, hit_radius))
-        self.collider_groups = tuple(str(g) for g in collider_groups)
+        self.collider_groups = None if collider_groups is None else tuple(str(g) for g in collider_groups)
         self.prev_tail = t.copy()
         self.curr_tail = t.copy()
         self.initialized = True
@@ -108,17 +108,28 @@ class SpringBoneWorld:
 
     def add_collider(self, collider):
         self.colliders.append(collider)
-        self._by_group.setdefault(collider.group, []).append(collider)
+        groups = [g.strip() for g in str(collider.group or "").split(",") if g.strip()] or ["default"]
+        for grp in groups:
+            self._by_group.setdefault(grp, []).append(collider)
         return collider
 
     def _active_colliders(self, joint):
         if not self.colliders:
             return ()
-        if not joint.collider_groups:
+        if joint.collider_groups is None:
+            # Wildcard only when caller explicitly omitted group filtering (legacy standalone solver tests).
             return self.colliders
+        if not joint.collider_groups:
+            # Per VRMC_springBone 1.0 spec, an empty colliderGroups list collides with NO colliders.
+            return ()
         out = []
+        seen = set()
         for grp in joint.collider_groups:
-            out.extend(self._by_group.get(grp, ()))
+            for col in self._by_group.get(grp, ()):
+                cid = id(col)
+                if cid not in seen:
+                    seen.add(cid)
+                    out.append(col)
         return out
 
     def step(self, dt, head_positions, rest_dirs=None, center_pos=None):

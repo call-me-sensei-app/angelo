@@ -94,6 +94,7 @@ def apply_rig_anim_studio_ops(context, operation):
             sk_layers = layered_skin.read_skin_layers(mesh) if mesh is not None else []
             sc_layers = shot_sculpt.read_shot_sculpt_layers(mesh) if mesh is not None else []
             st_layers = shot_sculpt.read_sticky_layers(mesh) if mesh is not None else []
+            from ..parametric_character import secondary_chains as sc_mod
             measured = {
                 "armature": arm.name if arm is not None else None,
                 "target_mesh": mesh.name if mesh is not None else None,
@@ -106,6 +107,7 @@ def apply_rig_anim_studio_ops(context, operation):
                 "skin_layers": [{"name": ly.get("name"), "kind": ly.get("kind"), "blend_mode": ly.get("blend_mode"), "opacity": ly.get("opacity", 1.0), "enabled": ly.get("enabled", True)} for ly in sk_layers],
                 "shot_sculpt_layers": sc_layers,
                 "sticky_pin_layers": st_layers,
+                "secondary_chains": sc_mod.inspect_secondary_bone_chains(arm, target_mesh=mesh) if arm is not None else None,
                 "cage_stream": live_cage_stream.read_cage_stream_config(scene),
                 "playback_cache": playback_seq.playback_cache_status(scene),
                 "sequence_shots": playback_seq.read_sequence_shots(scene),
@@ -344,6 +346,47 @@ def apply_rig_anim_studio_ops(context, operation):
                 warnings=warns, next_ops=("SEQUENCE_SHOT_OP",) if sub == "ADD" else (),
                 scene_changed=(sub != "LIST"), undo_steps=(1 if sub != "LIST" else 0),
                 elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+            )
+
+        if op in ("SECONDARY_CHAIN_BUILD", "SECONDARY_CHAIN_INSPECT", "SECONDARY_CHAIN_REMOVE"):
+            from ..parametric_character import secondary_chains as sc_mod
+            is_card = bool(getattr(context, "is_live_card", False))
+            arm = _resolve_obj(context, params.get("armature"), "ARMATURE", fallback_active=(is_card or op == "SECONDARY_CHAIN_INSPECT"))
+            mesh = _resolve_obj(context, params.get("target_mesh"), "MESH", fallback_active=is_card)
+            if op == "SECONDARY_CHAIN_INSPECT":
+                res = sc_mod.inspect_secondary_bone_chains(arm, target_mesh=mesh)
+                return make_measured_receipt(KIND, op, measured=res, scene_changed=False, undo_steps=0, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
+            if op == "SECONDARY_CHAIN_REMOVE":
+                if arm is None:
+                    return make_error_receipt(KIND, "VALIDATION", "SECONDARY_CHAIN_REMOVE requires an explicit armature reference")
+                remove_all = bool(params.get("remove_all", False))
+                if mesh is None and not remove_all:
+                    return make_error_receipt(KIND, "VALIDATION", "SECONDARY_CHAIN_REMOVE requires target_mesh (or explicit remove_all=True)")
+                _require_editable(arm, "Armature")
+                if mesh is not None:
+                    _require_editable(mesh, "Mesh")
+                res = sc_mod.remove_secondary_bone_chains(arm, target_mesh=mesh, scene=scene, view_layer=vl, remove_all=remove_all)
+                changed_ids = (arm.name, mesh.name) if mesh is not None else (arm.name,)
+                return make_measured_receipt(KIND, op, measured=res, changed=changed_ids, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
+            if mesh is None:
+                return make_error_receipt(KIND, "VALIDATION", "SECONDARY_CHAIN_BUILD requires an explicit target_mesh reference")
+            _require_editable(mesh, "Mesh")
+            if arm is not None:
+                _require_editable(arm, "Armature")
+            body = _resolve_obj(context, params.get("body_object"), "MESH", fallback_active=False) if params.get("body_object") else None
+            res = sc_mod.build_secondary_bone_chains(
+                mesh, arm, scene, body_obj=body,
+                chain_layout=params.get("chain_layout", "AUTO"),
+                chain_count=int(params.get("chain_count", 8)),
+                segments_per_chain=int(params.get("segments_per_chain", 4)),
+                spring_preset=params.get("spring_preset", "BOUNCY_IDOL"),
+                add_colliders=bool(params.get("add_colliders", True)),
+                parent_bone=str(params.get("parent_bone") or ""),
+                view_layer=vl,
+            )
+            return make_measured_receipt(
+                KIND, op, measured=res, changed=(res["armature"], mesh.name),
+                next_ops=("SECONDARY_CHAIN_INSPECT",), elapsed_ms=(time.perf_counter() - t0) * 1000.0,
             )
     except LookupError as exc:
         return make_error_receipt(KIND, "NOT_FOUND", str(exc))

@@ -13,6 +13,8 @@ from . import (
     anim_offset_math as om,
     animator_leg_antipop_math as leg_math,
     animator_leg_antipop_write as aw,
+    ik_controls,
+    ik_soft,
 )
 from .animator_leg_antipop_io import (
     MAX_ANTIPOP_FRAMES,
@@ -21,6 +23,7 @@ from .animator_leg_antipop_io import (
     _detect_exterior_pins,
     _ensure_action_and_safe_slot,
     _live_name,
+    _preflight_actual_writes,
     _preflight_write,
     _resolve_frame_bounds,
     _restore_curve,
@@ -35,6 +38,7 @@ from .animator_leg_antipop_rig import (
     _MECH_PREFIXES,
     _SIDES,
     _anatomical_foot_child,
+    _fk_chain_bones,
     _has_active_constraint,
     _has_location_blocker,
     _is_ancestor,
@@ -64,6 +68,107 @@ from .animator_leg_antipop_sample import (
 from .refusal_codes import RefusalError
 
 
+def _resolve_limb_ends_for_soft_ik(armature, legs="BOTH", limb_scope="LEGS"):
+    """Return set of limb end bone names matching ``(legs, limb_scope)`` on Angelo IK limbs."""
+    l_scope = str(limb_scope or "LEGS").upper()
+    if l_scope not in leg_math.LIMB_SCOPES:
+        raise ValueError(f"Unsupported limb_scope {limb_scope!r}; expected one of {leg_math.LIMB_SCOPES}")
+    legs_scope = str(legs or "BOTH").upper()
+    if legs_scope not in leg_math.LEG_SCOPES:
+        raise ValueError(f"Unsupported legs scope {legs!r}; expected one of {leg_math.LEG_SCOPES}")
+    selected_sides = set(("Left", "Right") if legs_scope == "BOTH" else (("Left",) if legs_scope == "LEFT" else ("Right",)))
+    states = ik_controls.limb_states(armature)
+    ends = set()
+    for st in states:
+        role = str(st.get("role") or "")
+        kind = str(st.get("kind") or "")
+        if l_scope == "LEGS" and kind != "LEG":
+            continue
+        if l_scope == "ARMS" and kind != "ARM":
+            continue
+        if not any(role.startswith(sd) for sd in selected_sides) and legs_scope != "BOTH":
+            continue
+        ends.add(st["end"])
+    return ends
+
+
+def manage_live_soft_ik(
+    armature,
+    *,
+    operation="LIVE_SOFT_IK_INSPECT",
+    legs="BOTH",
+    limb_scope="LEGS",
+    strength=1.0,
+    soft_ratio=leg_math.DEFAULT_SOFT_RATIO,
+    max_ratio=leg_math.DEFAULT_MAX_RATIO,
+):
+    """Install, update, inspect, or remove live cycle-free Simple-Expression Soft-IK on Angelo IK limbs."""
+    if armature is None or armature.type != "ARMATURE" or armature.data is None:
+        raise ValueError("Live Soft-IK requires an ARMATURE object")
+    if armature.mode == "EDIT":
+        raise RefusalError("Exit Edit Mode before configuring Live Soft-IK", code="VALIDATION")
+    op = str(operation or "LIVE_SOFT_IK_INSPECT").upper()
+    if op not in ("LIVE_SOFT_IK_INSPECT", "LIVE_SOFT_IK_SET", "LIVE_SOFT_IK_REMOVE"):
+        raise ValueError(
+            f"Unsupported Live Soft-IK operation {operation!r}; "
+            "expected 'LIVE_SOFT_IK_INSPECT', 'LIVE_SOFT_IK_SET', or 'LIVE_SOFT_IK_REMOVE'"
+        )
+    ends = _resolve_limb_ends_for_soft_ik(armature, legs=legs, limb_scope=limb_scope)
+    if op == "LIVE_SOFT_IK_INSPECT":
+        return {
+            "operation": op,
+            "limb_scope": str(limb_scope or "LEGS").upper(),
+            "legs": str(legs or "BOTH").upper(),
+            "limbs": ik_soft.soft_ik_status(armature, ends=ends),
+        }
+    if op == "LIVE_SOFT_IK_REMOVE":
+        if not ends:
+            raise RefusalError(
+                f"No matching Angelo IK limbs found for limb_scope={str(limb_scope or 'LEGS').upper()!r}, "
+                f"legs={str(legs or 'BOTH').upper()!r}; refusing to remove unrelated limbs",
+                code="VALIDATION",
+            )
+        res = ik_soft.remove_soft_ik(armature, ends=ends)
+        return {
+            "operation": op,
+            "limb_scope": str(limb_scope or "LEGS").upper(),
+            "legs": str(legs or "BOTH").upper(),
+            **res,
+            "limbs": ik_soft.soft_ik_status(armature, ends=ends),
+        }
+    if not ends:
+        raise RefusalError(
+            "No matching Angelo IK limbs found; add IK controls first (angelo.add_ik_controls)",
+            code="VALIDATION",
+        )
+    res = ik_soft.install_soft_ik(
+        armature, ends=ends, strength=strength, soft_ratio=soft_ratio, max_ratio=max_ratio,
+    )
+    return {
+        "operation": op,
+        "limb_scope": str(limb_scope or "LEGS").upper(),
+        "legs": str(legs or "BOTH").upper(),
+        **res,
+    }
+
+
+def _build_switch_protection(frame_modes_list):
+    """Return ``(protected_mask, spans, has_switch, has_blend)`` for one limb's per-frame modes."""
+    n = len(frame_modes_list)
+    prot = [False] * n
+    has_blend = False
+    has_switch = False
+    for i, m in enumerate(frame_modes_list):
+        if m == "BLEND":
+            prot[i] = True
+            has_blend = True
+        if i > 0 and frame_modes_list[i] != frame_modes_list[i - 1]:
+            has_switch = True
+            prot[i] = True
+            prot[i - 1] = True
+    return prot, has_switch, has_blend
+
+
 def inspect_leg_knee_pop(
     scene,
     armature,
@@ -71,6 +176,7 @@ def inspect_leg_knee_pop(
     frame_start=None,
     frame_end=None,
     legs="BOTH",
+    limb_scope="LEGS",
     soft_ratio=leg_math.DEFAULT_SOFT_RATIO,
     max_ratio=leg_math.DEFAULT_MAX_RATIO,
     pelvis_bone="",
@@ -78,7 +184,7 @@ def inspect_leg_knee_pop(
     right_foot_bone="",
     view_layer=None,
 ):
-    """Pure read-only diagnostic pass for straight-leg knee popping (zero mutations, zero Action creation)."""
+    """Pure read-only diagnostic pass for straight-limb popping (zero mutations, zero Action creation)."""
     if armature is None or armature.type != "ARMATURE" or armature.data is None:
         raise ValueError("Soft Leg Anti-Pop requires an ARMATURE object")
     if armature.mode == "EDIT":
@@ -86,6 +192,9 @@ def inspect_leg_knee_pop(
     legs_scope = str(legs or "BOTH").upper()
     if legs_scope not in leg_math.LEG_SCOPES:
         raise ValueError(f"Unsupported legs scope {legs!r}; expected one of {leg_math.LEG_SCOPES}")
+    l_scope = str(limb_scope or "LEGS").upper()
+    if l_scope not in leg_math.LIMB_SCOPES:
+        raise ValueError(f"Unsupported limb_scope {limb_scope!r}; expected one of {leg_math.LIMB_SCOPES}")
     rs, rm, _, _ = leg_math.clamp_soft_params(soft_ratio, max_ratio)
     if not (leg_math.MIN_SOFT_RATIO <= rs <= leg_math.MAX_SOFT_RATIO):
         raise ValueError(f"soft_ratio must be in [{leg_math.MIN_SOFT_RATIO}, {leg_math.MAX_SOFT_RATIO}]")
@@ -96,11 +205,13 @@ def inspect_leg_knee_pop(
     rig_info = _resolve_leg_rig(
         armature, legs_scope=legs_scope, pelvis_bone=pelvis_bone,
         left_foot_bone=left_foot_bone, right_foot_bone=right_foot_bone, solve_mode="SOFT_IK_EFFECTOR",
+        limb_scope=l_scope,
     )
     try:
         rig_info = _resolve_leg_rig(
             armature, legs_scope=legs_scope, pelvis_bone=pelvis_bone,
             left_foot_bone=left_foot_bone, right_foot_bone=right_foot_bone, solve_mode="AUTO",
+            limb_scope=l_scope,
         )
     except (ValueError, RefusalError):
         pass
@@ -115,6 +226,14 @@ def inspect_leg_knee_pop(
         scene.frame_set(orig_frame, subframe=orig_subframe)
 
     metrics = leg_math.detect_knee_pops(_build_leg_tracks(rig_info["selected_legs"], sample, frames), fps=fps)
+    switch_spans = {
+        leg["side"]: leg_math.segment_ik_fk_states(sample["frame_modes"][leg["side"]], frames)
+        for leg in rig_info["selected_legs"]
+    }
+    live_soft_active = any(
+        max(sample["live_soft_strengths"][leg["side"]], default=0.0) > 1e-4
+        for leg in rig_info["selected_legs"]
+    )
     needs_softening = (
         metrics["max_target_extension_ratio"] > rs + 1e-4
         or metrics["hyperextended_frames"] > 0
@@ -124,8 +243,11 @@ def inspect_leg_knee_pop(
         "operation": "INSPECT",
         "verdict": "NEEDS_SOFTENING" if needs_softening else "CLEAN",
         "rig_mode": rig_info["rig_mode"],
+        "limb_scope": l_scope,
         "pelvis_bone": rig_info["pelvis_ctrl"] or "",
         "legs_resolved": _legs_resolved_summary(rig_info),
+        "switch_spans": switch_spans,
+        "live_soft_ik_active": bool(live_soft_active),
         "frame_start": f0, "frame_end": f1, "frames_evaluated": len(frames),
         "fps": round(fps, 3), "soft_ratio": round(rs, 4), "max_ratio": round(rm, 4),
         "max_extension_ratio": metrics["max_target_extension_ratio"],
@@ -141,7 +263,7 @@ def inspect_leg_knee_pop(
         "flip_frame_numbers": metrics["flip_frame_numbers"],
         "per_leg": metrics["per_leg"],
         "recommended_settings": {
-            "solve_mode": "AUTO" if rig_info["pelvis_ctrl"] else "SOFT_IK_EFFECTOR",
+            "solve_mode": "AUTO" if (rig_info["pelvis_ctrl"] and l_scope != "ARMS") else "SOFT_IK_EFFECTOR",
             "soft_ratio": round(rs, 3), "max_ratio": round(rm, 3), "contact_mode": "AUTO",
         },
     }
@@ -177,15 +299,18 @@ def _verify_post_solve(
 
     max_foot_drift_m = 0.0
     for leg in selected_legs:
+        if leg.get("kind", "LEG") != "LEG":
+            continue
         side = leg["side"]
         b_ank, b_tgt = sample["ankle_tracks"][side], sample["target_ankle_tracks"][side]
         a_ank, a_tgt = verify_ankles[side], verify_targets[side]
         w_list = stance_by_side[side]
-        is_ik = leg["mode"] in ("ANGELO_IK", "EXTERNAL_IK")
+        modes_list = sample.get("frame_modes", {}).get(side)
         for i in verify_indices:
             if w_list[i] < 0.5:
                 continue
-            if is_ik:
+            is_ik_frame = (modes_list[i] == "IK") if modes_list else (leg["mode"] in ("ANGELO_IK", "EXTERNAL_IK"))
+            if is_ik_frame:
                 tgt_shift = (Vector(a_tgt[i]) - Vector(b_tgt[i])).length
                 err_before = (Vector(b_ank[i]) - Vector(b_tgt[i])).length
                 err_after = (Vector(a_ank[i]) - Vector(b_tgt[i])).length
@@ -203,6 +328,7 @@ def soften_leg_knee_pop(
     frame_start=None,
     frame_end=None,
     legs="BOTH",
+    limb_scope="LEGS",
     soft_ratio=leg_math.DEFAULT_SOFT_RATIO,
     max_ratio=leg_math.DEFAULT_MAX_RATIO,
     strength=1.0,
@@ -213,6 +339,7 @@ def soften_leg_knee_pop(
     key_mode="DENSE",
     layer_name="",
     pin_boundaries=None,
+    jitter_damp=leg_math.DEFAULT_JITTER_DAMP,
     pelvis_bone="",
     left_foot_bone="",
     right_foot_bone="",
@@ -220,13 +347,16 @@ def soften_leg_knee_pop(
     staged_context=None,
     target_ref=None,
 ):
-    """Eliminate leg knee popping and hyperextension across ``[frame_start, frame_end]``."""
+    """Eliminate limb popping, hyperextension, and optional micro-jitter across ``[frame_start, frame_end]``."""
     if armature is None or armature.type != "ARMATURE" or armature.data is None:
         raise ValueError("Soft Leg Anti-Pop requires an ARMATURE object")
 
     legs_scope = str(legs or "BOTH").upper()
     if legs_scope not in leg_math.LEG_SCOPES:
         raise ValueError(f"Unsupported legs scope {legs!r}; expected one of {leg_math.LEG_SCOPES}")
+    l_scope = str(limb_scope or "LEGS").upper()
+    if l_scope not in leg_math.LIMB_SCOPES:
+        raise ValueError(f"Unsupported limb_scope {limb_scope!r}; expected one of {leg_math.LIMB_SCOPES}")
     mode = str(solve_mode or "AUTO").upper()
     if mode not in leg_math.SOLVE_MODES:
         raise ValueError(f"Unsupported solve_mode {solve_mode!r}; expected one of {leg_math.SOLVE_MODES}")
@@ -239,6 +369,7 @@ def soften_leg_knee_pop(
     k_mode = str(key_mode or "DENSE").upper()
     if k_mode not in leg_math.KEY_MODES:
         raise ValueError(f"Unsupported key_mode {key_mode!r}; expected one of {leg_math.KEY_MODES}")
+    j_damp = max(0.0, min(1.0, float(jitter_damp or 0.0)))
 
     target_layer = str(layer_name or "").strip() or (leg_math.DEFAULT_ANTIPOP_LAYER if o_mode == "OFFSET_LAYER" else "")
     exclude_layers = (target_layer,) if o_mode == "OFFSET_LAYER" else ()
@@ -257,6 +388,7 @@ def soften_leg_knee_pop(
     rig_info = _resolve_leg_rig(
         armature, legs_scope=legs_scope, pelvis_bone=pelvis_bone,
         left_foot_bone=left_foot_bone, right_foot_bone=right_foot_bone, solve_mode=mode,
+        limb_scope=l_scope,
     )
     preflight_warnings = _preflight_write(
         scene, armature, rig_info, mode,
@@ -268,7 +400,10 @@ def soften_leg_knee_pop(
     all_legs, selected_legs = rig_info["legs"], rig_info["selected_legs"]
     live_name = _live_name(armature, staged_context, target_ref)
     wanted_paths = _writable_paths_for_solve(armature, rig_info, mode)
-    scoped_clear_paths = _all_antipop_writable_paths(armature, rig_info, selected_only=True) | wanted_paths
+    clear_pelvis = (mode != "SOFT_IK_EFFECTOR") and any(lg.get("kind", "LEG") == "LEG" for lg in selected_legs)
+    scoped_clear_paths = _all_antipop_writable_paths(
+        armature, rig_info, selected_only=True, include_pelvis=clear_pelvis,
+    ) | wanted_paths
     orig_action = armature.animation_data.action if armature.animation_data else None
     orig_slot = getattr(armature.animation_data, "action_slot", None) if armature.animation_data else None
     cand_slot = _safe_target_slot(armature, live_name, staged_context=staged_context)
@@ -301,7 +436,10 @@ def soften_leg_knee_pop(
 
     frames = list(range(f0, f1 + 1))
     orig_frame, orig_subframe = scene.frame_current, getattr(scene, "frame_subframe", 0.0)
-    has_fk = any(leg["mode"] == "FK" for leg in all_legs)
+    has_fk = any(
+        leg["mode"] == "FK" or leg.get("angelo_limb") is not None or leg.get("ik_con_name") is not None
+        for leg in all_legs
+    )
 
     created_action = None
     journal = []
@@ -311,6 +449,8 @@ def soften_leg_knee_pop(
     base_anchors_added = 0
     suggested_key_frames = []
     written_int_frames = []
+    switch_spans = {}
+    live_soft_active = False
 
     try:
         if o_mode == "OFFSET_LAYER" and orig_action is not None:
@@ -323,71 +463,211 @@ def soften_leg_knee_pop(
         before_metrics = leg_math.detect_knee_pops(_build_leg_tracks(selected_legs, sample, frames), fps=fps)
 
         stance_by_side = {}
+        protected_by_side = {}
+        any_blend_preserved = False
         for leg in all_legs:
             side = leg["side"]
-            avg_len = (sum(sample["upper_lens"][side]) + sum(sample["lower_lens"][side])) / max(len(frames), 1)
-            stance_by_side[side] = leg_math.infer_leg_stance_weights(
-                sample["target_ankle_tracks"][side], avg_len, fps=fps, contact_mode=c_mode,
-                rest_ankle_z=sample["rest_ankle_z"][side], hip_pts=sample["hip_tracks"][side],
-            )
+            modes_list = sample["frame_modes"][side]
+            prot, _has_sw, has_bl = _build_switch_protection(modes_list)
+            protected_by_side[side] = prot
+            if has_bl:
+                any_blend_preserved = True
+            switch_spans[side] = leg_math.segment_ik_fk_states(modes_list, frames)
+            if leg.get("kind", "LEG") == "ARM":
+                stance_by_side[side] = [0.0] * len(frames)
+            else:
+                avg_len = (sum(sample["upper_lens"][side]) + sum(sample["lower_lens"][side])) / max(len(frames), 1)
+                stance_by_side[side] = leg_math.infer_leg_stance_weights(
+                    sample["target_ankle_tracks"][side], avg_len, fps=fps, contact_mode=c_mode,
+                    rest_ankle_z=sample["rest_ankle_z"][side], hip_pts=sample["hip_tracks"][side],
+                )
+        if any_blend_preserved:
+            extra_warnings.append("IK_FK_BLEND_PRESERVED")
+        live_soft_active = any(
+            max(sample["live_soft_strengths"][leg["side"]], default=0.0) > 1e-4
+            for leg in selected_legs
+        )
+        # Verify sampled SoftTarget matches predicted live Soft-IK response when active.
+        for leg in selected_legs:
+            side = leg["side"]
+            if not leg.get("soft_target"):
+                continue
+            lp_seq = sample["live_soft_params"][side]
+            for i in range(len(frames)):
+                w_i, s_i, m_i = lp_seq[i]
+                if w_i <= 1e-4 or sample["frame_modes"][side][i] != "IK":
+                    continue
+                tot_i = max(sample["upper_lens"][side][i] + sample["lower_lens"][side][i], 1e-6)
+                raw_r = (Vector(sample["target_ankle_tracks"][side][i]) - Vector(sample["hip_tracks"][side][i])).length / tot_i
+                pred_r = ik_soft.soft_ik_effective_ratio(raw_r, w_i, s_i, m_i)
+                obs_r = (Vector(sample["live_soft_tracks"][side][i]) - Vector(sample["hip_tracks"][side][i])).length / tot_i
+                if abs(obs_r - pred_r) > 0.025:
+                    if "LIVE_SOFT_IK_MISMATCH" not in extra_warnings:
+                        extra_warnings.append("LIVE_SOFT_IK_MISMATCH")
+                    break
 
         frames_adjusted = 0
         max_pelvis_drop_m = max_effector_shift_m = 0.0
         capped_frame_nums, infeasible_frame_nums = [], []
         active_mask = [False] * len(frames)
+        pelvis_active_mask = [False] * len(frames)
         effectors_to_write = {}
-        soft_ankles_by_side = {}
+        ik_soft_ankles_by_side = {}
+        fk_soft_ankles_by_side = {}
+        fk_frame_masks = {}
+        fk_legs_active = []
         deltas = [(0.0, 0.0, 0.0)] * len(frames)
         fk_writes = pelvis_locs = None
 
-        if mode == "SOFT_IK_EFFECTOR":
-            for leg in selected_legs:
+        all_leg_only = [lb for lb in all_legs if lb.get("kind", "LEG") == "LEG"]
+        selected_leg_only = [lb for lb in selected_legs if lb.get("kind", "LEG") == "LEG"]
+        pelvis_protected = [
+            any(protected_by_side[lg["side"]][i] for lg in all_leg_only)
+            for i in range(len(frames))
+        ] if all_leg_only else [False] * len(frames)
+
+        # 1. Pelvis pass (legs only, AUTO / PELVIS_3D; arms NEVER pull pelvis).
+        if mode != "SOFT_IK_EFFECTOR" and selected_leg_only and pelvis_ctrl:
+            leg_inputs = []
+            live_soft_by_leg = []
+            for leg in selected_leg_only:
                 side = leg["side"]
-                eff_w_list = leg_math.effector_soft_weights(stance_by_side[side], contact_mode=c_mode)
-                soft_ankles = leg_math.solve_effector_soft_ik(
-                    sample["hip_tracks"][side], sample["target_ankle_tracks"][side],
-                    sample["upper_lens"][side], sample["lower_lens"][side],
-                    weights=eff_w_list, fps=fps, soft_ratio=rs, max_ratio=rm, strength=alpha,
-                    pin_start=pin_start, pin_end=pin_end,
-                )
-                soft_ankles_by_side[side] = soft_ankles
-                leg_mask = [False] * len(frames)
+                modes_list = sample["frame_modes"][side]
+                # Pelvis solves IK frames (and pure-FK legs when all frames are FK); protect shared switch/blend frames.
+                all_fk_leg = all(m == "FK" for m in modes_list)
+                w_pelvis = []
                 for idx in range(len(frames)):
-                    shift = (Vector(soft_ankles[idx]) - Vector(sample["target_ankle_tracks"][side][idx])).length
-                    if shift > 1e-6:
-                        leg_mask[idx] = active_mask[idx] = True
-                        max_effector_shift_m = max(max_effector_shift_m, shift)
-                if any(leg_mask) and leg["mode"] in ("ANGELO_IK", "EXTERNAL_IK") and leg.get("effector"):
-                    locs = [
-                        eff_inv @ (eff_w.translation + (Vector(soft_ankles[idx]) - Vector(sample["target_ankle_tracks"][side][idx])))
-                        for idx, (eff_w, eff_inv) in enumerate(sample["eff_rows"][side])
-                    ]
-                    effectors_to_write[side] = (leg["effector"], locs, leg_mask)
-            frames_adjusted = sum(1 for on in active_mask if on)
-            if frames_adjusted > 0 and any(leg["mode"] == "FK" for leg in selected_legs):
-                fk_writes = ([(0.0, 0.0, 0.0)] * len(frames), soft_ankles_by_side, active_mask)
-        else:
-            leg_inputs = [
-                (sample["hip_tracks"][leg["side"]], sample["target_ankle_tracks"][leg["side"]],
-                 sample["upper_lens"][leg["side"]], sample["lower_lens"][leg["side"]], stance_by_side[leg["side"]])
-                for leg in selected_legs
-            ]
+                    if pelvis_protected[idx]:
+                        w_pelvis.append(0.0)
+                    elif modes_list[idx] == "IK" or all_fk_leg:
+                        w_pelvis.append(stance_by_side[side][idx])
+                    else:
+                        w_pelvis.append(0.0)
+                leg_inputs.append((
+                    sample["hip_tracks"][side], sample["target_ankle_tracks"][side],
+                    sample["upper_lens"][side], sample["lower_lens"][side], w_pelvis,
+                ))
+                live_soft_by_leg.append(sample["live_soft_params"][side])
             deltas, diag = leg_math.solve_pelvis_antipop_offsets(
                 leg_inputs, fps=fps, soft_ratio=rs, max_ratio=rm, strength=alpha,
-                max_drop_ratio=drop_cap, solve_mode=mode, pin_start=pin_start, pin_end=pin_end, return_diagnostics=True,
+                max_drop_ratio=drop_cap, solve_mode=mode, pin_start=pin_start, pin_end=pin_end,
+                return_diagnostics=True, protected_mask=pelvis_protected,
+                live_soft_by_leg=live_soft_by_leg, jitter_damp=j_damp,
             )
             capped_frame_nums = [frames[i] for i in diag["capped_frames"][:leg_math.MAX_DIAGNOSTIC_FRAMES]]
             infeasible_frame_nums = [frames[i] for i in diag["infeasible_frames"][:leg_math.MAX_DIAGNOSTIC_FRAMES]]
             for idx, d_vec in enumerate(deltas):
+                if pelvis_protected[idx]:
+                    deltas[idx] = (0.0, 0.0, 0.0)
+                    continue
                 mag = math.sqrt(d_vec[0] * d_vec[0] + d_vec[1] * d_vec[1] + d_vec[2] * d_vec[2])
                 if mag > 1e-6:
-                    active_mask[idx] = True
-                    frames_adjusted += 1
+                    pelvis_active_mask[idx] = active_mask[idx] = True
                     max_pelvis_drop_m = max(max_pelvis_drop_m, mag)
-            if frames_adjusted > 0:
+            if any(pelvis_active_mask):
                 pelvis_locs = [p_inv @ (p_w.translation + Vector(d_vec)) for (p_w, p_inv), d_vec in zip(sample["pelvis_rows"], deltas)]
-                if has_fk:
-                    fk_writes = (deltas, None, active_mask)
+
+        # 2. Effector & FK spans (handles SOFT_IK_EFFECTOR legs, all ARMS, and FK spans in mixed IK/FK clips).
+        any_pelvis_drop = any(pelvis_active_mask)
+        for leg in all_legs:
+            side = leg["side"]
+            is_arm = leg.get("kind", "LEG") == "ARM"
+            modes_list = sample["frame_modes"][side]
+            prot = protected_by_side[side]
+            has_ik_frames = any(m == "IK" for m in modes_list)
+            has_fk_frames = any(m == "FK" for m in modes_list)
+
+            # Determine shifted limb root positions (arms above pelvis inherit pelvis translation deltas).
+            inherits_pelvis = bool(pelvis_ctrl) and (
+                not is_arm or _is_ancestor(armature, pelvis_ctrl, leg["upper"])
+            )
+            if inherits_pelvis and any_pelvis_drop:
+                root_pts = [
+                    (h[0] + deltas[i][0], h[1] + deltas[i][1], h[2] + deltas[i][2])
+                    for i, h in enumerate(sample["hip_tracks"][side])
+                ]
+            else:
+                root_pts = sample["hip_tracks"][side]
+
+            # 2a. IK effector softening for SOFT_IK_EFFECTOR legs OR selected arms.
+            if leg["selected"] and has_ik_frames and (mode == "SOFT_IK_EFFECTOR" or is_arm):
+                base_w = (
+                    [1.0] * len(frames) if is_arm
+                    else leg_math.effector_soft_weights(stance_by_side[side], contact_mode=c_mode)
+                )
+                eff_w = [
+                    (0.0 if (modes_list[i] != "IK" or prot[i]) else base_w[i])
+                    for i in range(len(frames))
+                ]
+                soft_ends = leg_math.solve_effector_soft_ik(
+                    root_pts, sample["target_ankle_tracks"][side],
+                    sample["upper_lens"][side], sample["lower_lens"][side],
+                    weights=eff_w, fps=fps, soft_ratio=rs, max_ratio=rm, strength=alpha,
+                    pin_start=pin_start, pin_end=pin_end,
+                    live_soft_params=sample["live_soft_params"][side],
+                    jitter_damp=j_damp, protected_mask=prot,
+                )
+                eff_mask = [False] * len(frames)
+                for idx in range(len(frames)):
+                    shift = (Vector(soft_ends[idx]) - Vector(sample["target_ankle_tracks"][side][idx])).length
+                    if shift > 1e-6:
+                        eff_mask[idx] = active_mask[idx] = True
+                        max_effector_shift_m = max(max_effector_shift_m, shift)
+                if any(eff_mask) and leg.get("effector") and sample["eff_rows"][side]:
+                    ik_soft_ankles_by_side[side] = soft_ends
+                    locs = [
+                        eff_inv @ (eff_w_m.translation + (Vector(soft_ends[idx]) - Vector(sample["target_ankle_tracks"][side][idx])))
+                        for idx, (eff_w_m, eff_inv) in enumerate(sample["eff_rows"][side])
+                    ]
+                    effectors_to_write[side] = (leg["effector"], locs, eff_mask)
+
+            # 2b. FK spans: pure-FK limbs, FK legs needing pelvis follow (including mixed IK/FK!), or FK sub-spans.
+            if has_fk_frames and sample["fk_rows"][side]:
+                all_fk_leg = all(m == "FK" for m in modes_list)
+                need_pelvis_fk_follow = (not is_arm) and (mode != "SOFT_IK_EFFECTOR") and any_pelvis_drop
+                fk_need_mask = [False] * len(frames)
+                if leg["selected"] and (mode == "SOFT_IK_EFFECTOR" or is_arm or not all_fk_leg):
+                    # Direct 2-bone FK softening on FK frames (hoisted weight table avoids quadratic work).
+                    eff_soft_w_all = (
+                        None if (is_arm or not all_fk_leg)
+                        else leg_math.effector_soft_weights(stance_by_side[side], contact_mode=c_mode)
+                    )
+                    fk_w = [
+                        (0.0 if (modes_list[i] != "FK" or prot[i]) else (
+                            1.0 if (is_arm or not all_fk_leg) else eff_soft_w_all[i]
+                        ))
+                        for i in range(len(frames))
+                    ]
+                    fk_soft_ends = leg_math.solve_effector_soft_ik(
+                        root_pts, sample["ankle_tracks"][side],
+                        sample["upper_lens"][side], sample["lower_lens"][side],
+                        weights=fk_w, fps=fps, soft_ratio=rs, max_ratio=rm, strength=alpha,
+                        pin_start=pin_start, pin_end=pin_end,
+                        jitter_damp=j_damp, protected_mask=prot,
+                    )
+                    any_fk_shift = False
+                    for idx in range(len(frames)):
+                        if modes_list[idx] != "FK" or prot[idx]:
+                            continue
+                        shift = (Vector(fk_soft_ends[idx]) - Vector(sample["ankle_tracks"][side][idx])).length
+                        if shift > 1e-6:
+                            fk_need_mask[idx] = active_mask[idx] = True
+                            any_fk_shift = True
+                            max_effector_shift_m = max(max_effector_shift_m, shift)
+                    if any_fk_shift:
+                        fk_soft_ankles_by_side[side] = fk_soft_ends
+                if need_pelvis_fk_follow:
+                    for idx in range(len(frames)):
+                        if pelvis_active_mask[idx] and modes_list[idx] == "FK" and not prot[idx]:
+                            fk_need_mask[idx] = True
+                if any(fk_need_mask):
+                    fk_frame_masks[side] = fk_need_mask
+                    fk_legs_active.append(leg)
+
+        if fk_legs_active:
+            combined_fk_mask = [any(fk_frame_masks[lg["side"]][i] for lg in fk_legs_active) for i in range(len(frames))]
+            fk_writes = (deltas, fk_soft_ankles_by_side if fk_soft_ankles_by_side else None, combined_fk_mask)
+        frames_adjusted = sum(1 for on in active_mask if on)
 
         # Resolve sparse / current-frame key targets BEFORE mutating or creating Actions/layers.
         key_times_union = None
@@ -445,34 +725,55 @@ def soften_leg_knee_pop(
             elif mute_token is not None:
                 aol.restore_layer_state(orig_action, mute_token)
         else:
+            # Post-sample writability guard on the ACTUAL bones/paths before creating any Action or mutating curves.
+            _preflight_actual_writes(
+                armature, rig_info,
+                write_pelvis=(pelvis_locs is not None and bool(pelvis_ctrl)),
+                effectors_to_write=effectors_to_write,
+                fk_legs_active=fk_legs_active,
+                staged_context=staged_context, target_ref=target_ref,
+                output_mode=o_mode, layer_name=target_layer,
+            )
             action, created_action = _ensure_action_and_safe_slot(armature, live_name, staged_context=staged_context)
             slot = getattr(armature.animation_data, "action_slot", None)
             preserve_const = pin_start or pin_end or (f0 > int(scene.frame_start)) or (f1 < int(scene.frame_end))
+            fk_eligible_by_bone = {}
+            for lg in fk_legs_active:
+                lg_elig = [m == "FK" for m in sample["frame_modes"][lg["side"]]]
+                for bn in _fk_chain_bones(lg):
+                    fk_eligible_by_bone[bn] = lg_elig
 
             if o_mode == "OFFSET_LAYER":
                 offset_entries = []
                 if pelvis_locs is not None and pelvis_ctrl:
                     p_entries, p_ranges = aw.build_pelvis_offset_entries(
-                        armature, pelvis_ctrl, frames, deltas, sample["pelvis_rows"], active_mask,
+                        armature, pelvis_ctrl, frames, deltas, sample["pelvis_rows"], pelvis_active_mask,
                         key_times=key_times_union,
                     )
                     offset_entries.extend(p_entries)
                     adjusted_ranges.extend(p_ranges)
                 for side, (eff_name, _locs, leg_mask) in effectors_to_write.items():
                     e_entries, e_ranges = aw.build_effector_offset_entries(
-                        armature, eff_name, frames, soft_ankles_by_side[side], sample["target_ankle_tracks"][side],
+                        armature, eff_name, frames, ik_soft_ankles_by_side[side], sample["target_ankle_tracks"][side],
                         sample["eff_rows"][side], leg_mask, key_times=key_times_union,
                     )
                     offset_entries.extend(e_entries)
                     adjusted_ranges.extend(e_ranges)
                 if fk_writes is not None:
-                    fk_legs = [leg for leg in (selected_legs if mode == "SOFT_IK_EFFECTOR" else all_legs) if leg["mode"] == "FK"]
-                    fk_targets, fk_spans = _collect_fk_leg_targets(armature, frames, sample, fk_legs, fk_writes, pelvis_ctrl, stance_by_side)
+                    fk_targets, fk_spans_by_bone = _collect_fk_leg_targets(
+                        armature, frames, sample, fk_legs_active, fk_writes, pelvis_ctrl, stance_by_side,
+                        fk_frame_masks=fk_frame_masks, jitter_damp=j_damp, protected_by_side=protected_by_side,
+                    )
                     offset_entries.extend(aw.build_fk_offset_entries(
-                        armature, frames, fk_targets, sample["fk_base_locals"], fk_spans, key_times=key_times_union,
+                        armature, frames, fk_targets, sample["fk_base_locals"], fk_spans_by_bone,
+                        key_times=key_times_union, fk_eligible_by_bone=fk_eligible_by_bone,
                     ))
                     if not adjusted_ranges:
-                        adjusted_ranges = [[frames[s], frames[e]] for s, e in fk_spans]
+                        for b_spans in fk_spans_by_bone.values():
+                            for s, e in b_spans:
+                                rng = [frames[s], frames[e]]
+                                if rng not in adjusted_ranges:
+                                    adjusted_ranges.append(rng)
 
                 clr = None if k_mode == "CURRENT_FRAME" else (f0, f1)
                 anchor_f = target_cur_frame if k_mode == "CURRENT_FRAME" else f0
@@ -497,7 +798,7 @@ def soften_leg_knee_pop(
                 bag = anim_channels.absolute_channelbag(armature, ensure=True)
                 if k_mode == "DENSE":
                     if pelvis_locs is not None and pelvis_ctrl:
-                        spans = _active_spans(active_mask, pad=1)
+                        spans = _active_spans(pelvis_active_mask, pad=1)
                         adjusted_ranges = [[frames[s], frames[e]] for s, e in spans]
                         dp = armature.pose.bones[pelvis_ctrl].path_from_id("location")
                         p_w0, p_inv0 = sample["pelvis_rows"][0]
@@ -517,10 +818,10 @@ def soften_leg_knee_pop(
                             _write_channel_spans(bag, eff_name, dp, axis, series, float(static_eff[axis]), preserve_exterior_constant=preserve_const, journal=journal)
 
                     if fk_writes is not None:
-                        fk_legs = [leg for leg in (selected_legs if mode == "SOFT_IK_EFFECTOR" else all_legs) if leg["mode"] == "FK"]
                         fk_ranges = _write_fk_leg_spans(
-                            armature, bag, frames, sample, fk_legs, fk_writes, pelvis_ctrl, stance_by_side,
+                            armature, bag, frames, sample, fk_legs_active, fk_writes, pelvis_ctrl, stance_by_side,
                             preserve_const=preserve_const, journal=journal,
+                            fk_frame_masks=fk_frame_masks, jitter_damp=j_damp, protected_by_side=protected_by_side,
                         )
                         if not adjusted_ranges:
                             adjusted_ranges = fk_ranges
@@ -548,8 +849,10 @@ def soften_leg_knee_pop(
                                 pairs = [(t, om.lerp_series_at_time(frames, ser, t)) for t in b_times]
                                 aw.write_sparse_base_channel(bag, eff_name, dp, axis, pairs, journal=journal)
                     if fk_writes is not None:
-                        fk_legs = [leg for leg in (selected_legs if mode == "SOFT_IK_EFFECTOR" else all_legs) if leg["mode"] == "FK"]
-                        fk_targets, _fk_spans = _collect_fk_leg_targets(armature, frames, sample, fk_legs, fk_writes, pelvis_ctrl, stance_by_side)
+                        fk_targets, _fk_spans = _collect_fk_leg_targets(
+                            armature, frames, sample, fk_legs_active, fk_writes, pelvis_ctrl, stance_by_side,
+                            fk_frame_masks=fk_frame_masks, jitter_damp=j_damp, protected_by_side=protected_by_side,
+                        )
                         for bn, tmap in fk_targets.items():
                             pb_fk = armature.pose.bones[bn]
                             rkey = tmap.get("rot_path")
@@ -559,6 +862,13 @@ def soften_leg_knee_pop(
                             if dp_l:
                                 fk_paths.add(dp_l)
                             b_times = [float(target_cur_frame)] if k_mode == "CURRENT_FRAME" else aw.collect_key_times(armature, slot, fk_paths, f0, f1)
+                            elig = fk_eligible_by_bone.get(bn)
+                            if elig is not None:
+                                b_times = [
+                                    t for t in b_times
+                                    if 0 <= int(round(float(t) - float(frames[0]))) < len(elig)
+                                    and elig[int(round(float(t) - float(frames[0])))]
+                                ]
                             if not b_times:
                                 continue
                             adjusted_ranges.append([int(round(b_times[0])), int(round(b_times[-1]))])
@@ -629,7 +939,7 @@ def soften_leg_knee_pop(
         elif any(w in warnings for w in (
             "PELVIS_DROP_CAPPED", "RESIDUAL_HYPEREXTENSION", "POP_REGRESSION",
             "INFEASIBLE_STANCE", "SPARSE_RESIDUAL_POPS", "SPARSE_INBETWEEN_DRIFT",
-            "ONE_FRAME_SPIKE", "PLANTED_FOOT_DRIFT",
+            "ONE_FRAME_SPIKE", "PLANTED_FOOT_DRIFT", "LIVE_SOFT_IK_MISMATCH",
         )):
             verdict = "PARTIAL"
         else:
@@ -638,8 +948,11 @@ def soften_leg_knee_pop(
         return {
             "operation": "APPLY", "verdict": verdict, "warnings": warnings,
             "layer_cleared": bool(layer_cleared),
-            "rig_mode": rig_mode, "solve_mode": mode, "contact_mode": c_mode,
+            "rig_mode": rig_mode, "limb_scope": l_scope, "solve_mode": mode, "contact_mode": c_mode,
             "output_mode": o_mode, "key_mode": k_mode, "layer_name": target_layer if o_mode == "OFFSET_LAYER" else "",
+            "jitter_damp": round(j_damp, 4),
+            "switch_spans": switch_spans,
+            "live_soft_ik_active": bool(live_soft_active),
             "base_anchors_added": int(base_anchors_added),
             "suggested_key_frames": suggested_key_frames[:leg_math.MAX_DIAGNOSTIC_FRAMES],
             "legs": legs_scope, "pelvis_bone": pelvis_ctrl or "", "legs_resolved": _legs_resolved_summary(rig_info),

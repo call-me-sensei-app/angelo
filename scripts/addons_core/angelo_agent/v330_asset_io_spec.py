@@ -15,11 +15,12 @@ from .v330_asset_io_scan import (  # noqa: F401
     scan_asset_file,
 )
 
-ASSET_EXPORT_FORMATS = ("GLTF", "FBX", "OBJ", "STL")
-ASSET_IMPORT_FORMATS = ("GLTF", "FBX", "OBJ", "STL", "PMX")
+ASSET_EXPORT_FORMATS = ("GLTF", "FBX", "OBJ", "STL", "VRM", "VRM0", "VRMA")
+ASSET_IMPORT_FORMATS = ("GLTF", "FBX", "OBJ", "STL", "PMX", "VRM", "VRMA")
 ASSET_IO_FORMATS = ASSET_IMPORT_FORMATS
 EXT_TO_FORMAT = {
     ".gltf": "GLTF", ".glb": "GLTF", ".fbx": "FBX", ".obj": "OBJ", ".stl": "STL", ".pmx": "PMX",
+    ".vrm": "VRM", ".vrma": "VRMA",
 }
 GLTF_EXPORT_MATERIALS = ("EXPORT", "PLACEHOLDER", "VIEWPORT", "NONE")
 
@@ -68,11 +69,11 @@ V330_ASSET_IO_MUTATIONS = {
 V330_ASSET_IO_GEOMETRY_KEEPS = frozenset({"asset_import", "asset_export"})
 V330_ASSET_IO_NOTES = {
     "asset_import": (
-        "Workspace-sandboxed GLTF/GLB/FBX/OBJ/STL/PMX import with referenced-URI confinement, symlink rejection, "
+        "Workspace-sandboxed GLTF/GLB/FBX/OBJ/STL/PMX/VRM/VRMA import with referenced-URI confinement, symlink rejection, "
         "object/vertex caps, optional name_prefix/offset version placement, canonical collection membership, and driver stripping."
     ),
     "asset_export": (
-        "Workspace-sandboxed GLTF/GLB/FBX/OBJ/STL export deferred cleanly to post-verify commit publication "
+        "Workspace-sandboxed GLTF/GLB/FBX/OBJ/STL/VRM/VRM0/VRMA export deferred cleanly to post-verify commit publication "
         "(zero disk writes during staging/preview) with atomic temp-dir staging, rollback, and scope validation."
     ),
 }
@@ -87,8 +88,12 @@ def infer_asset_format(path, explicit_format=None, *, allowed_formats=None):
         fmt = str(explicit_format).strip().upper()
         if fmt not in allowed:
             raise RefusalError(f"Unsupported asset format {explicit_format!r}; expected {allowed}", code="VALIDATION")
+        if fmt == "VRM0" and suffix == ".vrm":
+            return fmt
         if ext_fmt is None or ext_fmt not in allowed:
             allowed_exts = sorted(k for k, v in EXT_TO_FORMAT.items() if v == fmt)
+            if fmt == "VRM0":
+                allowed_exts = [".vrm"]
             raise RefusalError(f"Asset path extension {suffix!r} is unsupported for format {fmt}; expected {allowed_exts}", code="VALIDATION")
         if ext_fmt != fmt:
             raise RefusalError(f"Asset path extension {suffix!r} ({ext_fmt}) does not match format {fmt}", code="VALIDATION")

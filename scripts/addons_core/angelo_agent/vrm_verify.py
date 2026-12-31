@@ -287,9 +287,19 @@ def _verify_vrm1(exts, used, nodes, meshes, images, textures, materials, parent_
             joints = sp.get("joints") or []
             if len(joints) < 2:
                 issues.append(_issue("vrm1_spring_short", "error", f"springs[{si}] must have at least 2 joints."))
+            prev_ni = None
             for ji, j in enumerate(joints):
-                if not (isinstance(j.get("node"), int) and 0 <= j["node"] < len(nodes)):
+                ni = j.get("node")
+                if not (isinstance(ni, int) and 0 <= ni < len(nodes)):
                     issues.append(_issue("vrm1_spring_joint_oob", "error", f"springs[{si}].joints[{ji}] node out of range."))
+                    prev_ni = None
+                    continue
+                if prev_ni is not None and not _is_ancestor_node(prev_ni, ni, parent_map):
+                    issues.append(_issue(
+                        "vrm1_spring_joint_ancestry", "error",
+                        f"springs[{si}].joints[{ji}] (node {ni}) is not a descendant of joint {ji - 1} (node {prev_ni}).",
+                    ))
+                prev_ni = ni
             for gi in sp.get("colliderGroups") or ():
                 if not (isinstance(gi, int) and 0 <= gi < len(cgs)):
                     issues.append(_issue("vrm1_spring_cg_oob", "error", f"springs[{si}] colliderGroup {gi} out of range."))
@@ -426,7 +436,7 @@ def verify_vrma_file(path, *, forbidden_paths=()):
         return {"verified": False, "verdict": "errors", "bytes": len(raw),
                 "issues": [_issue("vrma_glb_parse", "error", str(exc))], "stats": {}}
     issues = _check_common_glb(doc, bin_data, raw, forbidden_paths=forbidden_paths)
-    stats = verify_vrma_doc(doc, issues)
+    stats = verify_vrma_doc(doc, issues, bin_data=bin_data)
     errors = sum(1 for i in issues if i["severity"] == "error")
     warns = sum(1 for i in issues if i["severity"] == "warn")
     return {

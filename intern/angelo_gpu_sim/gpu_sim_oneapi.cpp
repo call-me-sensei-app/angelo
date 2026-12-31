@@ -12,7 +12,10 @@
 #include <sycl/sycl.hpp>
 
 #include "angelo_gpu_sim_api.h"
+#include "angelo_apic_fluid_api.h"
 #include "gpu_sim_internal.h"
+#include "gpu_sim_apic_fluid_internal.h"
+#include "gpu_sim_airflow_internal.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1367,6 +1370,785 @@ static int32_t oneapi_pbr_dirty_tiles(const AngeloPbrDirtyTilesDesc *d,
   }
 }
 
+static int32_t oneapi_snow_tracks(const AngeloSnowTracksDesc *d,
+                                  const int32_t *dirty_tiles,
+                                  const AngeloSnowStamp *stamps,
+                                  const float *base_height,
+                                  float *inout_state_rgba)
+{
+  if (!d || !inout_state_rgba || d->res < 16 || d->res > 4096) return -1;
+  auto &st = get_oneapi();
+  if (!st.ready || !st.q) return -30;
+  std::lock_guard<std::mutex> lk(st.mtx);
+  try {
+    const int32_t res = d->res;
+    const int32_t ts = std::max(8, std::min(128, d->tile_size > 0 ? d->tile_size : 32));
+    const int32_t grid_tiles = (res + ts - 1) / ts;
+    std::vector<int32_t> valid_dt;
+    if (dirty_tiles && d->num_dirty_tiles > 0) {
+      std::vector<uint8_t> seen(size_t(grid_tiles) * size_t(grid_tiles), 0u);
+      for (int32_t i = 0; i < d->num_dirty_tiles; ++i) {
+        int32_t tx = dirty_tiles[i * 2 + 0], ty = dirty_tiles[i * 2 + 1];
+        if (tx < 0 || ty < 0 || tx >= grid_tiles || ty >= grid_tiles) continue;
+        size_t k = size_t(ty) * size_t(grid_tiles) + size_t(tx);
+        if (!seen[k]) { seen[k] = 1u; valid_dt.push_back(tx); valid_dt.push_back(ty); }
+      }
+    } else {
+      for (int32_t ty = 0; ty < grid_tiles; ++ty)
+        for (int32_t tx = 0; tx < grid_tiles; ++tx) { valid_dt.push_back(tx); valid_dt.push_back(ty); }
+    }
+    const int32_t n_tiles = int32_t(valid_dt.size() / 2u);
+    if (n_tiles < 1) return ANGELO_GPUSIM_BACKEND_ONEAPI;
+    if (d->num_stamps > 256) return -2;
+    const int32_t n_stamps = (stamps && d->num_stamps > 0) ? d->num_stamps : 0;
+    const size_t n_px = size_t(res) * size_t(res);
+    const size_t st_b = n_px * 4u * sizeof(float), dt_b = size_t(n_tiles) * 2u * sizeof(int32_t);
+    ScopedUsm<int32_t> b_dt(st, size_t(n_tiles) * 2u);
+    ScopedUsm<AngeloSnowStamp> b_sp(st, std::max<size_t>(1u, size_t(n_stamps)));
+    ScopedUsm<float> b_a(st, n_px * 4u), b_b(st, n_px * 4u);
+    ScopedUsm<float> b_bh(st, base_height ? n_px : 4u);
+    if (!b_dt.ptr || !b_sp.ptr || !b_a.ptr || !b_b.ptr || !b_bh.ptr) return -31;
+    st.q->memcpy(b_dt.ptr, valid_dt.data(), dt_b);
+    if (n_stamps > 0) st.q->memcpy(b_sp.ptr, stamps, size_t(n_stamps) * sizeof(AngeloSnowStamp));
+    if (base_height) st.q->memcpy(b_bh.ptr, base_height, n_px * sizeof(float));
+    st.q->memcpy(b_a.ptr, inout_state_rgba, st_b);
+    st.q->memcpy(b_b.ptr, inout_state_rgba, st_b);
+    st.q->wait_and_throw();
+
+    const int32_t *dt_d = b_dt.ptr;
+    const AngeloSnowStamp *sp_d = b_sp.ptr;
+    const float *bh_d = base_height ? b_bh.ptr : nullptr;
+    float *cur = b_a.ptr, *nxt = b_b.ptr;
+    const float cx = d->area_center_xy[0], cy = d->area_center_xy[1], area = std::max(0.1f, d->area_size_m);
+    const float wet_amb = std::max(0.0f, std::min(1.0f, d->snow_wetness));
+    const float repose = std::max(0.4f, std::min(2.5f, d->repose_scale > 0.0f ? d->repose_scale : 1.0f));
+    const float refill = std::max(0.0f, std::min(1.0f, d->refill_amount));
+    const int32_t slump_steps = std::max(0, std::min(8, d->slump_steps));
+    float wx = d->wind_xy[0], wy = d->wind_xy[1], wl = std::sqrt(wx * wx + wy * wy);
+    if (wl < 1e-5f) { wx = 0.93f; wy = 0.37f; wl = 1.0f; }
+    wx /= wl; wy /= wl;
+
+    auto ss = [](float a, float b, float x) {
+      float t = sycl::clamp((x - a) / (b - a), 0.0f, 1.0f);
+      return t * t * (3.0f - 2.0f * t);
+    };
+    auto hash2 = [](int32_t x, int32_t y) {
+      uint32_t h = uint32_t(x) * 374761393u + uint32_t(y) * 668265263u;
+      h = (h ^ (h >> 13u)) * 1274126177u;
+      return float((h ^ (h >> 16u)) & 0x00FFFFFFu) / 16777216.0f;
+    };
+    auto wave = [=](float px, float py) {
+      int32_t ix = int32_t(sycl::floor(px)), iy = int32_t(sycl::floor(py));
+      float fx = px - float(ix), fy = py - float(iy);
+      float ux = fx * fx * (3.0f - 2.0f * fx), uy = fy * fy * (3.0f - 2.0f * fy);
+      float a = hash2(ix, iy), b = hash2(ix + 1, iy), c = hash2(ix, iy + 1), d0 = hash2(ix + 1, iy + 1);
+      return ((a + (b - a) * ux) + ((c + (d0 - c) * ux) - (a + (b - a) * ux)) * uy) * 2.0f - 1.0f;
+    };
+    auto layered = [=](float px, float py, int32_t oct) {
+      float sum = 0.0f, amp = 0.5f, freq = 1.0f;
+      for (int32_t i = 0; i < oct; ++i) {
+        sum += amp * wave(px * freq + 17.3f * float(i), py * freq + 31.7f * float(i));
+        freq *= 2.03f; amp *= 0.5f;
+      }
+      return sum;
+    };
+
+    sycl::range<3> rng(static_cast<size_t>(n_tiles), static_cast<size_t>(ts), static_cast<size_t>(ts));
+    if (n_stamps > 0) {
+      st.q->parallel_for(rng, [=](sycl::id<3> id) {
+        int32_t ti = int32_t(id[0]), ly = int32_t(id[1]), lx = int32_t(id[2]);
+        int32_t x = dt_d[ti * 2 + 0] * ts + lx, y = dt_d[ti * 2 + 1] * ts + ly;
+        if (x < 0 || y < 0 || x >= res || y >= res) return;
+        size_t idx = size_t(y) * size_t(res) + size_t(x);
+        float px = ((float(x) + 0.5f) / float(res) - 0.5f) * area + cx;
+        float py = ((float(y) + 0.5f) / float(res) - 0.5f) * area + cy;
+        float base = bh_d ? bh_d[idx] : 0.0f;
+        float height = base + cur[idx * 4 + 0], comp = cur[idx * 4 + 1], loose = cur[idx * 4 + 2], wet = cur[idx * 4 + 3];
+        float rough = 0.30f + 1.15f * ss(-0.5f, 0.6f, layered(px * 3.6f, py * 3.6f, 3)) + 0.30f * layered(px * 11.0f, py * 11.0f, 3);
+        for (int32_t si = 0; si < n_stamps; ++si) {
+          AngeloSnowStamp S = sp_d[si];
+          float radius = S.radius, pres = sycl::clamp(S.pressure > 0.0f ? S.pressure : 1.0f, 0.1f, 4.0f);
+          if (radius < 0.0f) {
+            float cs = sycl::cos(S.yaw_rad), sn = sycl::sin(S.yaw_rad);
+            float dx = px - S.start_xyz[0], dy = py - S.start_xyz[1];
+            float qx = cs * dx + sn * dy, qy = -sn * dx + cs * dy;
+            if (radius < -1.5f) qx = -qx;
+            float tx = qx - 0.006f * (1.0f - qy * 6.0f), ty = sycl::max(0.0f, sycl::fabs(qy - 0.062f) - 0.045f);
+            float sole = sycl::min(sycl::min(sycl::sqrt(tx * tx + ty * ty) - 0.048f,
+                                             sycl::sqrt(qx * qx + sycl::max(0.0f, sycl::fabs(qy + 0.098f) - 0.018f) *
+                                                                  sycl::max(0.0f, sycl::fabs(qy + 0.098f) - 0.018f)) - 0.036f),
+                                   sycl::max(sycl::fabs(qx) - 0.027f, sycl::fabs(qy + 0.03f) - 0.06f));
+            float edge = sole + 0.006f * wave(px * 13.0f, py * 13.0f) + 0.0012f * wave(px * 41.0f, py * 41.0f);
+            float ahead = ss(0.0f, 0.16f, qy);
+            float tread = 0.006f * ss(0.0f, 0.5f, sycl::sin(qy * 260.0f + 2.2f * sycl::fabs(qx) * 60.0f)) * ss(0.0f, -0.010f, edge);
+            float floor1 = S.start_xyz[2] + tread + 0.05f * qy - 0.015f * (pres - 1.0f);
+            if (edge < 0.0f && height > floor1) {
+              float sink = height - floor1;
+              comp = sycl::max(comp, ss(0.0f, 0.05f, sink) * sycl::clamp(pres, 0.5f, 1.5f));
+              height = height + (floor1 - height) * ss(0.0f, -0.016f, edge);
+              wet = sycl::max(wet, sycl::clamp(wet_amb + 0.25f * sink * 10.0f, 0.0f, 1.0f));
+            } else if (edge < 0.13f && edge > 0.0f) {
+              float outward = edge / (0.026f + 0.022f * ahead);
+              float ragged = (0.25f + 0.55f * sycl::min(1.7f, rough * rough) + 0.7f * sycl::max(0.0f, layered(px * 34.0f, py * 34.0f, 2))) *
+                             ss(0.13f, 0.035f, edge + 0.03f * layered(px * 9.0f, py * 9.0f, 2));
+              height += (0.007f + 0.009f * ahead) * outward * sycl::exp(1.0f - outward) * ragged * pres;
+              loose = sycl::min(1.0f, loose + 0.60f * sycl::exp(-outward * 0.7f) * ragged);
+            }
+            continue;
+          }
+          float sx = S.end_xyz[0] - S.start_xyz[0], sy = S.end_xyz[1] - S.start_xyz[1], wl2 = sx * sx + sy * sy;
+          float along = sycl::clamp(((px - S.start_xyz[0]) * sx + (py - S.start_xyz[1]) * sy) / sycl::max(wl2, 1e-9f), 0.0f, 1.0f);
+          float mx = S.start_xyz[0] + sx * along, my = S.start_xyz[1] + sy * along, mz = S.start_xyz[2] + (S.end_xyz[2] - S.start_xyz[2]) * along;
+          float dist = sycl::sqrt((px - mx) * (px - mx) + (py - my) * (py - my));
+          dist += 0.06f * layered(px * 3.1f, py * 3.1f, 3) * ss(0.45f, 0.95f, dist / sycl::max(radius, 1e-4f));
+          float moved = sycl::sqrt(wl2), dropped = sycl::max(0.0f, S.start_xyz[2] - S.end_xyz[2]);
+          float deep = sycl::max(0.0f, base - (S.end_xyz[2] - radius)) * pres, rd = sycl::max(0.0f, radius - deep);
+          float mouth = sycl::sqrt(sycl::max(1e-6f, radius * radius - rd * rd));
+          if (dist < radius) {
+            float under = mz - sycl::sqrt(sycl::max(0.0f, radius * radius - dist * dist));
+            if (height > under) {
+              float sink = height - under;
+              comp = sycl::max(comp, 0.35f * ss(0.0f, 0.06f, sink) * pres);
+              loose *= 0.82f; height = under;
+              wet = sycl::max(wet, sycl::clamp(wet_amb + 0.18f * sink * 10.0f, 0.0f, 1.0f));
+            }
+          }
+          float outward = (dist - mouth * 0.96f) / (0.012f + mouth * 0.54f);
+          if (outward > 0.0f && outward < 6.0f && deep > 0.002f) {
+            float pile = outward * sycl::exp(1.0f - outward) * sycl::max(0.0f, rough);
+            float share = deep * moved / (2.0f * mouth) * 0.17f + dropped * 0.26f;
+            height += pile * share;
+            loose = sycl::min(1.0f, loose + pile * share * 40.0f);
+          }
+        }
+        cur[idx * 4 + 0] = height - base;
+        cur[idx * 4 + 1] = sycl::clamp(comp, 0.0f, 1.0f);
+        cur[idx * 4 + 2] = sycl::clamp(loose, 0.0f, 1.0f);
+        cur[idx * 4 + 3] = sycl::clamp(wet, 0.0f, 1.0f);
+      });
+      st.q->wait_and_throw();
+      if (slump_steps > 0 || refill > 1e-6f) { st.q->memcpy(nxt, cur, st_b); st.q->wait_and_throw(); }
+    }
+    for (int32_t s = 0; s < slump_steps; ++s) {
+      const float *in_s = cur; float *out_s = nxt;
+      st.q->parallel_for(rng, [=](sycl::id<3> id) {
+        int32_t ti = int32_t(id[0]), ly = int32_t(id[1]), lx = int32_t(id[2]);
+        int32_t x = dt_d[ti * 2 + 0] * ts + lx, y = dt_d[ti * 2 + 1] * ts + ly;
+        if (x < 0 || y < 0 || x >= res || y >= res) return;
+        size_t idx = size_t(y) * size_t(res) + size_t(x);
+        float cell = area / float(res);
+        float px = ((float(x) + 0.5f) / float(res) - 0.5f) * area + cx;
+        float py = ((float(y) + 0.5f) / float(res) - 0.5f) * area + cy;
+        float h_here = (bh_d ? bh_d[idx] : 0.0f) + in_s[idx * 4 + 0], c_here = in_s[idx * 4 + 1], l_here = in_s[idx * 4 + 2];
+        const int32_t dx[8] = {1, -1, 0, 0, 1, -1, 1, -1}, dy[8] = {0, 0, 1, -1, 1, -1, -1, 1};
+        const float ds[8] = {1.0f, 1.0f, 1.0f, 1.0f, 1.41421356f, 1.41421356f, 1.41421356f, 1.41421356f};
+        float gained = 0.0f;
+        for (int32_t k = 0; k < 8; ++k) {
+          int32_t nx = sycl::clamp(x + dx[k], 0, res - 1), ny = sycl::clamp(y + dy[k], 0, res - 1);
+          size_t nidx = size_t(ny) * size_t(res) + size_t(nx);
+          float drop = ((bh_d ? bh_d[nidx] : 0.0f) + in_s[nidx * 4 + 0]) - h_here;
+          float firm = sycl::max(c_here, in_s[nidx * 4 + 1]);
+          float loose = ss(0.15f, 0.7f, sycl::max(l_here, in_s[nidx * 4 + 2])) * (1.0f - firm);
+          float holds = 0.8f + 0.55f * ss(-0.4f, 0.4f, layered((px + float(dx[k]) * cell * 0.5f) * 3.5f + 9.0f,
+                                                               (py + float(dy[k]) * cell * 0.5f) * 3.5f + 9.0f, 3));
+          float lim = ((holds + 2.2f * firm * firm) * (1.0f - loose) + 0.72f * loose) * repose * cell * ds[k];
+          float slides = sycl::max(0.0f, sycl::fabs(drop) - lim) * 0.12f;
+          gained += (drop >= 0.0f ? slides : -slides);
+        }
+        out_s[idx * 4 + 0] = in_s[idx * 4 + 0] + gained;
+        out_s[idx * 4 + 1] = c_here;
+        out_s[idx * 4 + 2] = sycl::clamp(l_here + sycl::fabs(gained) * 90.0f, 0.0f, 1.0f);
+        out_s[idx * 4 + 3] = in_s[idx * 4 + 3];
+      });
+      st.q->wait_and_throw();
+      std::swap(cur, nxt);
+    }
+    if (refill > 1e-6f) {
+      const float *in_s = cur; float *out_s = nxt;
+      st.q->parallel_for(rng, [=](sycl::id<3> id) {
+        int32_t ti = int32_t(id[0]), ly = int32_t(id[1]), lx = int32_t(id[2]);
+        int32_t x = dt_d[ti * 2 + 0] * ts + lx, y = dt_d[ti * 2 + 1] * ts + ly;
+        if (x < 0 || y < 0 || x >= res || y >= res) return;
+        size_t idx = size_t(y) * size_t(res) + size_t(x);
+        float cell = area / float(res);
+        float px = ((float(x) + 0.5f) / float(res) - 0.5f) * area + cx;
+        float py = ((float(y) + 0.5f) / float(res) - 0.5f) * area + cy;
+        float tr = in_s[idx * 4 + 0], tg = in_s[idx * 4 + 1], tb = in_s[idx * 4 + 2], ta = in_s[idx * 4 + 3];
+        float around = 0.0f;
+        for (int32_t k = 0; k < 8; ++k) {
+          float a = float(k) * 0.78539816f;
+          int32_t nx = sycl::clamp(int32_t(sycl::rint(float(x) + sycl::cos(a) * 3.0f)), 0, res - 1);
+          int32_t ny = sycl::clamp(int32_t(sycl::rint(float(y) + sycl::sin(a) * 3.0f)), 0, res - 1);
+          around += in_s[(size_t(ny) * size_t(res) + size_t(nx)) * 4 + 0] * 0.125f;
+        }
+        float shelter = 0.0f;
+        for (int32_t s = 1; s <= 5; ++s) {
+          float dp = (float(s) * 0.035f) / cell;
+          int32_t nx = sycl::clamp(int32_t(sycl::rint(float(x) - wx * dp)), 0, res - 1);
+          int32_t ny = sycl::clamp(int32_t(sycl::rint(float(y) - wy * dp)), 0, res - 1);
+          shelter = sycl::max(shelter, in_s[(size_t(ny) * size_t(res) + size_t(nx)) * 4 + 0] - tr);
+        }
+        float fill = refill * (0.35f + 5.0f * ss(0.0f, 0.09f, shelter)) * (1.0f + 0.6f * wave(px * 5.0f, py * 5.0f));
+        tr = tr + (around - tr) * sycl::min(0.6f, refill * 2.4f);
+        tr += (tr < 0.0f) ? sycl::min(-tr, fill * 0.085f) : -sycl::min(tr, refill * tr * 0.55f);
+        out_s[idx * 4 + 0] = tr;
+        out_s[idx * 4 + 1] = sycl::max(0.0f, tg - refill * 1.4f);
+        out_s[idx * 4 + 2] = sycl::max(0.0f, tb - refill * 1.5f);
+        out_s[idx * 4 + 3] = sycl::max(wet_amb, ta - refill * 0.8f);
+      });
+      st.q->wait_and_throw();
+      std::swap(cur, nxt);
+    }
+    st.q->memcpy(inout_state_rgba, cur, st_b);
+    st.q->wait_and_throw();
+    return ANGELO_GPUSIM_BACKEND_ONEAPI;
+  }
+  catch (...) {
+    return -32;
+  }
+}
+
+/* ── Intel oneAPI / SYCL 2020 Coupled Airflow Backend (v3 parity with CPU/Metal/CUDA/HIP) ── */
+
+struct OneApiAirParams {
+  int32_t nx, ny, nz;
+  int32_t use_bfecc;
+  int32_t color;
+  int32_t axis;
+  float dt, dx, inv_dx, inv_2dx, rho, vorticity, visc_alpha, omega;
+  float amb_x, amb_y, amb_z;
+  int32_t project_only;
+};
+
+static inline float sycl_air_clamp(float v, float lo, float hi)
+{
+  if (!sycl::isfinite(v)) return lo;
+  return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static inline float sycl_air_sample(const float *f, int nx, int ny, int nz,
+                                    float gx, float gy, float gz)
+{
+  gx = sycl_air_clamp(gx, 0.0f, float(nx - 1) - 1e-4f);
+  gy = sycl_air_clamp(gy, 0.0f, float(ny - 1) - 1e-4f);
+  gz = sycl_air_clamp(gz, 0.0f, float(nz - 1) - 1e-4f);
+  int i0 = int(gx), j0 = int(gy), k0 = int(gz);
+  int i1 = (i0 + 1 < nx) ? (i0 + 1) : (nx - 1);
+  int j1 = (j0 + 1 < ny) ? (j0 + 1) : (ny - 1);
+  int k1 = (k0 + 1 < nz) ? (k0 + 1) : (nz - 1);
+  float tx = gx - float(i0), ty = gy - float(j0), tz = gz - float(k0);
+  int sy = nx, sz = nx * ny;
+  float c000 = f[k0 * sz + j0 * sy + i0], c100 = f[k0 * sz + j0 * sy + i1];
+  float c010 = f[k0 * sz + j1 * sy + i0], c110 = f[k0 * sz + j1 * sy + i1];
+  float c001 = f[k1 * sz + j0 * sy + i0], c101 = f[k1 * sz + j0 * sy + i1];
+  float c011 = f[k1 * sz + j1 * sy + i0], c111 = f[k1 * sz + j1 * sy + i1];
+  float c00 = c000 + (c100 - c000) * tx, c10 = c010 + (c110 - c010) * tx;
+  float c01 = c001 + (c101 - c001) * tx, c11 = c011 + (c111 - c011) * tx;
+  return (c00 + (c10 - c00) * ty) * (1.0f - tz) + (c01 + (c11 - c01) * ty) * tz;
+}
+
+static inline void sycl_air_minmax(const float *f, int nx, int ny, int nz,
+                                   float gx, float gy, float gz, float &lo, float &hi)
+{
+  gx = sycl_air_clamp(gx, 0.0f, float(nx - 1) - 1e-4f);
+  gy = sycl_air_clamp(gy, 0.0f, float(ny - 1) - 1e-4f);
+  gz = sycl_air_clamp(gz, 0.0f, float(nz - 1) - 1e-4f);
+  int i0 = int(gx), j0 = int(gy), k0 = int(gz);
+  int i1 = (i0 + 1 < nx) ? (i0 + 1) : (nx - 1);
+  int j1 = (j0 + 1 < ny) ? (j0 + 1) : (ny - 1);
+  int k1 = (k0 + 1 < nz) ? (k0 + 1) : (nz - 1);
+  int sy = nx, sz = nx * ny;
+  float v0 = f[k0 * sz + j0 * sy + i0], v1 = f[k0 * sz + j0 * sy + i1];
+  float v2 = f[k0 * sz + j1 * sy + i0], v3 = f[k0 * sz + j1 * sy + i1];
+  float v4 = f[k1 * sz + j0 * sy + i0], v5 = f[k1 * sz + j0 * sy + i1];
+  float v6 = f[k1 * sz + j1 * sy + i0], v7 = f[k1 * sz + j1 * sy + i1];
+  lo = sycl::fmin(sycl::fmin(sycl::fmin(v0, v1), sycl::fmin(v2, v3)),
+                  sycl::fmin(sycl::fmin(v4, v5), sycl::fmin(v6, v7)));
+  hi = sycl::fmax(sycl::fmax(sycl::fmax(v0, v1), sycl::fmax(v2, v3)),
+                  sycl::fmax(sycl::fmax(v4, v5), sycl::fmax(v6, v7)));
+}
+
+static inline bool sycl_face_solid(const uint8_t *solid, int nx, int ny, int nz,
+                                   int i, int j, int k, int axis)
+{
+  (void)nz;
+  int sy = nx, sz = nx * ny;
+  int idx = k * sz + j * sy + i;
+  if (solid[idx]) return true;
+  if (axis == 0 && i > 0 && solid[idx - 1]) return true;
+  if (axis == 1 && j > 0 && solid[idx - sy]) return true;
+  if (axis == 2 && k > 0 && solid[idx - sz]) return true;
+  return false;
+}
+
+struct OneApiAirflowContext {
+  AngeloAirflowDesc desc{};
+  size_t n3 = 0;
+  float *d_u = nullptr, *d_v = nullptr, *d_w = nullptr;
+  float *d_u2 = nullptr, *d_v2 = nullptr, *d_w2 = nullptr;
+  float *d_fwd = nullptr, *d_bwd = nullptr;
+  float *d_div = nullptr, *d_p = nullptr;
+  float *d_wx = nullptr, *d_wy = nullptr, *d_wz = nullptr, *d_omag = nullptr;
+  uint8_t *d_solid = nullptr;
+  float *d_su = nullptr, *d_sv = nullptr, *d_sw = nullptr;
+  float *d_fox = nullptr, *d_foy = nullptr, *d_foz = nullptr;
+  float *d_fvx = nullptr, *d_fvy = nullptr, *d_fvz = nullptr;
+  float *d_nw = nullptr, *d_nu = nullptr, *d_nv = nullptr, *d_nwz = nullptr;
+  std::vector<uint8_t> h_solid;
+  std::vector<float> h_div;
+};
+
+static void oneapi_air_free_ctx(OneApiAirflowContext *c)
+{
+  if (!c) return;
+  OneApiState &st = get_oneapi();
+  if (st.ready && st.q) {
+    auto uf = [&](void *p) { if (p) { try { sycl::free(p, *st.q); } catch (...) {} } };
+    uf(c->d_u); uf(c->d_v); uf(c->d_w);
+    uf(c->d_u2); uf(c->d_v2); uf(c->d_w2);
+    uf(c->d_fwd); uf(c->d_bwd); uf(c->d_div); uf(c->d_p);
+    uf(c->d_wx); uf(c->d_wy); uf(c->d_wz); uf(c->d_omag);
+    uf(c->d_solid); uf(c->d_su); uf(c->d_sv); uf(c->d_sw);
+    uf(c->d_fox); uf(c->d_foy); uf(c->d_foz);
+    uf(c->d_fvx); uf(c->d_fvy); uf(c->d_fvz);
+    uf(c->d_nw); uf(c->d_nu); uf(c->d_nv); uf(c->d_nwz);
+  }
+  delete c;
+}
+
+static AngeloAirflowGpuContext *oneapi_airflow_create(const AngeloAirflowDesc *desc)
+{
+  OneApiState &st = get_oneapi();
+  if (!st.ready || !st.q || !desc) return nullptr;
+  std::unique_ptr<OneApiAirflowContext, decltype(&oneapi_air_free_ctx)> guard(
+      new (std::nothrow) OneApiAirflowContext(), &oneapi_air_free_ctx);
+  if (!guard) return nullptr;
+  OneApiAirflowContext *c = guard.get();
+  try {
+    c->desc = *desc;
+    c->n3 = size_t(desc->nx) * size_t(desc->ny) * size_t(desc->nz);
+    auto af = [&]() -> float * { return sycl::malloc_device<float>(c->n3, *st.q); };
+    c->d_u = af(); c->d_v = af(); c->d_w = af();
+    c->d_u2 = af(); c->d_v2 = af(); c->d_w2 = af();
+    c->d_fwd = af(); c->d_bwd = af(); c->d_div = af(); c->d_p = af();
+    c->d_wx = af(); c->d_wy = af(); c->d_wz = af(); c->d_omag = af();
+    c->d_solid = sycl::malloc_device<uint8_t>(c->n3, *st.q);
+    c->d_su = af(); c->d_sv = af(); c->d_sw = af();
+    c->d_fox = af(); c->d_foy = af(); c->d_foz = af();
+    c->d_fvx = af(); c->d_fvy = af(); c->d_fvz = af();
+    c->d_nw = af(); c->d_nu = af(); c->d_nv = af(); c->d_nwz = af();
+    c->h_solid.resize(c->n3, 0u);
+    c->h_div.resize(c->n3, 0.0f);
+    const bool ok = (c->d_u && c->d_v && c->d_w && c->d_u2 && c->d_v2 && c->d_w2 &&
+                     c->d_fwd && c->d_bwd && c->d_div && c->d_p &&
+                     c->d_wx && c->d_wy && c->d_wz && c->d_omag &&
+                     c->d_solid && c->d_su && c->d_sv && c->d_sw &&
+                     c->d_fox && c->d_foy && c->d_foz &&
+                     c->d_fvx && c->d_fvy && c->d_fvz &&
+                     c->d_nw && c->d_nu && c->d_nv && c->d_nwz);
+    if (!ok) {
+      return nullptr;
+    }
+    return reinterpret_cast<AngeloAirflowGpuContext *>(guard.release());
+  }
+  catch (...) {
+    return nullptr;
+  }
+}
+
+static void oneapi_airflow_destroy(AngeloAirflowGpuContext *gctx)
+{
+  oneapi_air_free_ctx(reinterpret_cast<OneApiAirflowContext *>(gctx));
+}
+
+static int32_t oneapi_airflow_upload_state(AngeloAirflowGpuContext *gctx,
+                                           const float *u, const float *v, const float *w,
+                                           const float *p, const uint8_t *solid,
+                                           const float *su, const float *sv, const float *sw,
+                                           const float *fox, const float *foy, const float *foz,
+                                           const float *fvx, const float *fvy, const float *fvz,
+                                           const float *noz_w, const float *noz_u,
+                                           const float *noz_v, const float *noz_wz,
+                                           int32_t num_cells)
+{
+  auto *c = reinterpret_cast<OneApiAirflowContext *>(gctx);
+  OneApiState &st = get_oneapi();
+  if (!c || !st.ready || !st.q || size_t(num_cells) != c->n3) return -1;
+  std::lock_guard<std::mutex> lk(st.mtx);
+  try {
+    const size_t fb = c->n3 * sizeof(float);
+    std::memcpy(c->h_solid.data(), solid, c->n3);
+    st.q->memcpy(c->d_u, u, fb); st.q->memcpy(c->d_v, v, fb); st.q->memcpy(c->d_w, w, fb);
+    st.q->memcpy(c->d_p, p, fb); st.q->memcpy(c->d_solid, solid, c->n3);
+    st.q->memcpy(c->d_su, su, fb); st.q->memcpy(c->d_sv, sv, fb); st.q->memcpy(c->d_sw, sw, fb);
+    st.q->memcpy(c->d_fox, fox, fb); st.q->memcpy(c->d_foy, foy, fb); st.q->memcpy(c->d_foz, foz, fb);
+    st.q->memcpy(c->d_fvx, fvx, fb); st.q->memcpy(c->d_fvy, fvy, fb); st.q->memcpy(c->d_fvz, fvz, fb);
+    st.q->memcpy(c->d_nw, noz_w, fb); st.q->memcpy(c->d_nu, noz_u, fb);
+    st.q->memcpy(c->d_nv, noz_v, fb); st.q->memcpy(c->d_nwz, noz_wz, fb);
+    st.q->wait_and_throw();
+    return 0;
+  }
+  catch (...) {
+    try { st.q->wait(); } catch (...) {}
+    return -11;
+  }
+}
+
+static int32_t oneapi_airflow_step_fluid(AngeloAirflowGpuContext *gctx,
+                                         const AngeloAirflowGpuStepArgs *args,
+                                         float *out_u, float *out_v, float *out_w, float *out_p,
+                                         float *out_max_div, float *out_residual)
+{
+  auto *c = reinterpret_cast<OneApiAirflowContext *>(gctx);
+  OneApiState &st = get_oneapi();
+  if (!c || !st.ready || !st.q || !args ||
+      args->struct_size != uint32_t(sizeof(AngeloAirflowGpuStepArgs)) ||
+      !out_u || !out_v || !out_w || !out_p)
+  {
+    return -10;
+  }
+  std::lock_guard<std::mutex> lk(st.mtx);
+  try {
+    const int32_t nx = c->desc.nx, ny = c->desc.ny, nz = c->desc.nz;
+    const float inv_dx = 1.0f / std::max(1e-5f, args->dx);
+    OneApiAirParams P{};
+    P.nx = nx; P.ny = ny; P.nz = nz;
+    P.use_bfecc = args->use_bfecc ? 1 : 0;
+    P.color = 0; P.axis = 0;
+    P.dt = args->dt; P.dx = args->dx; P.inv_dx = inv_dx; P.inv_2dx = 0.5f * inv_dx;
+    P.rho = std::max(1e-4f, args->rho);
+    P.vorticity = args->vorticity;
+    P.visc_alpha = std::max(0.0f, args->viscosity) * args->dt * inv_dx * inv_dx;
+    P.omega = 1.65f;
+    P.amb_x = args->ambient_wind[0]; P.amb_y = args->ambient_wind[1]; P.amb_z = args->ambient_wind[2];
+    P.project_only = args->project_only ? 1 : 0;
+
+    sycl::range<3> r3{size_t(nz), size_t(ny), size_t(nx)};
+
+    auto advect_one = [&](const float *src, float *dst, float amb_val, int32_t axis) {
+      OneApiAirParams Pa = P;
+      Pa.axis = axis;
+      const float *du = c->d_u, *dv = c->d_v, *dw = c->d_w;
+      const uint8_t *dsol = c->d_solid;
+      float *dfwd = Pa.use_bfecc ? c->d_fwd : dst;
+      st.q->parallel_for(r3, [=](sycl::id<3> tid) {
+        int k = int(tid[0]), j = int(tid[1]), i = int(tid[2]);
+        int idx = (k * Pa.ny + j) * Pa.nx + i;
+        if (sycl_face_solid(dsol, Pa.nx, Pa.ny, Pa.nz, i, j, k, Pa.axis)) { dfwd[idx] = src[idx]; return; }
+        float ox = (Pa.axis == 0) ? 0.0f : 0.5f, oy = (Pa.axis == 1) ? 0.0f : 0.5f, oz = (Pa.axis == 2) ? 0.0f : 0.5f;
+        float fx = float(i) + ox, fy = float(j) + oy, fz = float(k) + oz;
+        float u0 = sycl_air_sample(du, Pa.nx, Pa.ny, Pa.nz, fx, fy - 0.5f, fz - 0.5f);
+        float v0 = sycl_air_sample(dv, Pa.nx, Pa.ny, Pa.nz, fx - 0.5f, fy, fz - 0.5f);
+        float w0 = sycl_air_sample(dw, Pa.nx, Pa.ny, Pa.nz, fx - 0.5f, fy - 0.5f, fz);
+        float mx = fx - 0.5f * Pa.dt * Pa.inv_dx * u0;
+        float my = fy - 0.5f * Pa.dt * Pa.inv_dx * v0;
+        float mz = fz - 0.5f * Pa.dt * Pa.inv_dx * w0;
+        float um = sycl_air_sample(du, Pa.nx, Pa.ny, Pa.nz, mx, my - 0.5f, mz - 0.5f);
+        float vm = sycl_air_sample(dv, Pa.nx, Pa.ny, Pa.nz, mx - 0.5f, my, mz - 0.5f);
+        float wm = sycl_air_sample(dw, Pa.nx, Pa.ny, Pa.nz, mx - 0.5f, my - 0.5f, mz);
+        float bx = fx - Pa.dt * Pa.inv_dx * um - ox;
+        float by = fy - Pa.dt * Pa.inv_dx * vm - oy;
+        float bz = fz - Pa.dt * Pa.inv_dx * wm - oz;
+        if (bx < 0.0f || by < 0.0f || bz < 0.0f || bx > float(Pa.nx - 1) || by > float(Pa.ny - 1) || bz > float(Pa.nz - 1)) {
+          dfwd[idx] = amb_val;
+        } else {
+          dfwd[idx] = sycl_air_sample(src, Pa.nx, Pa.ny, Pa.nz, bx, by, bz);
+        }
+      });
+      if (Pa.use_bfecc) {
+        float *dbwd = c->d_bwd;
+        const float *cfwd = c->d_fwd;
+        st.q->parallel_for(r3, [=](sycl::id<3> tid) {
+          int k = int(tid[0]), j = int(tid[1]), i = int(tid[2]);
+          int idx = (k * Pa.ny + j) * Pa.nx + i;
+          if (sycl_face_solid(dsol, Pa.nx, Pa.ny, Pa.nz, i, j, k, Pa.axis)) { dbwd[idx] = cfwd[idx]; return; }
+          float ox = (Pa.axis == 0) ? 0.0f : 0.5f, oy = (Pa.axis == 1) ? 0.0f : 0.5f, oz = (Pa.axis == 2) ? 0.0f : 0.5f;
+          float fx = float(i) + ox, fy = float(j) + oy, fz = float(k) + oz;
+          float u0 = sycl_air_sample(du, Pa.nx, Pa.ny, Pa.nz, fx, fy - 0.5f, fz - 0.5f);
+          float v0 = sycl_air_sample(dv, Pa.nx, Pa.ny, Pa.nz, fx - 0.5f, fy, fz - 0.5f);
+          float w0 = sycl_air_sample(dw, Pa.nx, Pa.ny, Pa.nz, fx - 0.5f, fy - 0.5f, fz);
+          float mx = fx + 0.5f * Pa.dt * Pa.inv_dx * u0;
+          float my = fy + 0.5f * Pa.dt * Pa.inv_dx * v0;
+          float mz = fz + 0.5f * Pa.dt * Pa.inv_dx * w0;
+          float um = sycl_air_sample(du, Pa.nx, Pa.ny, Pa.nz, mx, my - 0.5f, mz - 0.5f);
+          float vm = sycl_air_sample(dv, Pa.nx, Pa.ny, Pa.nz, mx - 0.5f, my, mz - 0.5f);
+          float wm = sycl_air_sample(dw, Pa.nx, Pa.ny, Pa.nz, mx - 0.5f, my - 0.5f, mz);
+          dbwd[idx] = sycl_air_sample(cfwd, Pa.nx, Pa.ny, Pa.nz,
+                                      fx + Pa.dt * Pa.inv_dx * um - ox,
+                                      fy + Pa.dt * Pa.inv_dx * vm - oy,
+                                      fz + Pa.dt * Pa.inv_dx * wm - oz);
+        });
+        st.q->parallel_for(r3, [=](sycl::id<3> tid) {
+          int k = int(tid[0]), j = int(tid[1]), i = int(tid[2]);
+          int idx = (k * Pa.ny + j) * Pa.nx + i;
+          if (sycl_face_solid(dsol, Pa.nx, Pa.ny, Pa.nz, i, j, k, Pa.axis)) { dst[idx] = src[idx]; return; }
+          float ox = (Pa.axis == 0) ? 0.0f : 0.5f, oy = (Pa.axis == 1) ? 0.0f : 0.5f, oz = (Pa.axis == 2) ? 0.0f : 0.5f;
+          float fx = float(i) + ox, fy = float(j) + oy, fz = float(k) + oz;
+          float u0 = sycl_air_sample(du, Pa.nx, Pa.ny, Pa.nz, fx, fy - 0.5f, fz - 0.5f);
+          float v0 = sycl_air_sample(dv, Pa.nx, Pa.ny, Pa.nz, fx - 0.5f, fy, fz - 0.5f);
+          float w0 = sycl_air_sample(dw, Pa.nx, Pa.ny, Pa.nz, fx - 0.5f, fy - 0.5f, fz);
+          float mx = fx - 0.5f * Pa.dt * Pa.inv_dx * u0;
+          float my = fy - 0.5f * Pa.dt * Pa.inv_dx * v0;
+          float mz = fz - 0.5f * Pa.dt * Pa.inv_dx * w0;
+          float um = sycl_air_sample(du, Pa.nx, Pa.ny, Pa.nz, mx, my - 0.5f, mz - 0.5f);
+          float vm = sycl_air_sample(dv, Pa.nx, Pa.ny, Pa.nz, mx - 0.5f, my, mz - 0.5f);
+          float wm = sycl_air_sample(dw, Pa.nx, Pa.ny, Pa.nz, mx - 0.5f, my - 0.5f, mz);
+          float bx = fx - Pa.dt * Pa.inv_dx * um - ox;
+          float by = fy - Pa.dt * Pa.inv_dx * vm - oy;
+          float bz = fz - Pa.dt * Pa.inv_dx * wm - oz;
+          if (bx < 0.0f || by < 0.0f || bz < 0.0f || bx > float(Pa.nx - 1) || by > float(Pa.ny - 1) || bz > float(Pa.nz - 1)) {
+            dst[idx] = cfwd[idx];
+            return;
+          }
+          float lo = 0.0f, hi = 0.0f;
+          sycl_air_minmax(src, Pa.nx, Pa.ny, Pa.nz, bx, by, bz, lo, hi);
+          dst[idx] = sycl_air_clamp(cfwd[idx] + 0.5f * (src[idx] - dbwd[idx]), lo, hi);
+        });
+      }
+    };
+
+    auto diffuse_one = [&](float *&vel, float *&tmp, int32_t axis) {
+      OneApiAirParams Pa = P;
+      Pa.axis = axis;
+      const float *rhs = vel;
+      float *cur = vel, *dst = tmp;
+      const uint8_t *dsol = c->d_solid;
+      for (int it = 0; it < 6; ++it) {
+        const float *ccur = cur;
+        float *cdst = dst;
+        st.q->parallel_for(r3, [=](sycl::id<3> tid) {
+          int k = int(tid[0]), j = int(tid[1]), i = int(tid[2]);
+          int sy = Pa.nx, sz = Pa.nx * Pa.ny, idx = k * sz + j * sy + i;
+          if (i <= 0 || j <= 0 || k <= 0 || i >= Pa.nx - 1 || j >= Pa.ny - 1 || k >= Pa.nz - 1 ||
+              sycl_face_solid(dsol, Pa.nx, Pa.ny, Pa.nz, i, j, k, Pa.axis)) {
+            cdst[idx] = ccur[idx];
+            return;
+          }
+          float sum_n = 0.0f, cnt = 0.0f;
+          if (!sycl_face_solid(dsol, Pa.nx, Pa.ny, Pa.nz, i + 1, j, k, Pa.axis)) { sum_n += ccur[idx + 1]; cnt += 1.0f; }
+          if (!sycl_face_solid(dsol, Pa.nx, Pa.ny, Pa.nz, i - 1, j, k, Pa.axis)) { sum_n += ccur[idx - 1]; cnt += 1.0f; }
+          if (!sycl_face_solid(dsol, Pa.nx, Pa.ny, Pa.nz, i, j + 1, k, Pa.axis)) { sum_n += ccur[idx + sy]; cnt += 1.0f; }
+          if (!sycl_face_solid(dsol, Pa.nx, Pa.ny, Pa.nz, i, j - 1, k, Pa.axis)) { sum_n += ccur[idx - sy]; cnt += 1.0f; }
+          if (!sycl_face_solid(dsol, Pa.nx, Pa.ny, Pa.nz, i, j, k + 1, Pa.axis)) { sum_n += ccur[idx + sz]; cnt += 1.0f; }
+          if (!sycl_face_solid(dsol, Pa.nx, Pa.ny, Pa.nz, i, j, k - 1, Pa.axis)) { sum_n += ccur[idx - sz]; cnt += 1.0f; }
+          cdst[idx] = (rhs[idx] + Pa.visc_alpha * sum_n) / (1.0f + Pa.visc_alpha * cnt);
+        });
+        if (it == 0) { cur = dst; dst = c->d_fwd; }
+        else { std::swap(cur, dst); }
+      }
+      if (cur != vel) {
+        if (cur == tmp) std::swap(vel, tmp);
+        else std::swap(vel, c->d_fwd);
+      }
+    };
+
+    const int32_t subs = P.project_only ? 1 : std::max(1, std::min(128, args->substeps));
+    const int32_t piters = std::max(8, std::min(120, args->pressure_iters));
+    for (int32_t sub = 0; sub < subs; ++sub) {
+      if (!P.project_only) {
+        advect_one(c->d_u, c->d_u2, P.amb_x, 0);
+        advect_one(c->d_v, c->d_v2, P.amb_y, 1);
+        advect_one(c->d_w, c->d_w2, P.amb_z, 2);
+        std::swap(c->d_u, c->d_u2); std::swap(c->d_v, c->d_v2); std::swap(c->d_w, c->d_w2);
+        if (P.visc_alpha > 1e-8f) {
+          diffuse_one(c->d_u, c->d_u2, 0);
+          diffuse_one(c->d_v, c->d_v2, 1);
+          diffuse_one(c->d_w, c->d_w2, 2);
+        }
+      }
+      {
+        float *du = c->d_u, *dv = c->d_v, *dw = c->d_w;
+        const uint8_t *dsol = c->d_solid;
+        const float *su = c->d_su, *sv = c->d_sv, *sw = c->d_sw;
+        const float *fox = c->d_fox, *foy = c->d_foy, *foz = c->d_foz;
+        const float *fvx = c->d_fvx, *fvy = c->d_fvy, *fvz = c->d_fvz;
+        const float *nw = c->d_nw, *nu = c->d_nu, *nv = c->d_nv, *nwz = c->d_nwz;
+        st.q->parallel_for(r3, [=](sycl::id<3> tid) {
+          int k = int(tid[0]), j = int(tid[1]), i = int(tid[2]);
+          int sy = P.nx, sz = P.nx * P.ny, idx = k * sz + j * sy + i;
+          if (dsol[idx]) { du[idx] = su[idx]; dv[idx] = sv[idx]; dw[idx] = sw[idx]; return; }
+          if (P.project_only == 0) {
+            if (i == 0 || j == 0 || k == 0 || i == P.nx - 1 || j == P.ny - 1 || k == P.nz - 1) {
+              du[idx] = P.amb_x + (du[idx] - P.amb_x) * 0.85f;
+              dv[idx] = P.amb_y + (dv[idx] - P.amb_y) * 0.85f;
+              dw[idx] = P.amb_z + (dw[idx] - P.amb_z) * 0.85f;
+            }
+            if (nw[idx] > 1e-6f) {
+              float a = sycl_air_clamp(nw[idx], 0.0f, 1.0f);
+              du[idx] += a * (nu[idx] - du[idx]);
+              dv[idx] += a * (nv[idx] - dv[idx]);
+              dw[idx] += a * (nwz[idx] - dw[idx]);
+            }
+          }
+          if (i > 0 && dsol[idx - 1]) du[idx] = su[idx - 1];
+          else { float ox = sycl_air_clamp(fox[idx], 0.0f, 1.0f); if (ox < 0.9999f) du[idx] = ox * du[idx] + (1.0f - ox) * fvx[idx]; }
+          if (j > 0 && dsol[idx - sy]) dv[idx] = sv[idx - sy];
+          else { float oy = sycl_air_clamp(foy[idx], 0.0f, 1.0f); if (oy < 0.9999f) dv[idx] = oy * dv[idx] + (1.0f - oy) * fvy[idx]; }
+          if (k > 0 && dsol[idx - sz]) dw[idx] = sw[idx - sz];
+          else { float oz = sycl_air_clamp(foz[idx], 0.0f, 1.0f); if (oz < 0.9999f) dw[idx] = oz * dw[idx] + (1.0f - oz) * fvz[idx]; }
+        });
+      }
+      if (!P.project_only && P.vorticity > 1e-5f) {
+        float *du = c->d_u, *dv = c->d_v, *dw = c->d_w;
+        const uint8_t *dsol = c->d_solid;
+        const float *fox = c->d_fox, *foy = c->d_foy, *foz = c->d_foz;
+        float *wx = c->d_wx, *wy = c->d_wy, *wz = c->d_wz, *omag = c->d_omag;
+        st.q->parallel_for(r3, [=](sycl::id<3> tid) {
+          int k = int(tid[0]), j = int(tid[1]), i = int(tid[2]);
+          int sy = P.nx, sz = P.nx * P.ny, idx = k * sz + j * sy + i;
+          if (i <= 0 || j <= 0 || k <= 0 || i >= P.nx - 1 || j >= P.ny - 1 || k >= P.nz - 1 || dsol[idx]) {
+            wx[idx] = wy[idx] = wz[idx] = omag[idx] = 0.0f; return;
+          }
+          auto uc = [&](int q) { return 0.5f * (du[q] + du[q + 1]); };
+          auto vc = [&](int q) { return 0.5f * (dv[q] + dv[q + sy]); };
+          auto wc = [&](int q) { return 0.5f * (dw[q] + dw[q + sz]); };
+          float ox = P.inv_2dx * ((wc(idx + sy) - wc(idx - sy)) - (vc(idx + sz) - vc(idx - sz)));
+          float oy = P.inv_2dx * ((uc(idx + sz) - uc(idx - sz)) - (wc(idx + 1) - wc(idx - 1)));
+          float oz = P.inv_2dx * ((vc(idx + 1) - vc(idx - 1)) - (uc(idx + sy) - uc(idx - sy)));
+          wx[idx] = ox; wy[idx] = oy; wz[idx] = oz;
+          omag[idx] = sycl::sqrt(ox * ox + oy * oy + oz * oz);
+        });
+        st.q->parallel_for(r3, [=](sycl::id<3> tid) {
+          int k = int(tid[0]), j = int(tid[1]), i = int(tid[2]);
+          if (i <= 1 || j <= 1 || k <= 1 || i >= P.nx - 2 || j >= P.ny - 2 || k >= P.nz - 2) return;
+          int sy = P.nx, sz = P.nx * P.ny, idx = k * sz + j * sy + i;
+          if (dsol[idx]) return;
+          float gx = P.inv_2dx * (omag[idx + 1] - omag[idx - 1]);
+          float gy = P.inv_2dx * (omag[idx + sy] - omag[idx - sy]);
+          float gz = P.inv_2dx * (omag[idx + sz] - omag[idx - sz]);
+          float gl = sycl::sqrt(gx * gx + gy * gy + gz * gz) + 1e-6f;
+          float nxv = gx / gl, nyv = gy / gl, nzv = gz / gl, eps = P.vorticity * P.dx * P.dt;
+          if (!dsol[idx - 1] && fox[idx] > 0.05f) du[idx] += fox[idx] * sycl_air_clamp(eps * (nyv * wz[idx] - nzv * wy[idx]), -8.0f, 8.0f);
+          if (!dsol[idx - sy] && foy[idx] > 0.05f) dv[idx] += foy[idx] * sycl_air_clamp(eps * (nzv * wx[idx] - nxv * wz[idx]), -8.0f, 8.0f);
+          if (!dsol[idx - sz] && foz[idx] > 0.05f) dw[idx] += foz[idx] * sycl_air_clamp(eps * (nxv * wy[idx] - nyv * wx[idx]), -8.0f, 8.0f);
+        });
+      }
+      {
+        const float *du = c->d_u, *dv = c->d_v, *dw = c->d_w;
+        const uint8_t *dsol = c->d_solid;
+        float *ddiv = c->d_div, *dp = c->d_p;
+        st.q->parallel_for(r3, [=](sycl::id<3> tid) {
+          int k = int(tid[0]), j = int(tid[1]), i = int(tid[2]);
+          int sy = P.nx, sz = P.nx * P.ny, idx = k * sz + j * sy + i;
+          if (i <= 0 || j <= 0 || k <= 0 || i >= P.nx - 1 || j >= P.ny - 1 || k >= P.nz - 1 || dsol[idx]) {
+            ddiv[idx] = 0.0f; dp[idx] = 0.0f; return;
+          }
+          ddiv[idx] = P.inv_dx * ((du[idx + 1] - du[idx]) + (dv[idx + sy] - dv[idx]) + (dw[idx + sz] - dw[idx]));
+        });
+      }
+      const float *ddiv = c->d_div;
+      const uint8_t *dsol = c->d_solid;
+      const float *fox = c->d_fox, *foy = c->d_foy, *foz = c->d_foz;
+      float *dp = c->d_p;
+      const float rhs_scale = (P.rho * P.dx * P.dx) / std::max(1e-6f, P.dt);
+      for (int32_t it = 0; it < piters; ++it) {
+        for (int32_t col = 0; col < 2; ++col) {
+          st.q->parallel_for(r3, [=](sycl::id<3> tid) {
+            int k = int(tid[0]), j = int(tid[1]), i = int(tid[2]);
+            if (i <= 0 || j <= 0 || k <= 0 || i >= P.nx - 1 || j >= P.ny - 1 || k >= P.nz - 1) return;
+            if (((i + j + k) & 1) != col) return;
+            int sy = P.nx, sz = P.nx * P.ny, idx = k * sz + j * sy + i;
+            if (dsol[idx]) { dp[idx] = 0.0f; return; }
+            float wxp = dsol[idx + 1] ? 0.0f : sycl_air_clamp(fox[idx + 1], 0.0f, 1.0f);
+            float wxm = dsol[idx - 1] ? 0.0f : sycl_air_clamp(fox[idx], 0.0f, 1.0f);
+            float wyp = dsol[idx + sy] ? 0.0f : sycl_air_clamp(foy[idx + sy], 0.0f, 1.0f);
+            float wym = dsol[idx - sy] ? 0.0f : sycl_air_clamp(foy[idx], 0.0f, 1.0f);
+            float wzp = dsol[idx + sz] ? 0.0f : sycl_air_clamp(foz[idx + sz], 0.0f, 1.0f);
+            float wzm = dsol[idx - sz] ? 0.0f : sycl_air_clamp(foz[idx], 0.0f, 1.0f);
+            float wsum = wxp + wxm + wyp + wym + wzp + wzm;
+            if (wsum < 1e-6f) { dp[idx] = 0.0f; return; }
+            float psum = wxp * dp[idx + 1] + wxm * dp[idx - 1] +
+                         wyp * dp[idx + sy] + wym * dp[idx - sy] +
+                         wzp * dp[idx + sz] + wzm * dp[idx - sz];
+            float p_gs = (psum - ddiv[idx] * rhs_scale) / wsum;
+            dp[idx] = dp[idx] + P.omega * (p_gs - dp[idx]);
+          });
+        }
+      }
+      {
+        float *du = c->d_u, *dv = c->d_v, *dw = c->d_w;
+        const float *su = c->d_su, *sv = c->d_sv, *sw = c->d_sw;
+        const float *fvx = c->d_fvx, *fvy = c->d_fvy, *fvz = c->d_fvz;
+        const float grad_scale = P.dt / std::max(1e-6f, P.rho * P.dx);
+        st.q->parallel_for(r3, [=](sycl::id<3> tid) {
+          int k = int(tid[0]), j = int(tid[1]), i = int(tid[2]);
+          if (i <= 0 || j <= 0 || k <= 0) return;
+          int sy = P.nx, sz = P.nx * P.ny, idx = k * sz + j * sy + i;
+          if (dsol[idx]) { du[idx] = su[idx]; dv[idx] = sv[idx]; dw[idx] = sw[idx]; return; }
+          if (j < P.ny - 1 && k < P.nz - 1) {
+            if (!dsol[idx - 1]) {
+              float wx = sycl_air_clamp(fox[idx], 0.0f, 1.0f);
+              if (wx <= 1e-6f) du[idx] = fvx[idx];
+              else du[idx] -= wx * grad_scale * (dp[idx] - dp[idx - 1]);
+            } else du[idx] = su[idx - 1];
+          }
+          if (i < P.nx - 1 && k < P.nz - 1) {
+            if (!dsol[idx - sy]) {
+              float wy = sycl_air_clamp(foy[idx], 0.0f, 1.0f);
+              if (wy <= 1e-6f) dv[idx] = fvy[idx];
+              else dv[idx] -= wy * grad_scale * (dp[idx] - dp[idx - sy]);
+            } else dv[idx] = sv[idx - sy];
+          }
+          if (i < P.nx - 1 && j < P.ny - 1) {
+            if (!dsol[idx - sz]) {
+              float wz = sycl_air_clamp(foz[idx], 0.0f, 1.0f);
+              if (wz <= 1e-6f) dw[idx] = fvz[idx];
+              else dw[idx] -= wz * grad_scale * (dp[idx] - dp[idx - sz]);
+            } else dw[idx] = sw[idx - sz];
+          }
+        });
+      }
+    }
+
+    const size_t fb = c->n3 * sizeof(float);
+    st.q->memcpy(out_u, c->d_u, fb);
+    st.q->memcpy(out_v, c->d_v, fb);
+    st.q->memcpy(out_w, c->d_w, fb);
+    st.q->memcpy(out_p, c->d_p, fb);
+    st.q->memcpy(c->h_div.data(), c->d_div, fb);
+    st.q->wait_and_throw();
+
+    const size_t sy = size_t(nx), sz = size_t(nx) * size_t(ny);
+    float max_d = 0.0f;
+    double rhs2 = 0.0, res2 = 0.0;
+    for (int32_t k = 1; k < nz - 1; ++k) {
+      for (int32_t j = 1; j < ny - 1; ++j) {
+        for (int32_t i = 1; i < nx - 1; ++i) {
+          const size_t idx = size_t(k) * sz + size_t(j) * sy + size_t(i);
+          if (c->h_solid[idx]) continue;
+          const float pd = P.inv_dx * ((out_u[idx + 1] - out_u[idx]) +
+                                       (out_v[idx + sy] - out_v[idx]) +
+                                       (out_w[idx + sz] - out_w[idx]));
+          const float ad = std::fabs(pd);
+          if (ad > max_d) max_d = ad;
+          rhs2 += double(c->h_div[idx]) * double(c->h_div[idx]);
+          res2 += double(pd) * double(pd);
+        }
+      }
+    }
+    if (out_max_div) *out_max_div = max_d;
+    if (out_residual) {
+      *out_residual = (rhs2 > 1e-12) ? float(std::sqrt(res2 / rhs2))
+                                     : (max_d > 1e-5f ? float(std::sqrt(res2)) : 0.0f);
+    }
+    return 0;
+  }
+  catch (...) {
+    try { st.q->wait(); } catch (...) {}
+    return -14;
+  }
+}
+
+static const AngeloAirflowBackendVTable kOneApiAirflowVTable = {
+    ANGELO_AIRFLOW_VTABLE_ABI_VERSION,
+    uint32_t(sizeof(AngeloAirflowBackendVTable)),
+    ANGELO_GPUSIM_BACKEND_ONEAPI,
+    oneapi_airflow_create,
+    oneapi_airflow_destroy,
+    oneapi_airflow_upload_state,
+    oneapi_airflow_step_fluid,
+};
+
 }  // namespace
 
 extern "C" {
@@ -1390,11 +2172,25 @@ static const AngeloGpuSimBackendVTable kOneApiVTable = {
     oneapi_proc_dag,
     oneapi_whitewater,
     oneapi_pbr_dirty_tiles,
+    oneapi_snow_tracks,
 };
 
-ANGELO_GPUSIM_API const AngeloGpuSimBackendVTable *angelo_gpu_sim_oneapi_get_vtable_v2(void)
+ANGELO_GPUSIM_API const AngeloGpuSimBackendVTable *angelo_gpu_sim_oneapi_get_vtable_v3(void)
 {
   return &kOneApiVTable;
+}
+
+/* Sparse APIC & BFECC Steam are not yet implemented in SYCL; return nullptr so
+ * plugin loader & angelo_apic_backend_caps report truthful CPU fallback on Intel oneAPI. */
+ANGELO_GPUSIM_API const AngeloApicBackendVTable *angelo_gpu_sim_oneapi_get_apic_vtable_v1(void)
+{
+  return nullptr;
+}
+
+/* Intel oneAPI / SYCL 2020 Coupled Airflow backend vtable (v3 parity). */
+ANGELO_GPUSIM_API const AngeloAirflowBackendVTable *angelo_gpu_sim_oneapi_get_airflow_vtable_v3(void)
+{
+  return get_oneapi().ready ? &kOneApiAirflowVTable : nullptr;
 }
 
 }  // extern "C"

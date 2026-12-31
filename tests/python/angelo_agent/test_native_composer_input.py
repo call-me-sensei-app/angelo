@@ -486,6 +486,33 @@ class OwnScroll(ComposerCase):
         with mock.patch.object(self.view, "_views", self.views):
             self.assertIsNone(ticks[0](), "the first drag's timer ends")
 
+    def test_hover_typing_and_composer_card_padding_click_restore_focus_and_caret(self):
+        self.line.body, self.line.current_character = "", 0
+        self.draw()
+        # Hover-typing after losing focus restores focus and blink anchor instead of typing without a cursor.
+        self.operator.release_keyboard([self.area])
+        self.assertEqual((self.state["focused"], self.operator.focused_area), (False, None))
+        self.type("h")
+        self.assertEqual((self.line.body, self.state["focused"], self.operator.focused_area), ("h", True, AREA))
+        self.assertIn("caret_blink_at", self.state)
+        # Shift+Enter while unfocused over chat also restores focus.
+        self.operator.release_keyboard([self.area])
+        self.send(self.event('RET', *self.centre(), shift=True))
+        self.assertEqual((self.line.body, self.state["focused"], self.operator.focused_area), ("h\n", True, AREA))
+        # Clicking in empty composer_card padding (between toolbar and text rect) focuses instead of dropping focus.
+        self.operator.release_keyboard([self.area])
+        card = self.state["composer_card"]
+        comp = self.state["composer"]
+        gap_x, gap_y = card[0] + card[2] / 2, comp[1] - 4
+        self.assertTrue(card[1] < gap_y < comp[1])
+        self.assertEqual(self.send(self.event('LEFTMOUSE', gap_x, gap_y)), {'RUNNING_MODAL'})
+        self.assertEqual((self.state["focused"], self.operator.focused_area), (True, AREA))
+        # A hidden (waiting) composer never steals focus on a card-padding click.
+        self.operator.release_keyboard([self.area])
+        self.state["composer_hidden"] = True
+        self.send(self.event('LEFTMOUSE', gap_x, gap_y))
+        self.assertEqual((self.state["focused"], self.operator.focused_area), (False, None))
+
 
 class OwnScrollAtOneAndAHalf(OwnScroll):
     SCALE = 1.5

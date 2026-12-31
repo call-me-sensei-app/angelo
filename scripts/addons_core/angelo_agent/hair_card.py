@@ -15,6 +15,7 @@ import sys
 
 from . import card_fold, card_keep_clear as keep, card_kit as kit, hair_card_sections as sections
 from .hair_sculpt_spec import HAIR_COLOR_PALETTE
+from .studios.hair_salon import card_section as gc_card
 from .ui_text import iface_, is_rtl, join, list_join, language, n_
 
 KIND = "stylized_hair"
@@ -71,6 +72,7 @@ PANEL_PRESETS = (
 HIGHLIGHT_PRESETS = (
     ("SOFT_RING", n_("Soft Ring")), ("CRISP_COMB", n_("Crisp Comb")),
     ("DOUBLE_HALO", n_("Double Halo")), ("SILKY_GLOW", n_("Silky Glow")),
+    ("TOUMEIKAN_POM", n_("Translucent POM")),
 )
 WARN_KIND, ERROR_KIND, SUCCESS_KIND = "warn", "error", "success"   # i18n: ui_kit_status notice kinds, never shown
 
@@ -144,7 +146,37 @@ class HairCard(kit.BaseCard):
         "hair_physics_rig", "hair_sway_test", "hair_refit_avatar", "hair_custom_shapekeys",
         "hair_vrchat_export", "hair_tag_trace_view", "hair_multiview_trace",
         "hair_turnaround_split", "hair_turnaround_next", "hair_turnaround_export",
+        "hair_sketch_plan", "hair_sketch_draw", "hair_sketch_clear",
+        "hair_panel_sculpt", "hair_panel_marker", "hair_panel_compile",
+        "hair_migrate_part", "hair_migrate_blend", "hair_head_proxy",
+        "salon_compile", "salon_patch", "salon_apply_dye",
+    }) | gc_card.GUIDE_CAGE_SCENE_ACTIONS
+
+    _PANEL_ACTIONS = frozenset({
+        "panel_preset", "add_panel", "make_braid",
+        "hair_panel_sculpt", "hair_panel_marker", "hair_panel_compile",
+        "hair_sketch_plan", "hair_sketch_draw", "hair_sketch_clear", "sketch_preset",
+        "hair_migrate_part", "hair_migrate_blend", "migrate_preset",
+        "hair_head_proxy", "proxy_shape",
+        "parting_style", "crown_parting", "attach_parting",
+        "inspect_mode", "crown_normals", "hair_outline", "projection_mode",
     })
+    _SCULPT_ACTIONS = frozenset({
+        "edit_profile", "custom_profile", "curve_brush", "relax_mesh", "snap_surface",
+        "toggle_live", "mirror_hair", "scissors_split", "branch_split", "merge_trunks",
+        "fill_gap", "add_curl", "add_noise", "clear_extras", "smooth_guides",
+        "optimize_guides", "edges_to_curves",
+    })
+    _PIPELINE_ACTIONS = frozenset({
+        "hair_strip_uv", "hair_flow_checker", "hair_optimize_strands", "hair_rhythm_vary",
+        "hair_silhouette_split", "hair_texture_studio_bake", "hair_colorway_cycle",
+        "hair_hm_generate_all", "hair_hm_normals", "hair_hm_light_gizmo",
+        "hair_physics_rig", "hair_sway_test", "hair_refit_avatar", "hair_custom_shapekeys",
+        "hair_vrchat_export", "hair_tag_trace_view", "hair_multiview_trace",
+        "hair_turnaround_split", "hair_turnaround_next", "hair_turnaround_export",
+        "salon_compile", "salon_patch", "salon_apply_dye",
+    }) | gc_card.GUIDE_CAGE_CONTROLS
+    _POSE_ACTIONS = frozenset({"pose_lock", "pose_bake_rest", "pose_unlock"})
 
     def __init__(self, source):
         self.source = source
@@ -155,6 +187,9 @@ class HairCard(kit.BaseCard):
         self.projection_mode = "UV"
         self.hair_color = "MIDNIGHT"
         self.panel_preset = "FRONT_BANGS"
+        self.sketch_preset, self.migrate_preset = "ANIME_BOB", "FLUFFY_TAIL"
+        self.proxy_shape = "ANIME_HEAD"
+        gc_card.init_card_state(self)
         self.highlight_preset = "CRISP_COMB"
         self.panels_open = False
         self.sculpt_open = False
@@ -184,10 +219,39 @@ class HairCard(kit.BaseCard):
             state.pose_locked, state.pose_armature, state.bakeable_count, state.keep_clear,
             state.live_wall, state.mirror_on, state.total_tris, state.inspect_mode,
             self.profile, self.custom_profile, self.parting_style, self.projection_mode,
-            self._current_trace_guide(), self.hair_color, self.panel_preset, self.highlight_preset,
+            self._current_trace_guide(), self.hair_color, self.panel_preset, gc_card.state_version_tuple(self),
+            self.sketch_preset, self.migrate_preset, self.proxy_shape, self.highlight_preset,
             self.panels_open, self.sculpt_open, self.pipeline_open, self.pose_open, self.open_choice,
             self.status, self.error, self.fold.folded, SESSION["anchor"], self._version, language(),
         )
+
+    def reveal_control(self, action, value=None):
+        """Expand the card and owning disclosure so ``action`` is visible for Coach spotlighting."""
+        changed = False
+        if self.fold.folded:
+            self.fold.folded = False
+            SESSION["collapsed"] = False
+            changed = True
+        if action in self._PANEL_ACTIONS and not self.panels_open:
+            self.panels_open = True
+            changed = True
+        elif action in self._SCULPT_ACTIONS and not self.sculpt_open:
+            self.sculpt_open = True
+            changed = True
+        elif action in self._PIPELINE_ACTIONS:
+            if not self.pipeline_open:
+                self.pipeline_open, changed = True, True
+            if action in gc_card.GUIDE_CAGE_CONTROLS:
+                if not self.guide_cage_open:
+                    self.guide_cage_open, changed = True, True
+                want_tab = "GROUPS" if action in gc_card.GUIDE_CAGE_GROUPS_TAB_CONTROLS else "SHAPE"
+                if self.guide_cage_tab != want_tab:
+                    self.guide_cage_tab, changed = want_tab, True
+        elif action in self._POSE_ACTIONS and not self.pose_open:
+            self.pose_open, changed = True, True
+        if changed:
+            self._version += 1
+        return True
 
     def drag(self, x, top):
         """Dragged by its title bar: remember position relative to top-left for this session."""
@@ -313,7 +377,7 @@ class HairCard(kit.BaseCard):
         b.choice("highlight_preset", [(k, iface_(lbl)) for k, lbl in HIGHLIGHT_PRESETS], self.highlight_preset,
                  "choice_open", open=lambda: not self.fold.folded and self.open_choice == "highlight_preset",
                  close_action="choice_close")
-        b.gap(4)
+        b.gap(16)
         b.buttons(
             [("done", None, iface_(DONE), "secondary", True)],
             left=[("apply_highlight", None, iface_(APPLY_HIGHLIGHT), "secondary", state.has_walls),
@@ -373,6 +437,15 @@ class HairCard(kit.BaseCard):
             self.hair_color, self.open_choice = value, None
         elif action == "panel_preset":
             self.panel_preset, self.open_choice = value, None
+        elif action == "sketch_preset":
+            self.sketch_preset, self.open_choice = sections.cycle_choice(sections.SKETCH_PRESETS, self.sketch_preset, value), None
+        elif action == "migrate_preset":
+            self.migrate_preset, self.open_choice = sections.cycle_choice(sections.MIGRATE_PRESETS, self.migrate_preset, value), None
+        elif action == "proxy_shape":
+            self.proxy_shape, self.open_choice = sections.cycle_choice(sections.PROXY_SHAPES, self.proxy_shape, value), None
+        elif (gc_res := gc_card.handle_card_act(self, action, value, host)) is not None:
+            if gc_res == "scene":
+                return
         elif action == "highlight_preset":
             self.highlight_preset, self.open_choice = value, None
         elif action in self.scene_actions:
@@ -384,12 +457,15 @@ class HairCard(kit.BaseCard):
     def _run_scene_action(self, action, value, host):
         self.open_choice = None
         self.error = ""
-        options = {
-            "profile": self.profile,
-            "hair_color": self.hair_color,
-            "panel_preset": self.panel_preset,
-            "highlight_preset": self.highlight_preset,
-        }
+        options = {"profile": self.profile, "hair_color": self.hair_color, "panel_preset": self.panel_preset, "highlight_preset": self.highlight_preset}
+        if action in ("hair_sketch_plan", "hair_sketch_draw"):
+            options["sketch_preset"] = self.sketch_preset
+        if action == "hair_migrate_part":
+            options["migrate_preset"] = self.migrate_preset
+        if action == "hair_head_proxy":
+            options["proxy_shape"] = self.proxy_shape
+        if action in gc_card.GUIDE_CAGE_SCENE_ACTIONS:
+            options.update(gc_card.collect_card_options(self, action))
         if action in ("edit_profile", "apply_custom_profile"):
             options["custom_profile"] = self.custom_profile
         if action == "crown_parting":
@@ -399,7 +475,8 @@ class HairCard(kit.BaseCard):
         if value is not None:
             options["value"] = value
         ok, message = self.source.apply(action, options, host)
-        if ok and (action in {"draw_guides", "hair_texture"} or (action == "curve_brush" and not message)):
+        if ok and (action in {"draw_guides", "hair_texture", "hair_panel_sculpt", "hair_panel_marker", "hair_sketch_draw"}
+                   or (action == "curve_brush" and not message)):
             self.status = None
             host.close(action)
             return

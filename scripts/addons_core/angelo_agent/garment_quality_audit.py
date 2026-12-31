@@ -277,7 +277,7 @@ def weld_closed_seam_pairs_detailed(garment_obj, seam_pairs, *, merge_dist_m=0.0
     n_orig = len(garment_obj.data.vertices)
     if seam_pairs is None or len(seam_pairs) == 0 or n_orig == 0:
         return {
-            "welded_verts": 0, "welded_pairs": 0, "skipped_pairs": 0,
+            "welded_verts": 0, "welded_pairs": 0, "skipped_pairs": 0, "preserved_gather_groups": 0,
             "max_skipped_gap_mm": 0.0, "unclosed_seams": [], "remaining_pairs": [],
             "old_to_new": list(range(n_orig)),
         }
@@ -295,7 +295,7 @@ def weld_closed_seam_pairs_detailed(garment_obj, seam_pairs, *, merge_dist_m=0.0
 
     # Tight physical seam weld gate (default 8 mm, clamped to [1, 14] mm — NEVER 65 mm!).
     gate = min(max(float(merge_dist_m), 0.001), 0.014)
-    welded_pairs = 0
+    candidate_pairs = []
     skipped = {}
     remaining_raw = []
     max_skip_m = 0.0
@@ -311,7 +311,7 @@ def weld_closed_seam_pairs_detailed(garment_obj, seam_pairs, *, merge_dist_m=0.0
                 ra, rb = _find(a), _find(b)
                 if ra != rb:
                     parent[rb] = ra
-                welded_pairs += 1
+                candidate_pairs.append((a, b))
             else:
                 max_skip_m = max(max_skip_m, dist_m)
                 sid = str(seam_ids[pi]) if has_ids else "seam"
@@ -325,6 +325,16 @@ def weld_closed_seam_pairs_detailed(garment_obj, seam_pairs, *, merge_dist_m=0.0
     for r in list(groups.keys()):
         if r not in groups[r]:
             groups[r].append(r)
+
+    from .garment_sewing_folds import filter_gather_safe_weld_groups
+    groups, preserved_gather = filter_gather_safe_weld_groups(bm, groups)
+    surviving_roots = set(groups.keys())
+    welded_pairs = 0
+    for a, b in candidate_pairs:
+        if _find(a) in surviving_roots:
+            welded_pairs += 1
+        else:
+            remaining_raw.append((a, b))
 
     orig_layer = None
     if groups:
@@ -372,6 +382,7 @@ def weld_closed_seam_pairs_detailed(garment_obj, seam_pairs, *, merge_dist_m=0.0
                 welded_v += 1
 
     if targetmap:
+        merged_to_root = {m: root for root, members in groups.items() if len(members) >= 2 for m in members}
         bmesh.ops.weld_verts(bm, targetmap=targetmap)
         bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
         bm.verts.index_update()
@@ -379,7 +390,7 @@ def weld_closed_seam_pairs_detailed(garment_obj, seam_pairs, *, merge_dist_m=0.0
         bm.verts.layers.int.remove(orig_layer)
         bm.to_mesh(garment_obj.data)
         garment_obj.data.update()
-        old_to_new = [root_to_new.get(_find(i), -1) for i in range(n)]
+        old_to_new = [root_to_new.get(merged_to_root.get(i, i), -1) for i in range(n)]
     else:
         old_to_new = list(range(n))
     bm.free()
@@ -400,6 +411,7 @@ def weld_closed_seam_pairs_detailed(garment_obj, seam_pairs, *, merge_dist_m=0.0
         "welded_verts": welded_v,
         "welded_pairs": welded_pairs,
         "skipped_pairs": len(remaining),
+        "preserved_gather_groups": preserved_gather,
         "max_skipped_gap_mm": round(max_skip_m * 1000.0, 2),
         "unclosed_seams": unclosed,
         "remaining_pairs": remaining,

@@ -102,13 +102,20 @@ bool staging_may_write(const std::string &key)
 
 }  // namespace
 
-/** `may_write_for`, and with `allow_staging` a held writer staging directory too: only the trusted Python writer
- * check (`guard_may_write`) passes it. */
+/** `may_write_for`, and with `allow_staging` a held writer staging directory too (trusted Python and Blender
+ * writer checks, never confined code). */
 static bool may_write_checked(const std::string &spelled,
                               const std::string *tag,
                               bool allow_staging,
                               bool confirmed = false,
                               const Refusal *checked = nullptr);
+
+/** Whether any Python frame on this thread is confined; safe without the GIL (a job worker thread has none). */
+static bool python_frames_confined()
+{
+  return Py_IsInitialized() && !Py_IsFinalizing() && PyThreadState_GetUnchecked() != nullptr &&
+         PyGILState_Check() && frames_confined();
+}
 
 /** Whether the person's pick in a file browser (for that operator's run) counts for this caller: never for agent
  * code (a handler or timer a script left, running inside the person's operator), an agent's modal, or a writer whose
@@ -127,9 +134,9 @@ bool may_write(const std::string &path)
   return may_write_for(path, nullptr);
 }
 
-bool may_write_for(const std::string &path, const std::string *tag)
+bool may_write_for(const std::string &path, const std::string *tag, const bool allow_staging)
 {
-  return may_write_checked(path, tag, false);
+  return may_write_checked(path, tag, allow_staging);
 }
 
 bool may_write_with_verdict(const std::string &path, const Refusal verdict)
@@ -174,7 +181,7 @@ static bool may_write_checked(const std::string &spelled,
   if (sealed || folders().private_roots.deepest(key).has_value()) {
     return true; /* Inside Angelo's own folders (a workspace scripts use in them included): never the person's. */
   }
-  if (allow_staging && picks_count() && !frames_confined()) {
+  if (allow_staging && picks_count() && !python_frames_confined()) {
     std::lock_guard<std::mutex> guard(lock);
     if (staging_may_write(key)) {
       return true;

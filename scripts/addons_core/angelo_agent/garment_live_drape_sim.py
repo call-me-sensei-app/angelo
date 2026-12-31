@@ -19,6 +19,10 @@ from .garment_live_drape_controls import (
     set_live_unbutton_count, set_live_wind, update_live_idle_state, wake_live_idle, xpbd_project as _xpbd_project,
 )
 from .garment_pattern_tools import read_piece_physics
+from .garment_sewing_helpers import (
+    extract_mesh_sewing_stitches, init_live_sew_ramp, load_pin_group_indices,
+    resolve_floor_enabled, split_mesh_face_and_loose_edges, step_live_sew_ramp,
+)
 
 
 def build_force_grab_patch(pos, world_pt, *, radius_m=0.035, pin_mask=None, max_verts=256):
@@ -67,32 +71,18 @@ def _extract_cloth_topology(mesh_obj):
         pos = raw.reshape(-1, 3).astype(np.float64) @ mw_np[:3, :3].T + mw_np[:3, 3]
     else:
         pos = np.zeros((0, 3), dtype=np.float64)
-    ne = len(mesh.edges)
-    if ne and hasattr(mesh.edges, "foreach_get"):
-        eraw = np.empty(ne * 2, dtype=np.int32)
-        mesh.edges.foreach_get("vertices", eraw)
-        ep = eraw.reshape(-1, 2)
-        ep = ep[ep[:, 0] != ep[:, 1]]
-        edges = np.unique(np.column_stack((np.minimum(ep[:, 0], ep[:, 1]), np.maximum(ep[:, 0], ep[:, 1]))), axis=0) if len(ep) else np.zeros((0, 2), dtype=np.int32)
-    else:
-        es = {(a, b) if a < b else (b, a) for e in mesh.edges for a, b in ((int(e.vertices[0]), int(e.vertices[1])),) if a != b}
-        edges = np.array(sorted(es), dtype=np.int32) if es else np.zeros((0, 2), dtype=np.int32)
+    fe_list, loose_edges, ef = split_mesh_face_and_loose_edges(mesh)
+    edges = np.array(fe_list, dtype=np.int32).reshape(-1, 2) if fe_list else np.zeros((0, 2), dtype=np.int32)
     adj = [[] for _ in range(nv)]
     for a, b in edges.tolist():
         adj[a].append(b); adj[b].append(a)
     rest_lens = np.linalg.norm(pos[edges[:, 1]] - pos[edges[:, 0]], axis=1) if len(edges) else np.zeros(0, dtype=np.float64)
-    ef = {}
-    for p in mesh.polygons:
-        vs = list(p.vertices)
-        for k, a in enumerate(vs):
-            b = vs[(k + 1) % len(vs)]
-            ef.setdefault((a, b) if a < b else (b, a), []).append(vs)
     bp = [(o0[0], o1[0]) for (a, b), fl in ef.items() if len(fl) == 2
           for o0 in ([v for v in fl[0] if v != a and v != b],)
           for o1 in ([v for v in fl[1] if v != a and v != b],) if o0 and o1 and o0[0] != o1[0]]
     bends = np.array(bp, dtype=np.int32) if bp else np.zeros((0, 2), dtype=np.int32)
     bend_rest = np.linalg.norm(pos[bends[:, 1]] - pos[bends[:, 0]], axis=1) if len(bends) else np.zeros(0, dtype=np.float64)
-    return pos, edges, rest_lens, bends, bend_rest, [sorted(s) for s in adj]
+    return pos, edges, loose_edges, rest_lens, bends, bend_rest, [sorted(s) for s in adj]
 
 
 class LiveDrapeSession:
@@ -105,12 +95,14 @@ class LiveDrapeSession:
         self.wind_vec, self.wind_speed, self.wind_dir = np.zeros(3, dtype=np.float64), 0.0, "FRONT"
         self.macro_stretch_mult, self.macro_bend_mult, self.macro_damping, self.unbutton_top = 1.0, 1.0, None, 0
         self.phys, self.piece_cfg = resolve_fabric_physics(fabric_preset, overrides=overrides), read_piece_physics(garment_obj)
-        self.pos, self.edges, self.rest_lens, self.bends, self.bend_rest, self.adj = _extract_cloth_topology(garment_obj)
+        self.pos, self.edges, self.loose_stitch_edges, self.rest_lens, self.bends, self.bend_rest, self.adj = _extract_cloth_topology(garment_obj)
         self.rest_pos = get_or_init_cloth_rest_pos(garment_obj, self.pos)
         if len(self.edges): self.rest_lens = np.linalg.norm(self.rest_pos[self.edges[:, 1]] - self.rest_pos[self.edges[:, 0]], axis=1)
         if len(self.bends): self.bend_rest = np.linalg.norm(self.rest_pos[self.bends[:, 1]] - self.rest_pos[self.bends[:, 0]], axis=1)
         self.initial_pos, self.prev_pos, self.vel = self.pos.copy(), self.pos.copy(), np.zeros_like(self.pos)
-        self.pinned, self.gravity_on, self.floor_on, self.recording, self.recorded_frames = set(), True, True, False, 0
+        self.pinned = set(load_pin_group_indices(garment_obj))
+        self.gravity_on, self.recording, self.recorded_frames = True, False, 0
+        self.floor_on = resolve_floor_enabled("AUTO", self.pos)
         self.strengthen_on, self.frozen = self.piece_cfg["strengthen_factor"] > 1.05, (self.piece_cfg["piece_state"] == "FROZEN")
         self.elastic_shrink = float(self.piece_cfg["elastic_shrink"])
         self.interlining_bend_mult = float(self.piece_cfg.get("bend_mult", 1.0)) if isinstance(self.piece_cfg, dict) else 1.0
@@ -131,20 +123,20 @@ class LiveDrapeSession:
             except (ValueError, TypeError, KeyError):
                 pass
         self._all_button_pairs = list(self.button_pairs)
-        self._seam_pairs = []
-        if raw_meta := (garment_obj.data.get("angelo_garment_pattern") or garment_obj.data.get("angelo_pattern_meta")):
-            try:
-                import json
-                pmeta = json.loads(str(raw_meta))
-                nv = len(self.pos)
-                for pair in pmeta.get("seam_pairs") or ():
-                    if len(pair) == 2:
-                        a, b = int(pair[0]), int(pair[1])
-                        if 0 <= a < nv and 0 <= b < nv and a != b:
-                            self._seam_pairs.append((a, b))
-                            self.button_pairs.append((a, b))
-            except (ValueError, TypeError, KeyError):
-                pass
+        self._seam_pairs, self._seam_stitch_rest, self._seam_stitch_scale = [], [], []
+        seen_st = {(min(a, b), max(a, b)) for a, b in self.button_pairs}
+        m_pairs, m_rests, m_scales, _m_prim = extract_mesh_sewing_stitches(garment_obj.data, loose_edge_filter="TAGGED_FIRST")
+        for (a, b), rv, sv in zip(m_pairs, m_rests, m_scales):
+            if 0 <= a < len(self.pos) and 0 <= b < len(self.pos) and a != b and (min(a, b), max(a, b)) not in seen_st:
+                seen_st.add((min(a, b), max(a, b)))
+                self._seam_pairs.append((a, b))
+                self._seam_stitch_rest.append(float(rv))
+                self._seam_stitch_scale.append(float(sv))
+                self.button_pairs.append((a, b))
+        n_btn0 = len(self._all_button_pairs)
+        self._stitch_rest = np.asarray([0.002] * n_btn0 + self._seam_stitch_rest, dtype=np.float32) if self.button_pairs else None
+        self._stitch_scale = np.asarray([1.0] * n_btn0 + self._seam_stitch_scale, dtype=np.float32) if self.button_pairs else None
+        self._gpu_base_stitch_scale = list(self._stitch_scale.tolist()) if self._stitch_scale is not None else []
         clearance_mm = overrides.get("clearance_mm", 3.5) if clearance_mm is None else clearance_mm
         self.clearance_m = max(0.0005, float(clearance_mm) * 0.001)
         surfaces = ([body_obj] if body_obj is not None else []) + list(obstacles)
@@ -185,9 +177,12 @@ class LiveDrapeSession:
                     sim.apply_rest_scale(self.elastic_shrink); self._applied_shrink = self.elastic_shrink
                 sim.pos[:], sim.vel[:] = self.pos, self.vel
                 sim.native.set_positions(self.pos, self.vel); sim._last_native_pos = self.pos.copy()
+                if self._stitch_rest is not None and len(sim.stitches) == len(self._stitch_rest):
+                    sim.set_cloth_aniso(stitch_rest=self._stitch_rest, stitch_scale=self._stitch_scale)
                 sim.set_local_sleep(8)
                 self._gpu_sim = sim
                 self.engine_label = format_live_engine_label(sim)
+        init_live_sew_ramp(self)
 
     @property
     def is_sleeping(self):
@@ -371,6 +366,7 @@ class LiveDrapeSession:
         free_mask = ~pin_mask
         apply_live_wind_drag(self, free_mask, dt)
         apply_unbutton_lapel_bias(self, free_mask, dt)
+        sew_rest = step_live_sew_ramp(self)
         if self._gpu_sim is not None and not self.pass_through:
             prev_step_pos = self.pos.copy()
             brush_hit = self._apply_brushes(free_mask, grab_center, grab_delta, grab_radius_m, smooth_center, smooth_radius_m, smooth_strength)
@@ -422,11 +418,18 @@ class LiveDrapeSession:
                 brush_any = True
             _xpbd_project(self.pos, self.edges, eff_rest, pin_mask, 0.5 * stretch_k)
             _xpbd_project(self.pos, self.bends, self.bend_rest, pin_mask, 0.35 * bend_k)
-            # Button-to-hole fastener pull springs (when fastener row is authored on placket).
-            for va, vb in self.button_pairs:
+            # Button-to-hole & loose sewing springs (ramped progressively for wide gather gaps).
+            st_sc = getattr(self, "_stitch_scale", None)
+            st_rr = getattr(self, "_stitch_rest", None)
+            for si, (va, vb) in enumerate(self.button_pairs):
+                s_wt = float(st_sc[si]) if (st_sc is not None and si < len(st_sc)) else 1.0
+                if s_wt <= 0.0:
+                    continue
+                base_r = float(st_rr[si]) if (st_rr is not None and si < len(st_rr)) else 0.002
+                tgt_r = float(sew_rest[si]) if (sew_rest is not None and si < len(sew_rest)) else base_r
                 diff = self.pos[vb] - self.pos[va]
-                if (dist := float(np.linalg.norm(diff))) > 0.002:
-                    corr = diff * ((dist - 0.002) / dist) * 0.35
+                if (dist := float(np.linalg.norm(diff))) > tgt_r:
+                    corr = diff * ((dist - tgt_r) / dist) * min(0.5, 0.35 * s_wt)
                     if free_mask[va]:
                         self.pos[va] += corr
                     if free_mask[vb]:

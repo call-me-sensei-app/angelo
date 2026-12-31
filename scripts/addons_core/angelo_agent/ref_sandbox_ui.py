@@ -32,13 +32,16 @@ WHY = n_("Pose hands and live-draping clothing folds with Notan, Line Art, light
 GLYPH = "garment_studio"
 _MSG_NO_SCENE = n_("No active scene available.")
 _MSG_STAGED_HAND = n_("Spawned {style} reference hand ({pose}).")
+_MSG_STAGED_POSE = n_("Staged 3D pose '{title}'.")
 _MSG_STAGED_CLOTH = n_("Draped {garment} on {body} ({pose}).")
 _MSG_POSED_HAND = n_("Applied hand pose '{pose}' ({bones} bones).")
+_MSG_POSED_STARTER = n_("Applied 3D pose '{title}' ({bones} bones).")
 _MSG_POSED_CLOTH = n_("Updated pose '{pose}' with live cloth drape.")
 _MSG_FOLD_SAVED = n_("Saved fold snapshot '{name}' as a Shape Key.")
 _MSG_LOOK_APPLIED = n_("Applied {shading} study look with {lighting} lighting.")
 _MSG_VIEW_FRAMED = n_("Framed {view} reference camera.")
 _MSG_CAPTURE_OK = n_("Saved reference PNG to {path}.")
+_MSG_PACK_OK = n_("Exported {count} reference passes to {path}.")
 _MSG_LIVE_PULL = n_("Live Pull active: drag cloth, W wind, R redrape, Enter commit.")
 _MSG_CUSTOM_OK = n_("Fitted custom garment '{name}' onto mannequin — ready to pose & drape.")
 _MSG_LIMB_OK = n_("Posed {limb} with live cloth drape.")
@@ -172,6 +175,48 @@ class _RefSandboxSource:
                         layer.update()
                     card_ctx.push_undo(iface_(TITLE))
                     return True, "success", rpt_(_MSG_STAGED_HAND, style=params["hand_style"], pose=params["hand_pose"]), ""
+                if subj == "POSES":
+                    from .studios.pose_library.pose_bank_apply import apply_starter_pose_to_scene
+                    from .studios.pose_library.pose_bank_data import get_starter_pose
+
+                    pid = str(params.get("pose_id") or "contrapposto_classic").strip().lower()
+                    pspec = get_starter_pose(pid) or get_starter_pose("contrapposto_classic")
+                    custom_arm = arm if (arm is not None and REF_SANDBOX_PROP not in arm) else None
+                    partner_arm = None
+                    partner_body = None
+                    if custom_arm is None:
+                        _clear_previous_sandbox(scene)
+                        if pspec["is_duo"]:
+                            arm, body, partner_arm, partner_body, floor_obj = build.spawn_duo_mannequins(
+                                scene, cut=params["cut"],
+                            )
+                            arm.hide_viewport = True
+                            partner_arm.hide_viewport = True
+                        else:
+                            arm, body, floor_obj = build.spawn_studio_mannequin(scene, cut=params["cut"], mode="POSES")
+                            arm.hide_viewport = True
+                    else:
+                        arm = custom_arm
+                    if layer is not None:
+                        layer.update()
+                    rec = apply_starter_pose_to_scene(
+                        scene, arm, pid, partner_armature=partner_arm,
+                        blend_factor=float(params.get("pose_blend", 1.0)),
+                        mirror=bool(params.get("pose_mirror", False)),
+                        view_layer=layer,
+                    )
+                    meshes = [o for o in (body, partner_body) if o is not None] or _study_meshes(scene, body, garment, hand_arm)
+                    if meshes:
+                        look.apply_study_shading(meshes, shading=params["shading"],
+                                                 shadow_threshold=params["shadow_threshold"], line_width_mm=params["line_width_mm"])
+                        look.apply_study_lighting(scene, meshes, preset=params["lighting"])
+                        look.frame_reference_camera(scene, meshes, camera_view="THREE_QUARTER", area=area)
+                        look.apply_study_viewport_look(scene, area=area, shading=params["shading"])
+                    if layer is not None:
+                        layer.update()
+                    card_ctx.push_undo(iface_(TITLE))
+                    return True, "success", rpt_(_MSG_STAGED_POSE, title=rec["title"]), ""
+
                 custom_body = body if (body is not None and REF_SANDBOX_PROP not in body) else None
                 _clear_previous_sandbox(scene, keep_custom_body=custom_body)
                 floor_obj = None
@@ -187,6 +232,31 @@ class _RefSandboxSource:
                     scene, body, arm, garment=params["garment"], fit=params["fit"],
                     skirt_length=params["skirt_length"], unbutton_top=params["unbutton_top"], sim_steps=16,
                 )
+                if subj == "POSES":
+                    from .studios.pose_library.pose_bank_apply import apply_starter_pose_to_scene
+                    from .studios.pose_library.pose_bank_data import get_starter_pose
+
+                    pid = str(params.get("pose_id") or "contrapposto_classic").strip().lower()
+                    pspec = get_starter_pose(pid)
+                    if pspec is None:
+                        raise ValueError(f"Unknown pose '{pid}'")
+                    partner_arm = next(
+                        (o for o in scene.objects if o.type == "ARMATURE" and o != arm and o.get(REF_ROLE_PROP) == "MANNEQUIN_PARTNER_ARMATURE"),
+                        None,
+                    )
+                    if arm is None or (pspec["is_duo"] and partner_arm is None and REF_SANDBOX_PROP in (arm or {})):
+                        return self.apply("stage", params, host=host)
+                    rec = apply_starter_pose_to_scene(
+                        scene, arm, pid, partner_armature=partner_arm,
+                        blend_factor=float(params.get("pose_blend", 1.0)),
+                        mirror=bool(params.get("pose_mirror", False)),
+                        view_layer=layer,
+                    )
+                    if layer is not None:
+                        layer.update()
+                    card_ctx.push_undo(iface_(TITLE))
+                    return True, "success", rpt_(_MSG_POSED_STARTER, title=rec["title"], bones=rec["bones_applied"]), ""
+
                 ops.apply_body_pose_and_drape(
                     scene, arm, body, g_obj, body_pose=params["body_pose"],
                     stiffness=params["stiffness"], creases=params["creases"],
@@ -222,6 +292,31 @@ class _RefSandboxSource:
                         layer.update()
                     card_ctx.push_undo(iface_(TITLE))
                     return True, "success", rpt_(_MSG_POSED_HAND, pose=rec["hand_pose"], bones=rec["bones_written"]), ""
+                if subj == "POSES":
+                    from .studios.pose_library.pose_bank_apply import apply_starter_pose_to_scene
+                    from .studios.pose_library.pose_bank_data import get_starter_pose
+
+                    pid = str(params.get("pose_id") or "contrapposto_classic").strip().lower()
+                    pspec = get_starter_pose(pid)
+                    if pspec is None:
+                        raise ValueError(f"Unknown pose '{pid}'")
+                    partner_arm = next(
+                        (o for o in scene.objects if o.type == "ARMATURE" and o != arm and o.get(REF_ROLE_PROP) == "MANNEQUIN_PARTNER_ARMATURE"),
+                        None,
+                    )
+                    if arm is None or (pspec["is_duo"] and partner_arm is None and REF_SANDBOX_PROP in (arm or {})):
+                        return self.apply("stage", params, host=host)
+                    rec = apply_starter_pose_to_scene(
+                        scene, arm, pid, partner_armature=partner_arm,
+                        blend_factor=float(params.get("pose_blend", 1.0)),
+                        mirror=bool(params.get("pose_mirror", False)),
+                        view_layer=layer,
+                    )
+                    if layer is not None:
+                        layer.update()
+                    card_ctx.push_undo(iface_(TITLE))
+                    return True, "success", rpt_(_MSG_POSED_STARTER, title=rec["title"], bones=rec["bones_applied"]), ""
+
                 ops.apply_body_pose_and_drape(
                     scene, arm, body, garment, body_pose=params["body_pose"],
                     stiffness=params["stiffness"], creases=params["creases"],
@@ -233,6 +328,31 @@ class _RefSandboxSource:
 
             if action == "limb_pose":
                 rots = _limb_rotations_from_params(params)
+                if subj == "POSES":
+                    from .studios.pose_library.pose_bank_apply import apply_starter_pose_to_scene
+                    from .studios.pose_library.pose_bank_data import get_starter_pose
+
+                    pid = str(params.get("pose_id") or "contrapposto_classic").strip().lower()
+                    pspec = get_starter_pose(pid)
+                    if pspec is None:
+                        raise ValueError(f"Unknown pose '{pid}'")
+                    partner_arm = next(
+                        (o for o in scene.objects if o.type == "ARMATURE" and o != arm and o.get(REF_ROLE_PROP) == "MANNEQUIN_PARTNER_ARMATURE"),
+                        None,
+                    )
+                    if arm is None or (pspec["is_duo"] and partner_arm is None and REF_SANDBOX_PROP in (arm or {})):
+                        return self.apply("stage", params, host=host)
+                    rec = apply_starter_pose_to_scene(
+                        scene, arm, pid, partner_armature=partner_arm,
+                        blend_factor=float(params.get("pose_blend", 1.0)),
+                        mirror=bool(params.get("pose_mirror", False)),
+                        view_layer=layer,
+                    )
+                    if layer is not None:
+                        layer.update()
+                    card_ctx.push_undo(iface_(TITLE))
+                    return True, "success", rpt_(_MSG_POSED_STARTER, title=rec["title"], bones=rec["bones_applied"]), ""
+
                 ops.apply_body_pose_and_drape(
                     scene, arm, body, garment, limb_rotations=rots,
                     stiffness=params["stiffness"], creases=params["creases"],
@@ -277,6 +397,31 @@ class _RefSandboxSource:
                 return True, "success", rpt_(_MSG_CUSTOM_OK, name=g_obj.name), ""
 
             if action == "redrape":
+                if subj == "POSES":
+                    from .studios.pose_library.pose_bank_apply import apply_starter_pose_to_scene
+                    from .studios.pose_library.pose_bank_data import get_starter_pose
+
+                    pid = str(params.get("pose_id") or "contrapposto_classic").strip().lower()
+                    pspec = get_starter_pose(pid)
+                    if pspec is None:
+                        raise ValueError(f"Unknown pose '{pid}'")
+                    partner_arm = next(
+                        (o for o in scene.objects if o.type == "ARMATURE" and o != arm and o.get(REF_ROLE_PROP) == "MANNEQUIN_PARTNER_ARMATURE"),
+                        None,
+                    )
+                    if arm is None or (pspec["is_duo"] and partner_arm is None and REF_SANDBOX_PROP in (arm or {})):
+                        return self.apply("stage", params, host=host)
+                    rec = apply_starter_pose_to_scene(
+                        scene, arm, pid, partner_armature=partner_arm,
+                        blend_factor=float(params.get("pose_blend", 1.0)),
+                        mirror=bool(params.get("pose_mirror", False)),
+                        view_layer=layer,
+                    )
+                    if layer is not None:
+                        layer.update()
+                    card_ctx.push_undo(iface_(TITLE))
+                    return True, "success", rpt_(_MSG_POSED_STARTER, title=rec["title"], bones=rec["bones_applied"]), ""
+
                 ops.apply_body_pose_and_drape(
                     scene, arm, body, garment, stiffness=params["stiffness"], creases=params["creases"],
                     unbutton_top=params["unbutton_top"], wind_speed=params["wind_speed"],
@@ -323,6 +468,21 @@ class _RefSandboxSource:
                 v = params.get("camera_view", "FRONT")
                 look.frame_reference_camera(scene, meshes, camera_view=v, area=area)
                 return True, "info", rpt_(_MSG_VIEW_FRAMED, view=v), ""
+
+            if action in ("export_pack", "export_multi_pack"):
+                from .studios.pose_library.pose_bank_data import get_starter_pose
+
+                pmode = "MULTI_ANGLE_PACK" if action == "export_multi_pack" else "PASS_PACK"
+                pspec = get_starter_pose(params.get("pose_id")) if subj == "POSES" else None
+                desc = pspec["prompt"] if pspec else ""
+                out_dir = pal.resolve_project_output_dir(subdir=f"Reference/PosePack_{int(time.time())}")
+                rec = look.export_reference_pack(
+                    scene, meshes, output_dir=out_dir, pack_mode=pmode,
+                    camera_view=("PALM" if subj == "HANDS" else "FRONT"),
+                    line_width_mm=params["line_width_mm"], lighting=params["lighting"],
+                    pose_description=desc, area=area,
+                )
+                return True, "success", rpt_(_MSG_PACK_OK, count=rec["file_count"], path=rec["output_dir"]), ""
 
             if action == "capture_png":
                 fname = f"angelo-ref-{subj.lower()}-{int(time.time())}.png"

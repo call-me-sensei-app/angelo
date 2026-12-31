@@ -341,7 +341,10 @@ def compare_turnaround_angles(
     for o in targets:
         v, t = _mesh_world_tris(o, dg, fallback_depsgraph)
         if len(v) and len(t):
-            mesh_groups.append({"verts": v, "tris": t, "albedo": (0.42, 0.56, 0.74), "is_target": True})
+            mesh_groups.append({
+                "verts": v, "tris": t, "albedo": (0.42, 0.56, 0.74), "is_target": True,
+                "name": o.name, "lock_id": str(o.get("angelo_hair_lock_id") or o.name),
+            })
     if not mesh_groups:
         raise RefusalError("Target meshes contain zero triangles", code="VALIDATION")
 
@@ -396,6 +399,12 @@ def compare_turnaround_angles(
                 diff_ref_mask = aligned_mask
             if eff_rmode == "OUTLINE_DIFF":
                 diff_u8 = trend.build_outline_diff_panel(model_u8, model_mask, diff_ref_mask)
+            elif eff_rmode == "SEMANTIC_DIFF":
+                from . import hair_semantic_diff as hsd
+                sem_summary, diff_u8 = hsd.compute_turnaround_semantic_diff(
+                    mesh_groups, cid, center, half_ext, res, diff_ref_mask, model_u8,
+                )
+                metrics = {**(metrics or {}), "semantic_diff": sem_summary}
 
         pair_u8 = trend.compose_turnaround_pair(
             display_ref, model_u8, label, metrics=metrics, diff_u8=diff_u8,

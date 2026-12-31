@@ -218,7 +218,7 @@ class DetailCard(HeldTargets, kit.BaseCard):
         return b
 
     def _panels(self, b):
-        b.paragraph(iface_(ON_MESH, name=self.mesh) if self.mesh else iface_(NO_MESH), 13, kit.MUTED)
+        b.paragraph(iface_(ON_MESH, name=self.mesh) if self.mesh else iface_(NO_MESH), 13, kit.MUTED, role="label")
         self._steps(b, "faces", FACES, self.state["faces"])
         for action, label, table in (("size", SIZE, SIZES), ("depth", DEPTH, DEPTHS), ("greebles", GREEBLE, GREEBLES)):
             self._label(b, label)
@@ -227,7 +227,7 @@ class DetailCard(HeldTargets, kit.BaseCard):
         b.buttons([("apply", "panels", iface_(ADD_PANELS), "primary", self.ready())])
 
     def _pieces(self, b):
-        b.paragraph(iface_(ON_MESH, name=self.mesh) if self.mesh else iface_(NO_MESH_PIECES), 13, kit.MUTED)
+        b.paragraph(iface_(ON_MESH, name=self.mesh) if self.mesh else iface_(NO_MESH_PIECES), 13, kit.MUTED, role="label")
         self._steps(b, "faces", FACES, self.state["faces"])
         b.gap(8)
         kind = self.state["piece_kind"]

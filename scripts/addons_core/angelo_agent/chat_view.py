@@ -470,7 +470,7 @@ def _draw_chat():
                                  changed if shown_changes else 0, changed_files if shown_changes else 0,
                                  added + written_files, removed + deleted_files, consent=shown_consent)
         if not waiting and state.pop("composer_hidden", False):
-            state["focus_request"] = state["focused"] = True  # The field takes the keyboard once it can be used.
+            state["focus_request"] = state["focused"] = True; chat_composer.touch_caret(state)  # The field takes the keyboard once it can be used.
         if waiting:
             state["composer_hidden"] = True   # Nothing to type into yet: Tab and Return choose a connect option.
         if rules_sheet.is_open(state):   # The Rules page over the transcript's top; the composer edits the rules.
@@ -1034,8 +1034,7 @@ class ANGELO_OT_chat_input(bpy.types.Operator):
                 chat_cover_input.popover_event(popover_event, bpy.context, controller, state, event, x, y, window=self.window_pointer)
             if not state.get("popover") and not state.get("blur_request"):   # A surface the row opened keeps it.
                 self.release_keyboard(areas)
-                self.focused_area = area.session_uid
-                state["focused"] = True
+                routing.focus_composer(self, areas, _views, area)
             area.tag_redraw()
             return {'RUNNING_MODAL'}
         plain = canvas_rtl.pointer_x(x, region.width / scale)  # The composer's text field is never mirrored.
@@ -1043,12 +1042,12 @@ class ANGELO_OT_chat_input(bpy.types.Operator):
             return {'RUNNING_MODAL'}
         if event.type == 'MOUSEMOVE' and self.dragging and area.spaces.active.history:
             composer_input.drag(state, rules_sheet.line_of(state, area.spaces.active), plain, y, area.session_uid)
-            area.tag_redraw()
+            chat_composer.touch_caret(state); area.tag_redraw()
             return {'RUNNING_MODAL'}
         if not covered and composer_scroll.handle(event, state, area, plain, y, scale):   # The draft's wheel, trackpad and bar.
             self.pending_click = None
             if event.type == 'LEFTMOUSE' and event.value == 'PRESS':   # Its bar is the field's: editing goes on.
-                self.focused_area, state["focused"] = area.session_uid, True
+                routing.focus_composer(self, areas, _views, area)
             return {'RUNNING_MODAL'}
         if not covered and composer_chips.wheel(event, state, area, x, y, scale):
             self.pending_click = None
@@ -1077,13 +1076,9 @@ class ANGELO_OT_chat_input(bpy.types.Operator):
                 # Caret, word (double-click), paragraph (triple-click) or Shift's extension, on the scrolled rows.
                 caret = composer_input.press(state, rules_sheet.line_of(state, area.spaces.active), plain, y, time.monotonic(),
                                              composer_input.double_click_seconds(context), event.shift)
-                self.focused_area = area.session_uid
-                state["focused"] = True
-                self.anchor, self.dragging = caret, True
-                self.pending_click = None
-                self.selected_all = False
-                area.tag_redraw()
-                return {'RUNNING_MODAL'}
+                routing.focus_composer(self, areas, _views, area)
+                self.anchor, self.dragging, self.pending_click, self.selected_all = caret, True, None, False
+                area.tag_redraw(); return {'RUNNING_MODAL'}
             hits = state.get("hits", []) if state.get("hit_region") == (region.width, region.height) else []
             select = (not covered and not rules_sheet.is_open(state) and state.get("session") == controller.state["id"]
                       and state.get("hit_region") == (region.width, region.height))
@@ -1107,6 +1102,9 @@ class ANGELO_OT_chat_input(bpy.types.Operator):
             if select and chat_selection.press(state, plain, y, measure):
                 area.tag_redraw()
                 return {'RUNNING_MODAL'}
+            if (not covered and not state.get("composer_hidden") and area.spaces.active.history
+                    and inside(state.get("composer_card", (0, 0, 0, 0)), x, y) and state.get("composer", (0, 0, 0, 0))[2] > 0):
+                routing.focus_composer(self, areas, _views, area); area.tag_redraw(); return {'RUNNING_MODAL'}
         if event.type == 'LEFTMOUSE' and event.value == 'RELEASE' and self.pending_click:
             rect, action, value, pointer = self.pending_click
             self.pending_click = None
@@ -1116,7 +1114,7 @@ class ANGELO_OT_chat_input(bpy.types.Operator):
                 with context.temp_override(window=window, area=area, region=region):
                     _clicked(controller, action, value)
                 if state.pop("focus_request", False):
-                    self.focused_area, state["focused"] = area.session_uid, True
+                    routing.focus_composer(self, areas, _views, area)
                 area.tag_redraw()
             return {'RUNNING_MODAL'}
         if (event.value != 'PRESS' and not canvas_controls.releases(event, state)) or not area.spaces.active.history:
@@ -1133,9 +1131,10 @@ class ANGELO_OT_chat_input(bpy.types.Operator):
 
         if composer_ime.handle(event, window, state, rules_sheet.line_of(state, area.spaces.active), controller.state["id"], controller,
                                accepts=not state.get("composer_hidden")):   # Composition, commit, the IME's own keys.
+            if not state.get("composer_hidden"):
+                routing.focus_composer(self, areas, _views, area)
             composer_mention_ui.refresh(state, rules_sheet.line_of(state, area.spaces.active), controller)
-            area.tag_redraw()
-            return {'RUNNING_MODAL'}
+            area.tag_redraw(); return {'RUNNING_MODAL'}
         if chat_cover_input.mention_first(event, state, area, controller, window=window):   # The open @ list's keys are its own.
             return {'RUNNING_MODAL'}
         handled = chat_key_arming.key(event, state, area.tag_redraw, controller, activate_control, region, window, area)
@@ -1163,18 +1162,19 @@ class ANGELO_OT_chat_input(bpy.types.Operator):
         self.selected_all = False   # Select all is a selection like any other (state["selection"]).
         typed = lambda s, l, t: composer_input.insert(s, l, t, session=controller.state["id"], controller=controller)  # noqa: E731
         if composer_mention_ui.key(event, state, line, controller, typed):   # The @ list's Up, Down, Return, Tab, Esc.
-            area.tag_redraw()
-            return {'RUNNING_MODAL'}
+            routing.focus_composer(self, areas, _views, area); area.tag_redraw(); return {'RUNNING_MODAL'}
         if event.type in {'RET', 'NUMPAD_ENTER'} and not event.shift and not rules_sheet.is_open(state):
             with context.temp_override(window=window, area=area, region=region):
                 self.just_sent = (event.mouse_x, event.mouse_y) if 'FINISHED' in console.execute(bpy.context) else None
-            state["selection"] = None
-        elif event.type in {'RET', 'NUMPAD_ENTER'}:   # Shift+Enter: a line of its own, one Undo step.
-            composer_input.insert(state, line, "\n", "newline", session=controller.state["id"], controller=controller)
-        elif not composer_input.key(event, state, line, context.window_manager, scale, session=controller.state["id"], controller=controller):
-            # The platform's text-field keys (composer_keys), typing, and the draft's own Undo; anything else, and
-            # Undo with no draft history, is Blender's, except what the Console keymap under the chat would type.
-            return {'RUNNING_MODAL'} if over_chat and edits_field(event) else {'PASS_THROUGH'}
+            state["selection"] = None; chat_composer.touch_caret(state)
+        else:
+            if event.type in {'RET', 'NUMPAD_ENTER'}:   # Shift+Enter: a line of its own, one Undo step.
+                composer_input.insert(state, line, "\n", "newline", session=controller.state["id"], controller=controller)
+            elif not composer_input.key(event, state, line, context.window_manager, scale, session=controller.state["id"], controller=controller):
+                # The platform's text-field keys (composer_keys), typing, and the draft's own Undo; anything else, and
+                # Undo with no draft history, is Blender's, except what the Console keymap under the chat would type.
+                return {'RUNNING_MODAL'} if over_chat and edits_field(event) else {'PASS_THROUGH'}
+            routing.focus_composer(self, areas, _views, area)
         composer_mention_ui.refresh(state, line, controller)   # An @ word at the caret opens the list; else it closes.
         area.tag_redraw()
         return {'RUNNING_MODAL'}
@@ -1202,8 +1202,9 @@ def animate_popovers():
     marble_host.poll()  # Starts the marble wait's own timer when the drawn chat runs a turn.
     from .approval_review import prepare_canvas_reviews
     animated = prepare_canvas_reviews()
-    from . import chat_history
+    from . import chat_composer, chat_history
     manager = bpy.context.window_manager
+    caret = chat_composer.caret_blink_interval(manager, _views)
     if live_windows.settled(manager):
         # A screenless window's area inventory is unknown, not closed. Preserve its editor state until complete.
         windows = live_windows.every_window(manager)
@@ -1213,7 +1214,7 @@ def animate_popovers():
         for key in [key for key in _shape_batches if key[0] and key[0] not in live_numbers]:
             _shape_batches.pop(key)
     if not any(isinstance(v, dict) and v.get("popover") for v in _views.values()):
-        return 1 / 60 if animated else 1.0
+        return 1 / 60 if animated else (caret or 1.0)
     reduce_motion = getattr(bpy.context.preferences.view, "use_reduce_motion", False)
     for window in live_windows.windows(bpy.context.window_manager):
         for area in live_windows.areas(window):
@@ -1247,6 +1248,7 @@ def reload_fonts():
 def register():
     global _handler, _enabled, _input_generation
     _input_generation += 1
+    from . import chat_composer; chat_composer.reset_caret_blink()
     reload_fonts()
     bpy.utils.register_class(ANGELO_OT_chat_input)
     chat_selection.register_keymap(bpy.context.window_manager.keyconfigs.addon, ANGELO_OT_chat_input.bl_idname)
@@ -1261,6 +1263,7 @@ def register():
 def unregister():
     global _handler, _enabled
     _enabled = False
+    from . import chat_composer; chat_composer.reset_caret_blink()
     if bpy.app.timers.is_registered(animate_popovers):
         bpy.app.timers.unregister(animate_popovers)
     from . import marble_host

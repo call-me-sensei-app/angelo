@@ -72,9 +72,13 @@ def _negotiate_mode(params):
 
 def _catalog_summary_text(result):
     """Concise human/agent one-line summary for MCP text content (full payload lives in structuredContent)."""
-    if result.get("batch") and isinstance(result.get("results"), dict):
-        parts = [_catalog_summary_text(sub) for sub in result["results"].values() if isinstance(sub, dict)]
-        return "; ".join(parts) if parts else "Batch catalog search completed."
+    if result.get("batch"):
+        if isinstance(result.get("results"), dict):
+            parts = [(_catalog_summary_text(sub) if isinstance(sub, dict) else f"{qk}: {', '.join(map(str, sub))}" if isinstance(sub, list) else str(sub))
+                     for qk, sub in result["results"].items()]
+            return "; ".join(p for p in parts if p) or "Batch catalog search completed."
+        ref = result.get("full_ref")
+        return f"Batch catalog search truncated (use SLICE {ref})." if ref else "Batch catalog search completed."
     if result.get("family_index"):
         return f"Action family index: {int(result.get('total_actions', 0))} actions across {int(result.get('domain_count', 0))} domains."
     matches = result.get("matches") or []
@@ -90,8 +94,11 @@ def _catalog_summary_text(result):
         return f"Found {len(matches)}/{total} features for {query!r}: {names}" if matches else f"Found 0/{total} features for {query!r}."
     if scope == "TOOL":
         total = int(result.get("total_tools", len(matches)))
-        names = ", ".join(str(m.get("name", m.get("kind", ""))) for m in matches[:10])
-        return f"Found {len(matches)}/{total} tools for {query!r}: {names}" if matches else f"Found 0/{total} tools for {query!r}."
+        names = ", ".join(f"{m.get('name', m.get('kind', ''))}{' [via ' + m['call_via'] + ']' if m.get('call_via') else ''}" for m in matches[:10])
+        unavail = result.get("unavailable_in_mode") or []
+        u_note = f" Unavailable in mode: {unavail[0].get('tool')} -> {unavail[0].get('use_instead', '')}" if unavail else ""
+        return (f"Found {len(matches)}/{total} tools for {query!r}: {names}.{u_note}" if matches
+                else f"Found 0/{total} callable tools for {query!r}.{u_note}")
     if scope == "NODE_TYPE":
         total = int(result.get("total_matched", len(matches)))
         names = ", ".join(str(m.get("bl_idname", "")) for m in matches[:10])
@@ -107,20 +114,16 @@ def _catalog_summary_text(result):
 
 
 def _coerce_arguments(name, arguments):
-    if not isinstance(name, str) or not isinstance(arguments, dict):
+    if not isinstance(name, str) or not isinstance(arguments, dict) or not arguments or name in HIDDEN_NAMES or name in AGENT_NAMES or name == _mcp_tools.CALL_TOOL_NAME:
         return arguments
     from . import schema_dialects
     if name == CATALOG_TOOL_NAME:
-        from . import v330_tools_registry
-        tool_map = {CATALOG_TOOL_NAME: v330_tools_registry.CATALOG_SEARCH_TOOL}
-    elif name in _mcp_tools.DIRECT_NAMES:
-        from . import tool_specs
-        tool_map = tool_specs.TOOL_MAP
+        from . import v330_tools_registry; tool_map = {CATALOG_TOOL_NAME: v330_tools_registry.CATALOG_SEARCH_TOOL}
     elif name in PART_NAMES:
-        from .external_mcp_tools import PART_TOOLS
-        tool_map = {t["name"]: t for t in PART_TOOLS}
-    else:
-        return arguments
+        from .external_mcp_tools import PART_TOOLS; tool_map = {t["name"]: t for t in PART_TOOLS}
+    elif name in _mcp_tools.DIRECT_NAMES:
+        from . import tool_specs; tool_map = tool_specs.TOOL_MAP
+    else: return arguments
     coerced, _warnings = schema_dialects.coerce_direct_arguments(name, arguments, tool_map)
     return coerced
 
@@ -324,7 +327,9 @@ class Server(AgentTools, DirectTools, HiddenTools):
                 hint = {"ok": False, "error_code": "VALIDATION_ERROR", "tool": CATALOG_TOOL_NAME, "message": msg}
             payload = {"code": "invalid", "message": msg, "recovery_hint": hint}
             return {"content": [{"type": "text", "text": msg}], "structuredContent": payload, "isError": True}
-        result = v330_tools_registry.execute_catalog_search(validated)
+        from . import mcp_tool_routing as _mtr
+        tctx = _mtr.mode_tool_catalog_context(self._active_mode()) if validated.get("scope") == "TOOL" else None
+        result = v330_tools_registry.execute_catalog_search(validated, tool_context=tctx)
         if self._active_mode() == "headless":
             from . import coding_agent_dispatch, context_budget
             bg = self._get_background()
@@ -345,7 +350,7 @@ class Server(AgentTools, DirectTools, HiddenTools):
 
     def _unknown_tool_error(self, name):
         text = "Unknown tool %r: call tools/list for Angelo's available tools" % (name,)
-        candidates = sorted(_mcp_tools.ALL_NAMES | {CATALOG_TOOL_NAME})
+        candidates = sorted(_mcp_tools.ALL_NAMES | {CATALOG_TOOL_NAME, _mcp_tools.CALL_TOOL_NAME})
         close = difflib.get_close_matches(str(name or ""), candidates, n=3, cutoff=0.4)
         hint = {
             "ok": False,
@@ -377,21 +382,17 @@ class Server(AgentTools, DirectTools, HiddenTools):
             return self._call_dispatch(identity, name, arguments, params, _hzl)
 
     def _call_dispatch(self, identity, name, arguments, params, _hzl):
-        if name == CATALOG_TOOL_NAME:
-            return self._catalog_search_call(arguments)
-        if name not in _mcp_tools.ALL_NAMES:
-            return self._unknown_tool_error(name)
-        from . import headless_mcp_contract as _hmc
-        scope = _hmc.acts_on(name)
-        if self._active_mode() == "headless" and scope in ("window", "parallel", "hidden_control"):
-            payload = {
-                "code": "not_available",
-                "message": (f"{name} requires Angelo's desktop window and is unavailable in --mode headless. "
-                            "Use angelo_open_file, angelo_query, angelo_measure, angelo_view, and angelo_scene_program."),
-                "acts_on": scope,
-            }
-            return {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}],
-                    "structuredContent": payload, "isError": True}
+        from . import headless_mcp_contract as _hmc, mcp_tool_routing as _mtr
+        if name == CATALOG_TOOL_NAME: return self._catalog_search_call(arguments)
+        if name == _mtr.CALL_TOOL_NAME: return _mtr.dispatch_call_tool(self, identity, arguments, params=params)
+        is_headless = self._active_mode() == "headless"
+        if is_headless and name in _hmc.HEADLESS_TOOL_SET:
+            scope = _hmc.acts_on(name)
+        else:
+            if name not in _mcp_tools.ALL_NAMES: return self._unknown_tool_error(name)
+            scope = _hmc.acts_on(name)
+            if is_headless and (scope in ("window", "parallel", "hidden_control") or name not in _mtr.headless_callable_tools()):
+                return _mtr.headless_refusal_response(name, scope)
         arguments, auto_open_meta = _hzl.maybe_auto_open_session(self, name, arguments)
         if isinstance(auto_open_meta, dict) and auto_open_meta.get("error_result") is not None:
             return auto_open_meta["error_result"]
@@ -408,7 +409,7 @@ class Server(AgentTools, DirectTools, HiddenTools):
         if name == "angelo_scene_program":
             from .agent_catalog_ux import is_pure_catalog_program, run_pure_catalog_program
             if is_pure_catalog_program(arguments):
-                value = run_pure_catalog_program(arguments)
+                value = run_pure_catalog_program(arguments, tool_context=_mtr.mode_tool_catalog_context(self._active_mode()))
                 summary = "; ".join(
                     _catalog_summary_text(op.get("result") or {}) for op in value.get("operation_results") or ()
                 ) or "Catalog search completed."
@@ -423,13 +424,13 @@ class Server(AgentTools, DirectTools, HiddenTools):
             auto_open_meta = _hzl.maybe_auto_open_default_blank_session(self, name, arguments)
             if isinstance(auto_open_meta, dict) and auto_open_meta.get("error_result") is not None:
                 return auto_open_meta["error_result"]
-        if name in _mcp_tools.DIRECT_NAMES or name in PART_NAMES:
-            return _hzl.attach_auto_open_meta(self.direct(identity, name, arguments, params), auto_open_meta)
         if name in HIDDEN_NAMES:   # Angelo without its window (doc/angelo/mcp_headless_window.rst).
             result = self.hidden_tool(name, arguments)
             if result is not None:
                 return _hzl.attach_auto_open_meta(result, auto_open_meta)
             name, arguments = "angelo_read", {"wait_seconds": 3}   # A decline is a row there: read it.
+        if (is_headless and name in _hmc.HEADLESS_TOOL_SET) or name in PART_NAMES or (name not in AGENT_NAMES and name in _mcp_tools.DIRECT_NAMES):
+            return _hzl.attach_auto_open_meta(self.direct(identity, name, arguments, params), auto_open_meta)
         return _hzl.attach_auto_open_meta(self.agent(identity, name, arguments, params), auto_open_meta)
 
 

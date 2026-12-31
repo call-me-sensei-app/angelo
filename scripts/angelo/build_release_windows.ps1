@@ -5,55 +5,25 @@
   The full-feature Windows x64 build and its MSI: the Windows counterpart of build_release_macos.sh.
 
 .DESCRIPTION
-  Blender's blender_release.cmake (Cycles with the CUDA, OptiX, HIP, HIP RT and oneAPI devices and their
-  precompiled kernels, as Blender's own Windows release; OpenVDB, USD, Alembic, FFmpeg, audio, i18n and the rest of
-  the release feature set) plus the Explorer thumbnail handler BlendThumb.dll, with Angelo's identity, icons and
-  installer art from scripts/modules/angelo_identity.json. make.bat lite stays the editor-validation build.
+  Blender's blender_release.cmake (Cycles CUDA/OptiX/HIP/HIP RT/oneAPI + precompiled kernels, OpenVDB, USD, Alembic,
+  FFmpeg, audio, i18n) plus BlendThumb.dll, with Angelo's identity/art from scripts/modules/angelo_identity.json.
+  Configures VS 2022 ClangCL (clang-cl/lld-link) with WITH_STRICT_BUILD_OPTIONS, builds INSTALL, and with -Package
+  packs Angelo-<version>-windows-x64.msi via cpack -G WIX and records angelo-release-build.json.
 
-  Configures with the Visual Studio 2022 generator (as make.bat) and its ClangCL toolset: clang-cl and lld-link, the
-  compiler and flags of official Blender's Windows release (windows_release_toolchain.ps1; refused when Visual Studio
-  lacks them), in vcvars64's developer environment. With WITH_STRICT_BUILD_OPTIONS, a library or GPU
-  toolkit that CMake cannot find fails the configure instead of quietly turning a release feature off. Then it
-  checks the cache for every release feature before compiling, builds the INSTALL target and, with -Package, runs
-  cpack -G WIX for Angelo-<version>-windows-x64.msi. The built app must report clang-cl's flags (release_checks.py
-  windows-toolset). angelo-release-build.json in the build folder records the commit, libraries, toolset (compiler,
-  linker, generator toolset), toolkits, features and the MSI's size and SHA-256.
+  With -Sign (-Package required), Authenticode-signs staged binaries and the MSI via scripts/angelo/sign_windows.ps1
+  (Cloud KMS CNG or Artifact Signing, RFC 3161 timestamps) after checking update_keys.json (-AllowNoUpdateKey for
+  rehearsals). Never fetches dependencies/LFS or touches installed Blender. Runbook: doc/angelo/releasing.rst.
 
-  With -Sign (a release; needs -Package), every binary CPack stages is Authenticode-signed before WiX packs it,
-  then the MSI is signed and checked file by file (scripts/angelo/sign_windows.ps1: a Cloud KMS key through the
-  Cloud KMS CNG provider, or Azure Artifact Signing with ANGELO_SIGN_BACKEND=ArtifactSigning; RFC 3161 timestamps). The certificate, KMS key and signtool are checked before anything
-  compiles, and so is the shipped update_keys.json (a release must be able to verify the update feed;
-  -AllowNoUpdateKey is for rehearsals). Runbook: doc/angelo/releasing.rst.
+  Pinned GPU toolkits (gpu_sdk_pins.py): CUDA (CUDA_PATH_V* / CUDA_PATH), ocloc (OCLOC_INSTALL_DIR), OptiX
+  (OPTIX_ROOT_DIR), HIP (HIP_PATH), DLSS (DLSS_SDK_ROOT headers only); HIP RT/oneAPI/Level Zero live in lib\windows_x64.
+  -AllowMissing cuda,optix,hip,hiprt,oneapi,dlss,agent-runtime permits rehearsal exclusions (forbidden with -Sign).
 
-  Never fetches dependencies or Git LFS objects, never signs unless -Sign is given, never installs or touches an
-  installed Blender.
-  GPU toolkits, each at the version Blender pins (gpu_sdk_pins.py; doc/angelo/native_editor_build.rst):
-    CUDA    CUDA_PATH_V<major>_<minor> or CUDA_PATH (set by the CUDA Toolkit installers): one per pinned major
-    ocloc   OCLOC_INSTALL_DIR, the folder with Intel's ocloc.exe (the oneAPI kernels; not in Blender's libraries)
-    OptiX   OPTIX_ROOT_DIR, the SDK's root with include\optix.h
-    HIP     HIP_PATH (set by the AMD HIP SDK installer), with bin\hipcc.exe
-    DLSS    DLSS_SDK_ROOT, NVIDIA's DLSS SDK headers at Blender's DLSS_VERSION (headers only; nothing of it ships)
-    HIP RT, oneAPI and Level Zero come with the pinned libraries (lib\windows_x64\hiprt, dpcpp, level-zero).
-  -AllowMissing cuda,optix,hip,hiprt,oneapi,dlss builds without the named GPU parts: the manifest records them, and
-  such a build is not equivalent to Blender's Windows release.
-
-  The agent runtime (the patched OpenAI Codex build Angelo bundles; scripts\addons_core\angelo_agent\agent_runtime.json)
-  comes from -AgentRuntimeDir (or ANGELO_AGENT_RUNTIME_DIR): codex.exe and codex-code-mode-host.exe, with the optional
-  sandbox helpers, built for Windows x64: the same folder, by the same variable, as build_release_macos.sh. They are
-  checked before anything compiles (x64 executables; OpenAI's unchanged helpers still validly signed by OpenAI; the
-  pinned version from codex.exe --version, cacheAffinityKey in its app-server schema) and installed into
-  <install>\agent-runtime, where the installed copies must be the checked ones. With -Sign, codex.exe is signed with
-  Angelo's certificate and OpenAI's helpers keep OpenAI's signature (sign_windows.ps1). A release never ships
-  without them: -AllowMissing agent-runtime builds a rehearsal without the runtime (Codex connections then use the
-  person's own Codex), which the manifest records, and which -Sign refuses.
+  Agent runtime (-AgentRuntimeDir / ANGELO_AGENT_RUNTIME_DIR: codex.exe, codex-code-mode-host.exe, optional sandbox
+  helpers) is verified before compiling and installed into <install>\agent-runtime.
 
 .EXAMPLE
   .\scripts\angelo\build_release_windows.ps1 -BuildDir C:\angelo\build_windows_Release_x64_vc17_clangcl_Release_5.3 -Package
-
-.EXAMPLE
-  .\scripts\angelo\build_release_windows.ps1 -Package -Sign -SignCertificate C:\angelo\codesign.crt `
-    -SignKmsKey projects/<project>/locations/<location>/keyRings/<keyring>/cryptoKeys/<key>/cryptoKeyVersions/<n>
-  (or set ANGELO_SIGN_CERTIFICATE and ANGELO_SIGN_KMS_KEY; -Sign has no default key)
+  .\scripts\angelo\build_release_windows.ps1 -Package -Sign -SignCertificate C:\angelo\codesign.crt -SignKmsKey <kms-key-version>
 #>
 param(
     [string]$SourceDir = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path,

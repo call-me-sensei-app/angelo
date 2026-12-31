@@ -53,7 +53,7 @@ def draw_select(view, rect, scale, ui=None, text="", placeholder="", open=False,
     ui_kit.outline(rect, radius, max(1.0, s), tk.TEAL if open else (tk.HAIRLINE_HOVER if st.hover else tk.HAIRLINE))
     size = tk.TYPE_BODY * s
     shown = text or placeholder
-    color = (tk.TEXT if text else dim(tk.MUTED, 0.8)) if enabled else dim(tk.TEXT)
+    color = (tk.TEXT if text else tk.MUTED) if enabled else tk.DISABLED_TEXT
     text_middle(view, ui_kit_elide(view, shown, w - 44 * s, size), x + 12 * s, y - (1 if st.pressed else 0), h, size,
                 color)
     cx, cy = x + w - 18 * s, y + h / 2

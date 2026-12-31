@@ -152,8 +152,10 @@ def part_isolated_edges(g_edges, g_parts, g_verts=None, body_frame=None):
         keep &= ~cross
 
     if g_verts is not None and body_frame is not None:
+        orient = getattr(body_frame, "orient", None)
+        gv_c = orient.to_canonical(g_verts) if (orient is not None and not orient.is_canonical) else g_verts
         z_armpit = float(body_frame.z_shoulder) - 0.13 * float(body_frame.height)
-        z_mid = 0.5 * (g_verts[e[:, 0], 2] + g_verts[e[:, 1], 2])
+        z_mid = 0.5 * (gv_c[e[:, 0], 2] + gv_c[e[:, 1], 2])
         for arm_p in (PART_ARM_L, PART_ARM_R):
             arm_trunk = (((p0 == PART_TRUNK) & (p1 == arm_p)) | ((p0 == arm_p) & (p1 == PART_TRUNK))) & (z_mid < z_armpit)
             keep &= ~arm_trunk
@@ -228,11 +230,13 @@ def enforce_part_isolation_dense(weights, g_verts, g_parts, chains, body_frame, 
         return weights
     w = weights.copy()
     n_g, n_bones = w.shape
+    orient = getattr(body_frame, "orient", None) if body_frame is not None else None
+    gv_c = orient.to_canonical(g_verts) if (orient is not None and not orient.is_canonical) else g_verts
     z_armpit = (float(body_frame.z_shoulder) - 0.12 * float(body_frame.height)) if body_frame is not None else -math.inf
     empty_rows = []
     for vi in range(n_g):
         pid = int(g_parts[vi])
-        if pid == PART_TRUNK and (not is_lower) and (not is_sleeveless) and float(g_verts[vi, 2]) >= z_armpit:
+        if pid == PART_TRUNK and (not is_lower) and (not is_sleeveless) and float(gv_c[vi, 2]) >= z_armpit:
             continue
         banned = banned_bone_cols_for_part(pid, chains, is_lower=is_lower, is_sleeveless=is_sleeveless)
         if not banned:

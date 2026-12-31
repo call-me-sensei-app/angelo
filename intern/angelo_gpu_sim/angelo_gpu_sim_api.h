@@ -574,6 +574,44 @@ ANGELO_GPUSIM_API int32_t angelo_gpu_sim_pbr_stroke_resolve(
     float *const *layer_rmh_out,
     int32_t backend);
 
+/* ==================== v4.1.0 SNOW TRACKS HEIGHTFIELD ABI ==================== */
+
+typedef struct AngeloSnowStamp {
+  float start_xyz[3];   /* Blender Z-up world start position (m) */
+  float radius;         /* >0 sphere/wheel radius (m), -1 right boot, -2 left boot */
+  float end_xyz[3];     /* Blender Z-up world end position (m) */
+  float yaw_rad;        /* Boot yaw heading (rad) or wheel steering angle */
+  float pressure;       /* Bekker pressure-sinkage multiplier (default 1.0) */
+  float _pad[3];
+} AngeloSnowStamp;
+
+typedef struct AngeloSnowTracksDesc {
+  int32_t res;              /* Square heightfield resolution (64..2048) */
+  int32_t tile_size;        /* Dirty-region tile size (default 32) */
+  int32_t num_dirty_tiles;  /* 0 = full grid; >0 = sparse tile_xy pairs */
+  int32_t num_stamps;       /* 0..64 stamps to press this step */
+  int32_t slump_steps;      /* 0..8 angle-of-repose slumping iterations */
+  float area_center_xy[2];  /* World XY center of snow field (m) */
+  float area_size_m;        /* World XY span of snow field (m) */
+  float wind_xy[2];         /* Normalized wind direction XY */
+  float refill_amount;      /* 0..1 snowfall / wind-sheltered refill step */
+  float snow_wetness;       /* 0..1 ambient snow wetness */
+  float repose_scale;       /* 0.5..2.0 angle-of-repose scale (default 1.0) */
+  int32_t reserved[3];
+} AngeloSnowTracksDesc;
+
+/* Cross-platform dirty-tile snow heightfield deformation, angle-of-repose slumping & refill.
+ * inout_state_rgba: [res * res * 4] float32 (heightDelta, compaction, loose, wetness).
+ * base_height: optional [res * res] float32 untouched snow surface height (NULL = 0.0).
+ * dirty_tiles: optional [num_dirty_tiles * 2] int32 (tx, ty) tile coordinates. */
+ANGELO_GPUSIM_API int32_t angelo_gpu_sim_snow_tracks_run(
+    const AngeloSnowTracksDesc *desc,
+    const int32_t *dirty_tiles,
+    const AngeloSnowStamp *stamps,
+    const float *base_height,
+    float *inout_state_rgba,
+    int32_t backend);
+
 #ifdef __cplusplus
 }
 #endif
