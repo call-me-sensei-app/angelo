@@ -47,6 +47,7 @@ _modals = set()
 _enabled = False
 _scale = 1.0  # The canvas's one scale factor while it draws (ui_scale); layout is in unscaled pixels.
 _input_generation = 0
+_caret_phase = None  # half-second caret phase last invalidated for (blink redraw; chat_composer draws it)
 last_error = None
 _errors = {}   # area number -> its latest draw's failures (chat_guard), so one chat's clean draw hides no other's.
 draw_count = 0
@@ -1204,6 +1205,19 @@ def animate_popovers():
     animated = prepare_canvas_reviews()
     from . import chat_history
     manager = bpy.context.window_manager
+    # The composer paints its caret from time.monotonic() % 1; Blender does not redraw an idle
+    # chat, so switching the half-second phase must invalidate the focused chat region ourselves.
+    from time import monotonic as _monotonic
+    phase = int(_monotonic() * 2) & 1
+    if phase != globals().get("_caret_phase"):
+        globals()["_caret_phase"] = phase
+        for window in live_windows.windows(manager):
+            for area in live_windows.areas(window):
+                state = _views.get(area.session_uid)
+                if isinstance(state, dict) and state.get("focused"):
+                    region = next((r for r in area.regions if r.type == 'WINDOW'), None)
+                    if region is not None:
+                        region.tag_redraw()
     if live_windows.settled(manager):
         # A screenless window's area inventory is unknown, not closed. Preserve its editor state until complete.
         windows = live_windows.every_window(manager)
@@ -1213,7 +1227,8 @@ def animate_popovers():
         for key in [key for key in _shape_batches if key[0] and key[0] not in live_numbers]:
             _shape_batches.pop(key)
     if not any(isinstance(v, dict) and v.get("popover") for v in _views.values()):
-        return 1 / 60 if animated else 1.0
+        focused = any(isinstance(v, dict) and v.get("focused") for v in _views.values())
+        return 1 / 60 if animated else (0.1 if focused else 1.0)
     reduce_motion = getattr(bpy.context.preferences.view, "use_reduce_motion", False)
     for window in live_windows.windows(bpy.context.window_manager):
         for area in live_windows.areas(window):
@@ -1245,8 +1260,9 @@ def reload_fonts():
 
 
 def register():
-    global _handler, _enabled, _input_generation
+    global _handler, _enabled, _input_generation, _caret_phase
     _input_generation += 1
+    _caret_phase = None
     reload_fonts()
     bpy.utils.register_class(ANGELO_OT_chat_input)
     chat_selection.register_keymap(bpy.context.window_manager.keyconfigs.addon, ANGELO_OT_chat_input.bl_idname)
@@ -1259,8 +1275,9 @@ def register():
 
 
 def unregister():
-    global _handler, _enabled
+    global _handler, _enabled, _caret_phase
     _enabled = False
+    _caret_phase = None
     if bpy.app.timers.is_registered(animate_popovers):
         bpy.app.timers.unregister(animate_popovers)
     from . import marble_host
