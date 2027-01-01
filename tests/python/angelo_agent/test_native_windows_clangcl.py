@@ -85,6 +85,35 @@ def block(text, start, end):
     return text[begin:text.index(end, begin)]
 
 
+class DelayLoadTests(unittest.TestCase):
+    """lld-link before LLVM 21 can lose a float argument in the first call of a delay-loaded function (source/creator/CMakeLists.txt)."""
+
+    CREATOR = (ROOT / "source/creator/CMakeLists.txt").read_text(encoding="utf-8")
+    # Their imports that take a float or double as the first or second argument, the two that the thunk can overwrite.
+    FLOAT_ARGUMENT_DLLS = {
+        "avutil-60.dll": "av_d2q",
+        "embree4.dll": "rtcSetGeometryTessellationRate",
+        "openvdb.dll": "openvdb::math::Transform::createLinearTransform",
+        "OpenAL32.dll": "alListenerf, alDopplerFactor, alSpeedOfSound",
+    }
+
+    def dlls(self, name):
+        return re.findall(r"\S+\.dll", block(self.CREATOR, "set(%s\n" % name, ")"))
+
+    def test_dlls_with_float_arguments_are_delay_loaded_only_by_a_safe_linker(self):
+        always, guarded = self.dlls("_delayload_dlls"), self.dlls("_delayload_float_arg_dlls")
+        self.assertEqual(set(guarded), set(self.FLOAT_ARGUMENT_DLLS))
+        self.assertFalse(set(guarded) & set(always))
+        self.assertIn("avcodec-62.dll", always)
+        # No DLL skips the two lists.
+        self.assertEqual(re.findall(r"/DELAYLOAD:(\S+?)\)?\s", self.CREATOR), ["${_dll}"])
+
+    def test_an_unknown_lld_link_counts_as_unsafe(self):
+        guard = block(self.CREATOR, 'if(CMAKE_LINKER MATCHES "lld-link")', "target_link_libraries(blender PRIVATE delayimp.lib)")
+        self.assertIn('if(NOT (_linker_version MATCHES "LLD ([0-9]+)" AND CMAKE_MATCH_1 GREATER_EQUAL 21))', guard)
+        self.assertIn("if(_delayload_keeps_float_args)\n      list(APPEND _delayload_dlls ${_delayload_float_arg_dlls})", guard)
+
+
 class FlagRuleTests(unittest.TestCase):
     def test_the_official_build_and_angelos_clang_cl_build_pass(self):
         self.assertEqual(windows_toolset.flag_problems(STOCK_522), [])

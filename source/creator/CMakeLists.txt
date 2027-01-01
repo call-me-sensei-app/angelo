@@ -2757,29 +2757,66 @@ if(WIN32)
     # pure-function (zero data-import) heavy subsystem DLLs so startup does not map
     # >150 MiB of FFmpeg/Embree/OSL/oneAPI/OpenVDB/OIDN/OpenAL/HIP-RT/Ceres/Shaderc DLLs
     # until first use. /IGNORE:4199 silences warnings for DLLs absent in lite builds.
-    target_link_libraries(blender PRIVATE delayimp.lib)
-    target_link_options(blender PRIVATE
-      /IGNORE:4199
-      /DELAYLOAD:cycles_kernel_oneapi_aot.dll
-      /DELAYLOAD:avcodec-62.dll
-      /DELAYLOAD:avformat-62.dll
-      /DELAYLOAD:avutil-60.dll
-      /DELAYLOAD:avdevice-62.dll
-      /DELAYLOAD:avfilter-11.dll
-      /DELAYLOAD:swresample-6.dll
-      /DELAYLOAD:swscale-9.dll
-      /DELAYLOAD:embree4.dll
-      /DELAYLOAD:oslcomp.dll
-      /DELAYLOAD:oslquery.dll
-      /DELAYLOAD:OpenImageDenoise.dll
-      /DELAYLOAD:openvdb.dll
-      /DELAYLOAD:sycl9.dll
-      /DELAYLOAD:hiprt0200564.dll
-      /DELAYLOAD:sndfile.dll
-      /DELAYLOAD:OpenAL32.dll
-      /DELAYLOAD:shaderc_shared.dll
-      /DELAYLOAD:ceres.dll
+    set(_delayload_dlls
+      cycles_kernel_oneapi_aot.dll
+      avcodec-62.dll
+      avformat-62.dll
+      avdevice-62.dll
+      avfilter-11.dll
+      swresample-6.dll
+      swscale-9.dll
+      oslcomp.dll
+      oslquery.dll
+      OpenImageDenoise.dll
+      sycl9.dll
+      hiprt0200564.dll
+      sndfile.dll
+      shaderc_shared.dll
+      ceres.dll
     )
+    # DLLs with an imported function that takes a `float` or `double` as its first or second
+    # argument, such as `openvdb::math::Transform::createLinearTransform(double)`.
+    #
+    # Before LLVM 21, the delay-load thunk of `lld-link` saves XMM0 and XMM1 in the shadow space
+    # of `__delayLoadHelper2`, which may overwrite them. The first call of such a function can then
+    # get a wrong number. With a wrong voxel size, Cycles aborts on heterogeneous volumes and the
+    # first voxel remesh is wrong. Fixed by https://github.com/llvm/llvm-project/pull/149521.
+    #
+    # So these are delay-loaded only when the linker is known to be safe, and are ordinary imports
+    # otherwise. Add a DLL here, not above, when it has such a function.
+    set(_delayload_float_arg_dlls
+      avutil-60.dll
+      embree4.dll
+      openvdb.dll
+      OpenAL32.dll
+    )
+    set(_delayload_keeps_float_args ON)
+    if(CMAKE_LINKER MATCHES "lld-link")
+      execute_process(
+        COMMAND ${CMAKE_LINKER} --version
+        OUTPUT_VARIABLE _linker_version
+        ERROR_QUIET
+      )
+      if(NOT (_linker_version MATCHES "LLD ([0-9]+)" AND CMAKE_MATCH_1 GREATER_EQUAL 21))
+        set(_delayload_keeps_float_args OFF)
+      endif()
+      unset(_linker_version)
+    endif()
+    if(_delayload_keeps_float_args)
+      list(APPEND _delayload_dlls ${_delayload_float_arg_dlls})
+    else()
+      message(STATUS "lld-link older than LLVM 21: not delay-loading ${_delayload_float_arg_dlls}")
+    endif()
+
+    target_link_libraries(blender PRIVATE delayimp.lib)
+    target_link_options(blender PRIVATE /IGNORE:4199)
+    foreach(_dll ${_delayload_dlls})
+      target_link_options(blender PRIVATE /DELAYLOAD:${_dll})
+    endforeach()
+    unset(_dll)
+    unset(_delayload_dlls)
+    unset(_delayload_float_arg_dlls)
+    unset(_delayload_keeps_float_args)
   endif()
 endif()
 
